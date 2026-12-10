@@ -1,0 +1,42 @@
+name = "Fun"
+version = "0.1.0"
+defaultTargets = ["Fun", "fun"]
+testDriver = "test"
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+linter.unusedVariables = true
+linter.deprecated = true
+linter.constructorNameAsVariable = true
+linter.extra.dupNamespace = true
+linter.defProp = true
+linter.checkUnivs = true
+
+[[lean_lib]]
+name = "Fun"
+srcDir = "src"
+
+[[lean_lib]]
+name = "Proof"
+srcDir = "proof"
+
+[[lean_lib]]
+name = "FunTools"
+srcDir = "."
+roots = ["tools.Verify"]
+
+[[lean_exe]]
+name = "fun"
+srcDir = "."
+root = "tools.Main"
+
+[[lean_lib]]
+name = "FunTest"
+srcDir = "test/Unit"
+roots = ["Runtime"]
+
+[[lean_exe]]
+name = "test"
+srcDir = "test/Unit"
+root = "Main"

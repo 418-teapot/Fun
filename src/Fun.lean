@@ -1,0 +1,11 @@
+module -- shake: keep-all
+
+public import Fun.Common.Loc
+public import Fun.Common.Error
+public import Fun.Syntax.Surface
+public import Fun.Syntax.Lexer
+public import Fun.Syntax.Parser
+public import Fun.Elab.Lower
+public import Fun.Runtime.IR
+public import Fun.Runtime.Eval
+public import Fun.Pipeline
