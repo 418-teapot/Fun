@@ -29,7 +29,7 @@ private def checkU64Type (ty : SExpr) : Except FunError Unit :=
   match ty with
   | .var _ "u64" => .ok ()
   | _ =>
-    .error (FunError.elabError ty.loc "only `u64` type is supported in M1-S1")
+    .error (FunError.elabError ty.loc "only `u64` type is supported")
 
 private def checkMainRetType (ty : SExpr) : Except FunError Unit :=
   match ty with
@@ -65,10 +65,9 @@ mutual
       else
         .ok (.num (BitVec.ofNat 64 n))
     | .boolLit loc _ =>
-      let msg := "boolean literals are not enabled in M1-S1"
-      .error (FunError.elabError loc msg)
+      .error (FunError.elabError loc "boolean literals are not enabled")
     | .tokenNew loc =>
-      .error (FunError.elabError loc "`Token::new()` is not enabled in M1-S1")
+      .error (FunError.elabError loc "`Token::new()` is not enabled")
     | .var loc name =>
       match lookupVar ctx name with
       | some idx => .ok (.var idx)
@@ -84,9 +83,9 @@ mutual
       .ok (.bin (lowerBinOp op) rl rr)
     | .call loc name args =>
       if name == "consume" then
-        .error (FunError.elabError loc "`consume` is not enabled in M1-S1")
+        .error (FunError.elabError loc "`consume` is not enabled")
       else if name == "Comp" then
-        let msg := "`Comp` cannot be called in expression position in M1-S1"
+        let msg := "`Comp` cannot be called in expression position"
         .error (FunError.elabError loc msg)
       else
         match lookupFunc funcs name with

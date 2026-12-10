@@ -10,6 +10,7 @@ lean-check:
 	LEAN_SRC_PATH=. $(LAKE) shake
 	$(LAKE) shake Proof
 	$(LAKE) shake Runtime Main
+	$(LAKE) env lean scripts/lean/check-axioms.lean
 
 lean-test:
 	$(LAKE) test
