@@ -8,4 +8,7 @@ public import Fun.Syntax.Parser
 public import Fun.Elab.Lower
 public import Fun.Runtime.IR
 public import Fun.Runtime.Eval
+public import Fun.Core.Syntax
+public import Fun.Core.NbE
+public import Fun.Core.Erase
 public import Fun.Pipeline

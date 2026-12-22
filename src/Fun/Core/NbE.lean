@@ -1,0 +1,237 @@
+module
+
+public import Fun.Core.Syntax
+
+namespace Fun.Core
+
+mutual
+  /-- NbE semantic domain using de Bruijn levels (`0` is the outermost
+      binder) to avoid shifting during `quote` and `conv`. -/
+  public inductive Val where
+    | space  (lvl : Nat)
+    | cap
+    | u64Ty
+    | capRef (capId : Nat)
+    | pi     (kind : PiKind) (mult : Mult) (dom : Val) (cod : Closure)
+    | lam    (body : Closure)
+    | u64Lit (value : BitVec 64)
+    | neu    (n : Neutral)
+    deriving Repr
+
+  public inductive Neutral where
+    | var     (lvl : Nat)
+    | defRef  (id : Nat)
+    | app     (fn : Neutral) (arg : Val)
+    | primBin (op : CoreBinOp) (left right : Val) (capArg : Option Val)
+    deriving Repr
+
+  public structure Closure where
+    env  : List Val
+    body : Term
+    deriving Repr
+end
+
+public def defaultFuel : Nat := 100000
+
+@[expose] public def wrapLams : Nat -> Term -> Term
+  | 0, body => body
+  | n + 1, body => .lam (wrapLams n body)
+
+mutual
+  @[expose] public def applyClosure (fuel : Nat) (prog : CProgram)
+      (cl : Closure) (arg : Val) : Except CoreError Val :=
+    match fuel with
+    | 0 => .error .outOfFuel
+    | fuel + 1 => eval fuel prog (arg :: cl.env) cl.body
+  termination_by (fuel, (0 : Nat))
+
+  @[expose] public def applyVal (fuel : Nat) (prog : CProgram)
+      (fn arg : Val) : Except CoreError Val :=
+    match fn with
+    | .lam cl => applyClosure fuel prog cl arg
+    | .neu n => .ok (.neu (.app n arg))
+    | _ => .error .notAFunction
+  termination_by (fuel, (1 : Nat))
+
+  /-- Total fuel-indexed NbE evaluator; opaque definitions and impure
+      capability primitives stay neutral and never trap. -/
+  @[expose] public def eval (fuel : Nat) (prog : CProgram) (env : List Val)
+      (t : Term) : Except CoreError Val :=
+    match fuel with
+    | 0 => .error .outOfFuel
+    | fuel + 1 =>
+      match t with
+      | .space lvl => .ok (.space lvl)
+      | .cap => .ok .cap
+      | .u64Ty => .ok .u64Ty
+      | .capRef capId =>
+        if capId < prog.caps.size then .ok (.capRef capId)
+        else .error (.invalidCap capId)
+      | .pi kind mult dom cod => do
+        let domVal <- eval fuel prog env dom
+        .ok (.pi kind mult domVal { env := env, body := cod })
+      | .lam body => .ok (.lam { env := env, body := body })
+      | .app fn arg => do
+        let fnVal <- eval fuel prog env fn
+        let argVal <- eval fuel prog env arg
+        applyVal fuel prog fnVal argVal
+      | .var ix =>
+        match env[ix]? with
+        | some v => .ok v
+        | none => .error (.invalidVar ix)
+      | .defRef id =>
+        match prog.defs[id]? with
+        | none => .error (.invalidDef id)
+        | some d =>
+          if d.isExposed && d.piKind == .pure then
+            eval fuel prog [] (wrapLams d.params.length d.body)
+          else
+            .ok (.neu (.defRef id))
+      | .letIn _ _ val body => do
+        let v <- eval fuel prog env val
+        eval fuel prog (v :: env) body
+      | .u64Lit value => .ok (.u64Lit value)
+      | .primBin op left right capArg => do
+        let lv <- eval fuel prog env left
+        let rv <- eval fuel prog env right
+        let cv <- match capArg with
+          | none => .ok none
+          | some c => do
+            let v <- eval fuel prog env c
+            .ok (some v)
+        match op, lv, rv, cv with
+        | .wrappingAdd, .u64Lit a, .u64Lit b, none =>
+          .ok (.u64Lit (a + b))
+        | _, _, _, _ => .ok (.neu (.primBin op lv rv cv))
+  termination_by (fuel, (0 : Nat))
+end
+
+mutual
+  /-- Reads semantic values back to de Bruijn indices
+      (`ix = lvl - varLvl - 1`). -/
+  @[expose] public def quote (fuel : Nat) (prog : CProgram) (lvl : Nat)
+      (v : Val) : Except CoreError Term :=
+    match fuel with
+    | 0 => .error .outOfFuel
+    | fuel + 1 =>
+      match v with
+      | .space n => .ok (.space n)
+      | .cap => .ok .cap
+      | .u64Ty => .ok .u64Ty
+      | .capRef capId => .ok (.capRef capId)
+      | .pi kind mult dom cod => do
+        let qDom <- quote fuel prog lvl dom
+        let bodyVal <- applyClosure fuel prog cod (.neu (.var lvl))
+        let qCod <- quote fuel prog (lvl + 1) bodyVal
+        .ok (.pi kind mult qDom qCod)
+      | .lam cl => do
+        let bodyVal <- applyClosure fuel prog cl (.neu (.var lvl))
+        let qBody <- quote fuel prog (lvl + 1) bodyVal
+        .ok (.lam qBody)
+      | .u64Lit value => .ok (.u64Lit value)
+      | .neu n => quoteNeutral fuel prog lvl n
+  termination_by fuel
+
+  @[expose] public def quoteNeutral (fuel : Nat) (prog : CProgram) (lvl : Nat)
+      (n : Neutral) : Except CoreError Term :=
+    match fuel with
+    | 0 => .error .outOfFuel
+    | fuel + 1 =>
+      match n with
+      | .var varLvl =>
+        if varLvl < lvl then .ok (.var (lvl - varLvl - 1))
+        else .error (.invalidVar varLvl)
+      | .defRef id => .ok (.defRef id)
+      | .app fn arg => do
+        let qFn <- quoteNeutral fuel prog lvl fn
+        let qArg <- quote fuel prog lvl arg
+        .ok (.app qFn qArg)
+      | .primBin op left right capArg => do
+        let qL <- quote fuel prog lvl left
+        let qR <- quote fuel prog lvl right
+        let qC <- match capArg with
+          | none => .ok none
+          | some c => do
+            let qc <- quote fuel prog lvl c
+            .ok (some qc)
+        .ok (.primBin op qL qR qC)
+  termination_by fuel
+end
+
+mutual
+  /-- Type-directed conversion check. Definitional Pi eta currently applies
+      under explicit `.pi` expected types, while neutral arguments fall back
+      to structural comparison until wired to a typing context. -/
+  @[expose] public def conv (fuel : Nat) (prog : CProgram) (lvl : Nat)
+      (ty v1 v2 : Val) : Except CoreError Bool :=
+    match fuel with
+    | 0 => .error .outOfFuel
+    | fuel + 1 =>
+      match ty with
+      | .pi _ _ _ cod => do
+        let fresh := Val.neu (.var lvl)
+        let codTy <- applyClosure fuel prog cod fresh
+        let lhs <- applyVal fuel prog v1 fresh
+        let rhs <- applyVal fuel prog v2 fresh
+        conv fuel prog (lvl + 1) codTy lhs rhs
+      | _ =>
+        match v1, v2 with
+        | .space l1, .space l2 => .ok (l1 == l2)
+        | .cap, .cap => .ok true
+        | .u64Ty, .u64Ty => .ok true
+        | .capRef id1, .capRef id2 => .ok (id1 == id2)
+        | .u64Lit a, .u64Lit b => .ok (a == b)
+        | .pi k1 m1 d1 c1, .pi k2 m2 d2 c2 =>
+          if k1 != k2 || m1 != m2 then
+            .ok false
+          else do
+            let domOk <- conv fuel prog lvl (.space 0) d1 d2
+            if !domOk then
+              .ok false
+            else do
+              let fresh := Val.neu (.var lvl)
+              let cod1 <- applyClosure fuel prog c1 fresh
+              let cod2 <- applyClosure fuel prog c2 fresh
+              conv fuel prog (lvl + 1) (.space 0) cod1 cod2
+        | .lam c1, .lam c2 => do
+          let fresh := Val.neu (.var lvl)
+          let b1 <- applyClosure fuel prog c1 fresh
+          let b2 <- applyClosure fuel prog c2 fresh
+          conv fuel prog (lvl + 1) (.space 0) b1 b2
+        | .neu n1, .neu n2 => convNeutral fuel prog lvl n1 n2
+        | _, _ => .ok false
+  termination_by fuel
+
+  @[expose] public def convNeutral (fuel : Nat) (prog : CProgram) (lvl : Nat)
+      (n1 n2 : Neutral) : Except CoreError Bool :=
+    match fuel with
+    | 0 => .error .outOfFuel
+    | fuel + 1 =>
+      match n1, n2 with
+      | .var l1, .var l2 => .ok (l1 == l2)
+      | .defRef id1, .defRef id2 => .ok (id1 == id2)
+      | .app f1 a1, .app f2 a2 => do
+        let fnOk <- convNeutral fuel prog lvl f1 f2
+        if !fnOk then .ok false
+        else conv fuel prog lvl (.space 0) a1 a2
+      | .primBin op1 l1 r1 c1, .primBin op2 l2 r2 c2 =>
+        if op1 != op2 then
+          .ok false
+        else do
+          let lOk <- conv fuel prog lvl .u64Ty l1 l2
+          if !lOk then
+            .ok false
+          else do
+            let rOk <- conv fuel prog lvl .u64Ty r1 r2
+            if !rOk then
+              .ok false
+            else
+              match c1, c2 with
+              | none, none => .ok true
+              | some v1, some v2 => conv fuel prog lvl (.space 0) v1 v2
+              | _, _ => .ok false
+      | _, _ => .ok false
+  termination_by fuel
+end
+
+end Fun.Core

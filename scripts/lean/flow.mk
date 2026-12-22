@@ -9,7 +9,7 @@ lean-check:
 	$(LAKE) build --wfail Fun Proof fun test
 	LEAN_SRC_PATH=. $(LAKE) shake
 	$(LAKE) shake Proof
-	$(LAKE) shake Runtime Main
+	$(LAKE) shake Runtime Core Main
 	$(LAKE) env lean scripts/lean/check-axioms.lean
 
 lean-test:

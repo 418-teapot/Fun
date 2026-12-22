@@ -1,10 +1,12 @@
 module
 
 import Runtime
+import Core
 
 public def main : IO UInt32 := do
-  let ok <- FunTest.Runtime.runTests
-  if ok then
+  let okRuntime <- FunTest.Runtime.runTests
+  let okCore <- FunTest.Core.runTests
+  if okRuntime && okCore then
     IO.println "All unit tests passed."
     return 0
   else
