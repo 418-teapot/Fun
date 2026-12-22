@@ -37,9 +37,9 @@ end BinOp
 
 mutual
   public structure SCallArg where
-    loc     : Loc
-    isUsing : Bool
-    expr    : SExpr
+    loc  : Loc
+    name : Option String
+    expr : SExpr
     deriving Repr, BEq
 
   /-- Surface AST expressions (unified for expressions and type expressions,
@@ -48,8 +48,7 @@ mutual
     | num     (loc : Loc) (value : Nat)
     | boolLit (loc : Loc) (value : Bool)
     | var     (loc : Loc) (name : String)
-    | letIn   (loc : Loc) (isUsing : Bool) (name : String) (ty : SExpr)
-              (value body : SExpr)
+    | letIn   (loc : Loc) (name : String) (ty : SExpr) (value body : SExpr)
     | bin     (loc : Loc) (op : BinOp) (left right : SExpr)
     | not     (loc : Loc) (expr : SExpr)
     | ifExpr  (loc : Loc) (cond thenBranch elseBranch : SExpr)
@@ -63,7 +62,7 @@ namespace SExpr
   | .num l _           => l
   | .boolLit l _       => l
   | .var l _           => l
-  | .letIn l _ _ _ _ _ => l
+  | .letIn l _ _ _ _ => l
   | .bin l _ _ _       => l
   | .not l _           => l
   | .ifExpr l _ _ _    => l
@@ -74,9 +73,8 @@ mutual
     | .num _ v => s!"(num {v})"
     | .boolLit _ b => s!"(bool {b})"
     | .var _ name => s!"(var {name})"
-    | .letIn _ isUsing name ty val body =>
-      let head := if isUsing then "let-using" else "let"
-      s!"({head} {name} {ty.dump} {val.dump} {body.dump})"
+    | .letIn _ name ty val body =>
+      s!"(let {name} {ty.dump} {val.dump} {body.dump})"
     | .bin _ op l r =>
       s!"({op.dump} {l.dump} {r.dump})"
     | .not _ e =>
@@ -89,9 +87,8 @@ mutual
   termination_by e => sizeOf e
 
   private def dumpArg : SCallArg -> String
-    | { isUsing, expr, .. } =>
-      let inner := expr.dump
-      if isUsing then s!"(using {inner})" else inner
+    | { name := some n, expr, .. } => s!"(named {n} {expr.dump})"
+    | { name := none, expr, .. } => expr.dump
   termination_by arg => sizeOf arg
 
   private def dumpList : List SCallArg -> List String

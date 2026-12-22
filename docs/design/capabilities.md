@@ -42,8 +42,8 @@ ValueParam    ::= IDENT ":" TypeExpr
 UsingParam    ::= "using" IDENT ":" TypeExpr
 WhereClause   ::= [ "check" ] "where" [ IDENT ":" ] Expr
 
-LetStmt       ::= "let" [ "using" ] IDENT [ ":" TypeExpr ] "=" Expr ";"
-CallArg       ::= [ "using" ] Expr
+LetStmt       ::= "let" IDENT [ ":" TypeExpr ] "=" Expr ";"
+CallArg       ::= [ IDENT ":" ] Expr
 ```
 
 作用域与对齐规则：
@@ -52,7 +52,7 @@ CallArg       ::= [ "using" ] Expr
 - **普通参数段（第 2 段）**：连续排列全部显式数据输入，使调用点位置实参与形参保持一对一连续对齐。
 - **`using` 段（第 3 段）**：声明由当前作用域自动填充的上下文参数，可引用前两段的 `comptime` 参数与普通值参数（例如 `root: Path, using dir: ReadOnlyDir(root)`）。
 - **`where` 段（第 4 段）**：声明静态前置契约与显式运行时检查 `check where`，作用域覆盖前三段参数，并校验 `check where` 所需的 `Trap` 能力。
-- **隐式上下文绑定与覆盖**：`let using x = expr;` 将值加入当前词法作用域的隐式上下文池；普通 `let x = expr;` 不进入隐式池。调用点可通过 `using expr` 显式覆盖自动填充。
+- **显式覆盖与命名实参**：普通 `let x = expr;` 不进入隐式上下文池；调用点按 `形参名: 实参`（位置实参在前、命名实参在后）显式传入或覆盖 `using` 参数，未提及的 `using` 参数仍由当前作用域自动填充。
 
 ### 2.3 核心能力模型
 
@@ -130,7 +130,7 @@ fun binary_search_checked(
   binary_search(xs, target)
 }
 
-// 4. 入口注入、let using 绑定与显式覆盖
+// 4. 入口注入、权限衰减与命名实参覆盖
 fun load_config(
   root: Path,
   name: RelPath,
@@ -150,10 +150,10 @@ fun main(
 ) -> u64 {
   let root = Path::from("/etc/app");
   let raw_dir = restrict_read_only(root);
-  let using dir = with_logging(root, raw_dir);
+  let dir = with_logging(root, raw_dir);
 
-  let cfg1 = load_config(root, RelPath::from("app.conf"));
-  let cfg2 = load_config(root, RelPath::from("alt.conf"), using raw_dir);
+  let cfg1 = load_config(root, RelPath::from("app.conf"), dir: dir);
+  let cfg2 = load_config(root, RelPath::from("alt.conf"), dir: raw_dir);
   cfg1.port + cfg2.port
 }
 ```
@@ -173,11 +173,11 @@ fun main(
 
 Elaborator 在类型检查阶段将全部 `using` 参数消解为显式参数：
 
-- **隐式上下文池**：仅当前词法作用域中的 `using` 形参、`let using` 局部绑定以及导入作用域的纯接口字典实例参与隐式解析；普通 `let` 绑定不进入隐式池。
+- **隐式上下文池**：仅当前词法作用域中的 `using` 形参以及导入作用域的纯接口字典实例参与隐式解析；普通 `let` 绑定不进入隐式池。
 - **单步唯一匹配原则**：当被调函数需要 `using x: T` 且调用点未显式提供时，Elaborator 仅在当前隐式池中按类型做**单步精确匹配**（不执行递归实例合成或回溯搜索，以避免搜索停机与相干性问题）：
   - 恰好存在 1 个匹配项时自动填入；
   - 存在 0 个匹配项时静态报错；
-  - 存在 2 个及以上匹配项时静态报错，禁止按就近原则静默选择，要求调用方通过 `using expr` 显式指定。
+  - 存在 2 个及以上匹配项时静态报错，禁止按就近原则静默选择，要求调用方通过 `x: expr` 命名实参显式指定。
 - **签名显式性**：`using` 仅允许省略调用点实参，绝不向未声明对应 `using` 参数的外层函数静默透传。
 - **类型类与能力的一致性**：纯接口字典（如 `struct Ord(T)`）与能力对象（如 `cap struct Trap`）共用同一 `using` 解析机制。区别仅在于：纯接口字典允许作为顶层纯常量导入，且允许在 `where` 中使用；`cap struct` 禁止全局声明且禁止进入 `where`。
 

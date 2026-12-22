@@ -416,20 +416,30 @@ mutual
       Except FunError (Res SCallArg tokens pos) := do
     if h : pos < tokens.size then
       let tok := tokens[pos]
-      if tok.kind == .kwUsing then
-        let pos1 := pos + 1
-        have h1 : pos1 <= tokens.size := by omega
-        let e <- parseExpr tokens pos1 h1
-        .ok {
-          val := { loc := tok.loc, isUsing := true, expr := e.val }
-          next := e.next
-          hLe := by have := e.hLe; omega
-          hBnd := e.hBnd
-        }
+      if h2 : pos + 1 < tokens.size then
+        match tok.kind, tokens[pos + 1].kind with
+        | .ident name, .colon =>
+          let pos2 := pos + 2
+          have h2le : pos2 <= tokens.size := by omega
+          let e <- parseExpr tokens pos2 h2le
+          .ok {
+            val := { loc := tok.loc, name := some name, expr := e.val }
+            next := e.next
+            hLe := by have := e.hLe; omega
+            hBnd := e.hBnd
+          }
+        | _, _ =>
+          let e <- parseExpr tokens pos hPos
+          .ok {
+            val := { loc := e.val.loc, name := none, expr := e.val }
+            next := e.next
+            hLe := e.hLe
+            hBnd := e.hBnd
+          }
       else
         let e <- parseExpr tokens pos hPos
         .ok {
-          val := { loc := e.val.loc, isUsing := false, expr := e.val }
+          val := { loc := e.val.loc, name := none, expr := e.val }
           next := e.next
           hLe := e.hLe
           hBnd := e.hBnd
@@ -490,27 +500,15 @@ mutual
       let tok := tokens[pos]
       if tok.kind == .kwLet then
         let pos1 := pos + 1
-        let (isUsing, posNameStart) :
-            Prod Bool { p : Nat // pos < p } :=
-          if hU : pos1 < tokens.size then
-            if tokens[pos1].kind == .kwUsing then
-              (true, Subtype.mk (pos1 + 1) (by omega))
-            else
-              (false, Subtype.mk pos1 (by omega))
-          else
-            (false, Subtype.mk pos1 (by omega))
-        let (_, name, pName) <-
-          expectIdent tokens posNameStart.val "variable name"
+        let (_, name, pName) <- expectIdent tokens pos1 "variable name"
         let (_, pColon) <- expectKind tokens pName.val .colon "`:`"
         have _hTy : tokens.size - pColon.val < tokens.size - pos := by
-          have := posNameStart.property
           have := pName.property.1
           have := pColon.property.1
           omega
         let ty <- parseExpr tokens pColon.val pColon.property.2
         let (_, pEq) <- expectKind tokens ty.next .eq "`=`"
         have _hVal : tokens.size - pEq.val < tokens.size - pos := by
-          have := posNameStart.property
           have := pName.property.1
           have := pColon.property.1
           have := ty.hLe
@@ -519,7 +517,6 @@ mutual
         let val <- parseExpr tokens pEq.val pEq.property.2
         let (_, pSemi) <- expectKind tokens val.next .semi "`;`"
         have _hTerm : tokens.size - pSemi.val < tokens.size - pos := by
-          have := posNameStart.property
           have := pName.property.1
           have := pColon.property.1
           have := ty.hLe
@@ -529,10 +526,9 @@ mutual
           omega
         let body <- parseBlockBody tokens pSemi.val pSemi.property.2
         .ok {
-          val := .letIn tok.loc isUsing name ty.val val.val body.val
+          val := .letIn tok.loc name ty.val val.val body.val
           next := body.next
           hLe := by
-            have := posNameStart.property
             have := pName.property.1
             have := pColon.property.1
             have := ty.hLe

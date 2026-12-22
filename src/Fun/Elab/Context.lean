@@ -26,7 +26,7 @@ public structure FuncMeta where
   id            : Nat
   comptimeCount : Nat
   valueCount    : Nat
-  needsTrap     : Bool
+  trapParam     : Option String
 
 public structure ElabCtx where
   prog     : CProgram
@@ -100,16 +100,18 @@ public def resolveTrapExpr (ctx : ElabCtx) (expr : SExpr) :
     .error (FunError.elabError expr.loc "expected `Trap` capability variable")
 
 public def resolveCallTrap (ctx : ElabCtx) (loc : Loc) (fnName : String)
-    (needsTrap : Bool) (usingArgs : List SCallArg) :
+    (trapParam : Option String)
+    (namedArgs : List (Prod Loc (Prod String SExpr))) :
     Except FunError (Option Nat) :=
-  if !needsTrap then
-    match usingArgs with
+  match trapParam with
+  | none =>
+    match namedArgs with
     | [] => .ok none
-    | { loc := argLoc, .. } :: _ =>
-      let msg := s!"unexpected `using` argument for pure function `{fnName}`"
+    | (argLoc, argName, _) :: _ =>
+      let msg := s!"unexpected named argument `{argName}` for `{fnName}`"
       .error (FunError.elabError argLoc msg)
-  else
-    match usingArgs with
+  | some paramName =>
+    match namedArgs with
     | [] =>
       match ctx.activeImplicitTraps with
       | [ix] => .ok (some ix)
@@ -119,13 +121,19 @@ public def resolveCallTrap (ctx : ElabCtx) (loc : Loc) (fnName : String)
       | _ =>
         let msg :=
           s!"ambiguous implicit `Trap` capability for `{fnName}`; " ++
-          "specify explicitly with `using <trap>`"
+          s!"specify explicitly with `{paramName}: <trap>`"
         .error (FunError.elabError loc msg)
-    | [{ expr, .. }] => do
-      let ix <- ctx.resolveTrapExpr expr
-      .ok (some ix)
-    | _ :: { loc := extraLoc, .. } :: _ =>
-      let msg := s!"too many `using` arguments for `{fnName}`"
+    | [(argLoc, argName, expr)] =>
+      if argName == paramName then do
+        let ix <- ctx.resolveTrapExpr expr
+        .ok (some ix)
+      else
+        let msg :=
+          s!"unknown named argument `{argName}` for `{fnName}`; " ++
+          s!"expected `{paramName}`"
+        .error (FunError.elabError argLoc msg)
+    | _ :: (extraLoc, _, _) :: _ =>
+      let msg := s!"too many named arguments for `{fnName}`"
       .error (FunError.elabError extraLoc msg)
 
 public def evalInEnv (ctx : ElabCtx) (loc : Loc) (env : List Val)
@@ -264,10 +272,10 @@ public def formatVal (ctx : ElabCtx) (v : Val) : String :=
 
 end ElabCtx
 
-public def preludeBinOp : String -> Option (Prod CoreBinOp Bool)
-  | "wrapping_add" => some (.wrappingAdd, false)
-  | "checked_add"  => some (.checkedAdd, true)
-  | "checked_div"  => some (.checkedDiv, true)
+public def preludeBinOp : String -> Option (Prod CoreBinOp (Option String))
+  | "wrapping_add" => some (.wrappingAdd, none)
+  | "checked_add"  => some (.checkedAdd, some "trap")
+  | "checked_div"  => some (.checkedDiv, some "trap")
   | _              => none
 
 public def isPreludeFunc (name : String) : Bool :=
