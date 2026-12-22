@@ -171,6 +171,10 @@ mutual
         | .wrappingAdd => "wrapping_add"
         | .checkedAdd => "checked_add"
         | .checkedDiv => "checked_div"
+        | .eq => "eq"
+        | .ne => "ne"
+        | .lt => "lt"
+        | .le => "le"
       match fuel with
       | 0 => opName
       | fuel + 1 =>
@@ -182,6 +186,14 @@ mutual
         let sStr := formatNeutral fuel ctx scrut
         let bStr := formatValAux fuel ctx body
         s!"(unit_rec {sStr} {bStr})"
+    | .boolRec _ scrut thenBranch elseBranch =>
+      match fuel with
+      | 0 => "bool_rec"
+      | fuel + 1 =>
+        let sStr := formatNeutral fuel ctx scrut
+        let tStr := formatValAux fuel ctx thenBranch
+        let eStr := formatValAux fuel ctx elseBranch
+        s!"(bool_rec {sStr} {tStr} {eStr})"
     | .neverRec _ scrut =>
       match fuel with
       | 0 => "never_rec"
@@ -207,9 +219,12 @@ mutual
     | .space n => s!"Space {n}"
     | .cap => "Cap"
     | .u64Ty => "u64"
-    | .unitTy => "Unit"
+    | .unitTy => "unit"
     | .unitLit => "()"
-    | .neverTy => "Never"
+    | .boolTy => "bool"
+    | .boolLit true => "true"
+    | .boolLit false => "false"
+    | .neverTy => "never"
     | .capRef id =>
       match ctx.prog.caps[id]? with
       | some c => c.name

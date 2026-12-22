@@ -49,6 +49,10 @@ open Fun.Runtime
   | .wrappingAdd, none => some .wrappingAdd
   | .checkedAdd, some _ => some .checkedAdd
   | .checkedDiv, some _ => some .checkedDiv
+  | .eq, none => some .eq
+  | .ne, none => some .ne
+  | .lt, none => some .lt
+  | .le, none => some .le
   | _, _ => none
 
 @[expose] public def eraseVarAux (origIx ix kept : Nat) :
@@ -75,6 +79,10 @@ mutual
     | .unitTy => 1
     | .unitLit => 1
     | .unitRec m s b => 1 + termSize m + termSize s + termSize b
+    | .boolTy => 1
+    | .boolLit _ => 1
+    | .boolRec m s t e =>
+      1 + termSize m + termSize s + termSize t + termSize e
     | .neverTy => 1
     | .neverRec m s => 1 + termSize m + termSize s
     | .trapAbort _ c => 1 + termSize c
@@ -131,9 +139,10 @@ public theorem collectAppSpine_bound (t : Term) (acc : List Term) :
     simp only [collectAppSpine]
     simp only [termSize] at h |-
     omega
-  | .space _ | .cap | .u64Ty | .unitTy | .unitLit | .neverTy | .capRef _
-  | .pi _ _ _ _ | .lam _ | .var _ | .defRef _ | .letIn _ _ _ _ | .u64Lit _
-  | .primBin _ _ _ _ | .unitRec _ _ _ | .neverRec _ _ | .trapAbort _ _
+  | .space _ | .cap | .u64Ty | .unitTy | .unitLit | .boolTy | .boolLit _
+  | .neverTy | .capRef _ | .pi _ _ _ _ | .lam _ | .var _ | .defRef _
+  | .letIn _ _ _ _ | .u64Lit _ | .primBin _ _ _ _ | .unitRec _ _ _
+  | .boolRec _ _ _ _ | .neverRec _ _ | .trapAbort _ _
   | .sigma _ _ _ _ | .pair _ _ _ _ | .fst _ _ _ | .snd _ _ _
   | .liftTy _ _ | .lift _ | .lower _ => by
     simp [collectAppSpine]
@@ -159,6 +168,12 @@ mutual
       let rs <- eraseExpr prog bound mask scrut
       let rb <- eraseExpr prog bound mask body
       .ok (.seq rs rb)
+    | .boolLit b => .ok (.bool b)
+    | .boolRec _ scrut thenBranch elseBranch => do
+      let rc <- eraseExpr prog bound mask scrut
+      let rt <- eraseExpr prog bound mask thenBranch
+      let re <- eraseExpr prog bound mask elseBranch
+      .ok (.ifElse rc rt re)
     | .neverRec _ scrut => eraseExpr prog bound mask scrut
     | .trapAbort reason _ => .ok (.trap (eraseTrapReason reason))
     | .ann t _ => eraseExpr prog bound mask t
@@ -202,7 +217,7 @@ mutual
             .error (.eraseError s!"missing arguments calling {d.name}")
         else
           .error (.eraseError s!"forward or recursive call to def {id}")
-    | .space _ | .cap | .u64Ty | .unitTy | .neverTy | .capRef _
+    | .space _ | .cap | .u64Ty | .unitTy | .boolTy | .neverTy | .capRef _
     | .pi _ _ _ _ | .lam _ | .sigma _ _ _ _ | .liftTy _ _ =>
       .error (.eraseError "non-runtime term in erased value position")
     | .pair m1 m2 a b =>

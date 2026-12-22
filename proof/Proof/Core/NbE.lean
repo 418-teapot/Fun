@@ -37,9 +37,9 @@ mutual
       exact applyClosure_fuel_mono hle hok
     | neu n =>
       simpa [applyVal] using hok
-    | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
-    | pi _ _ _ _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _
-    | lift _ =>
+    | space _ | cap | u64Ty | unitTy | unitLit | boolTy | boolLit _ | neverTy
+    | capRef _ | pi _ _ _ _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _
+    | liftTy _ _ | lift _ =>
       simp [applyVal] at hok
   termination_by (f1, 1)
 
@@ -84,8 +84,40 @@ mutual
               | unitLit => exact hok
               | neu n => exact hok
               | space _ | cap | u64Ty | unitTy | neverTy | capRef _
-              | pi _ _ _ _ | lam _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _
-              | liftTy _ _ | lift _ => simp at hok
+              | boolTy | boolLit _ | pi _ _ _ _ | lam _ | u64Lit _
+              | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _ | lift _ =>
+                simp at hok
+        | boolTy =>
+          simpa [eval] using hok
+        | boolLit b =>
+          simpa [eval] using hok
+        | boolRec motive scrut thenBranch elseBranch =>
+          simp only [eval, Bind.bind, Except.bind] at hok ⊢
+          cases hS : eval f1' prog env scrut with
+          | error e => simp [hS] at hok
+          | ok sv =>
+            have hS2 := eval_fuel_mono hle' hS
+            simp only [hS] at hok
+            simp only [hS2]
+            cases sv with
+            | boolLit b =>
+              cases b <;> exact eval_fuel_mono hle' hok
+            | neu n =>
+              cases hT : eval f1' prog env thenBranch with
+              | error e => simp [hT] at hok
+              | ok tv =>
+                cases hE : eval f1' prog env elseBranch with
+                | error e => simp [hT, hE] at hok
+                | ok ev =>
+                  have hT2 := eval_fuel_mono hle' hT
+                  have hE2 := eval_fuel_mono hle' hE
+                  simp only [hT, hE] at hok
+                  simp only [hT2, hE2]
+                  exact hok
+            | space _ | cap | u64Ty | unitTy | unitLit | boolTy | neverTy
+            | capRef _ | pi _ _ _ _ | lam _ | u64Lit _ | sigma _ _ _ _
+            | pair _ _ _ _ | liftTy _ _ | lift _ =>
+              simp at hok
         | neverTy =>
           simpa [eval] using hok
         | neverRec motive scrut =>
@@ -98,9 +130,10 @@ mutual
             simp only [hS2]
             cases sv with
             | neu n => exact hok
-            | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
-            | pi _ _ _ _ | lam _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _
-            | liftTy _ _ | lift _ => simp at hok
+            | space _ | cap | u64Ty | unitTy | unitLit | boolTy | boolLit _
+            | neverTy | capRef _ | pi _ _ _ _ | lam _ | u64Lit _
+            | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _ | lift _ =>
+              simp at hok
         | trapAbort reason capArg =>
           simp only [eval, Bind.bind, Except.bind] at hok ⊢
           cases hC : eval f1' prog env capArg with
@@ -276,6 +309,8 @@ mutual
         | u64Ty => simpa [quote] using hok
         | unitTy => simpa [quote] using hok
         | unitLit => simpa [quote] using hok
+        | boolTy => simpa [quote] using hok
+        | boolLit _ => simpa [quote] using hok
         | neverTy => simpa [quote] using hok
         | capRef capId => simpa [quote] using hok
         | u64Lit value => simpa [quote] using hok
@@ -435,6 +470,32 @@ mutual
                   have hQS2 := quoteNeutral_fuel_mono hle' hQS
                   have hQB2 := quote_fuel_mono hle' hQB
                   simp [hM2, hQM2, hQS2, hQB2]
+        | boolRec motive scrut thenBranch elseBranch =>
+          simp only [quoteNeutral, Bind.bind, Except.bind] at hok ⊢
+          cases hM : applyClosure f1' prog motive (.neu (.var lvl)) with
+          | error e => simp [hM] at hok
+          | ok mVal =>
+            cases hQM : quote f1' prog (lvl + 1) mVal with
+            | error e => simp [hM, hQM] at hok
+            | ok qM =>
+              cases hQS : quoteNeutral f1' prog lvl scrut with
+              | error e => simp [hM, hQM, hQS] at hok
+              | ok qS =>
+                cases hQT : quote f1' prog lvl thenBranch with
+                | error e => simp [hM, hQM, hQS, hQT] at hok
+                | ok qT =>
+                  cases hQE : quote f1' prog lvl elseBranch with
+                  | error e => simp [hM, hQM, hQS, hQT, hQE] at hok
+                  | ok qE =>
+                    simp only [hM, hQM, hQS, hQT, hQE,
+                      Except.ok.injEq] at hok
+                    subst hok
+                    have hM2 := applyClosure_fuel_mono hle' hM
+                    have hQM2 := quote_fuel_mono hle' hQM
+                    have hQS2 := quoteNeutral_fuel_mono hle' hQS
+                    have hQT2 := quote_fuel_mono hle' hQT
+                    have hQE2 := quote_fuel_mono hle' hQE
+                    simp [hM2, hQM2, hQS2, hQT2, hQE2]
         | neverRec motive scrut =>
           simp only [quoteNeutral, Bind.bind, Except.bind] at hok ⊢
           cases hM : applyClosure f1' prog motive (.neu (.var lvl)) with
@@ -600,6 +661,10 @@ mutual
               cases v2 <;> simpa using hok
             | unitLit =>
               cases v2 <;> simpa using hok
+            | boolTy =>
+              cases v2 <;> simpa using hok
+            | boolLit _ =>
+              cases v2 <;> simpa using hok
             | neverTy =>
               cases v2 <;> simpa using hok
             | capRef id1 =>
@@ -638,9 +703,9 @@ mutual
                           have hC2' := applyClosure_fuel_mono hle' hC2
                           simp only [hC1', hC2']
                           exact conv_fuel_mono hle' hok
-              | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
-              | lam _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _
-              | lift _ | neu _ =>
+              | space _ | cap | u64Ty | unitTy | unitLit | boolTy | boolLit _
+              | neverTy | capRef _ | lam _ | u64Lit _ | sigma _ _ _ _
+              | pair _ _ _ _ | liftTy _ _ | lift _ | neu _ =>
                 simpa using hok
             | lam c1 =>
               cases v2 with
@@ -657,9 +722,9 @@ mutual
                     have hB2' := applyClosure_fuel_mono hle' hB2
                     simp only [hB1', hB2']
                     exact conv_fuel_mono hle' hok
-              | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
-              | pi _ _ _ _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _
-              | liftTy _ _ | lift _ | neu _ =>
+              | space _ | cap | u64Ty | unitTy | unitLit | boolTy | boolLit _
+              | neverTy | capRef _ | pi _ _ _ _ | u64Lit _ | sigma _ _ _ _
+              | pair _ _ _ _ | liftTy _ _ | lift _ | neu _ =>
                 simpa using hok
             | sigma m1a m2a f1 s1 =>
               cases v2 with
@@ -693,9 +758,9 @@ mutual
                           have hS2' := applyClosure_fuel_mono hle' hS2
                           simp only [hS1', hS2']
                           exact conv_fuel_mono hle' hok
-              | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
-              | pi _ _ _ _ | lam _ | u64Lit _ | pair _ _ _ _ | liftTy _ _
-              | lift _ | neu _ =>
+              | space _ | cap | u64Ty | unitTy | unitLit | boolTy | boolLit _
+              | neverTy | capRef _ | pi _ _ _ _ | lam _ | u64Lit _
+              | pair _ _ _ _ | liftTy _ _ | lift _ | neu _ =>
                 simpa using hok
             | pair m1a m2a a1 b1 =>
               cases v2 with
@@ -717,9 +782,9 @@ mutual
                       simp only [Bool.not_true, Bool.false_eq_true,
                         ↓reduceIte] at hok ⊢
                       exact conv_fuel_mono hle' hok
-              | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
-              | pi _ _ _ _ | lam _ | u64Lit _ | sigma _ _ _ _ | liftTy _ _
-              | lift _ | neu _ =>
+              | space _ | cap | u64Ty | unitTy | unitLit | boolTy | boolLit _
+              | neverTy | capRef _ | pi _ _ _ _ | lam _ | u64Lit _
+              | sigma _ _ _ _ | liftTy _ _ | lift _ | neu _ =>
                 simpa using hok
             | liftTy d1 t1 =>
               cases v2 with
@@ -730,25 +795,25 @@ mutual
                   exact hok
                 · simp only [hNe, Bool.false_eq_true, ↓reduceIte]
                   exact conv_fuel_mono hle' hok
-              | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
-              | pi _ _ _ _ | lam _ | u64Lit _ | sigma _ _ _ _
-              | pair _ _ _ _ | lift _ | neu _ =>
+              | space _ | cap | u64Ty | unitTy | unitLit | boolTy | boolLit _
+              | neverTy | capRef _ | pi _ _ _ _ | lam _ | u64Lit _
+              | sigma _ _ _ _ | pair _ _ _ _ | lift _ | neu _ =>
                 simpa using hok
             | lift a1 =>
               cases v2 with
               | lift a2 =>
                 exact conv_fuel_mono hle' hok
-              | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
-              | pi _ _ _ _ | lam _ | u64Lit _ | sigma _ _ _ _
-              | pair _ _ _ _ | liftTy _ _ | neu _ =>
+              | space _ | cap | u64Ty | unitTy | unitLit | boolTy | boolLit _
+              | neverTy | capRef _ | pi _ _ _ _ | lam _ | u64Lit _
+              | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _ | neu _ =>
                 simpa using hok
             | neu n1 =>
               cases v2 with
               | neu n2 =>
                 exact convNeutral_fuel_mono hle' hok
-              | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
-              | pi _ _ _ _ | lam _ | u64Lit _ | sigma _ _ _ _
-              | pair _ _ _ _ | liftTy _ _ | lift _ =>
+              | space _ | cap | u64Ty | unitTy | unitLit | boolTy | boolLit _
+              | neverTy | capRef _ | pi _ _ _ _ | lam _ | u64Lit _
+              | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _ | lift _ =>
                 simpa using hok
   termination_by f1
 
@@ -788,7 +853,8 @@ mutual
                   at hok ⊢
                 exact conv_fuel_mono hle' hok
           | var _ | defRef _ | primBin _ _ _ _ | unitRec _ _ _
-          | neverRec _ _ | trapAbort _ _ | fst _ _ _ | snd _ _ _ | lower _ =>
+          | boolRec _ _ _ _ | neverRec _ _ | trapAbort _ _ | fst _ _ _
+          | snd _ _ _ | lower _ =>
             simpa [convNeutral] using hok
         | primBin op1 l1 r1 c1 =>
           cases n2 with
@@ -829,8 +895,8 @@ mutual
                         cases c2 with
                         | none => simpa using hok
                         | some cv2 => exact conv_fuel_mono hle' hok
-          | var _ | defRef _ | app _ _ | unitRec _ _ _ | neverRec _ _
-          | trapAbort _ _ | fst _ _ _ | snd _ _ _ | lower _ =>
+          | var _ | defRef _ | app _ _ | unitRec _ _ _ | boolRec _ _ _ _
+          | neverRec _ _ | trapAbort _ _ | fst _ _ _ | snd _ _ _ | lower _ =>
             simpa [convNeutral] using hok
         | unitRec m1 s1 b1 =>
           cases n2 with
@@ -869,8 +935,59 @@ mutual
                         simp only [Bool.not_true, Bool.false_eq_true,
                           ↓reduceIte] at hok ⊢
                         exact conv_fuel_mono hle' hok
-          | var _ | defRef _ | app _ _ | primBin _ _ _ _ | neverRec _ _
-          | trapAbort _ _ | fst _ _ _ | snd _ _ _ | lower _ =>
+          | var _ | defRef _ | app _ _ | primBin _ _ _ _ | boolRec _ _ _ _
+          | neverRec _ _ | trapAbort _ _ | fst _ _ _ | snd _ _ _ | lower _ =>
+            simpa [convNeutral] using hok
+        | boolRec m1 s1 t1 e1 =>
+          cases n2 with
+          | boolRec m2 s2 t2 e2 =>
+            simp only [convNeutral, Bind.bind, Except.bind] at hok ⊢
+            cases hS : convNeutral f1' prog lvl s1 s2 with
+            | error e => simp [hS] at hok
+            | ok sOk =>
+              simp only [hS] at hok
+              have hS2 := convNeutral_fuel_mono hle' hS
+              simp only [hS2]
+              cases sOk with
+              | false => simpa using hok
+              | true =>
+                simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+                  at hok ⊢
+                cases hM1 : applyClosure f1' prog m1 (.neu (.var lvl)) with
+                | error e => simp [hM1] at hok
+                | ok mv1 =>
+                  cases hM2 : applyClosure f1' prog m2 (.neu (.var lvl)) with
+                  | error e => simp [hM1, hM2] at hok
+                  | ok mv2 =>
+                    simp only [hM1, hM2] at hok
+                    have hM1' := applyClosure_fuel_mono hle' hM1
+                    have hM2' := applyClosure_fuel_mono hle' hM2
+                    simp only [hM1', hM2']
+                    cases hM : conv f1' prog (lvl + 1) (.space 0) mv1 mv2 with
+                    | error e => simp [hM] at hok
+                    | ok mOk =>
+                      simp only [hM] at hok
+                      have hM' := conv_fuel_mono hle' hM
+                      simp only [hM']
+                      cases mOk with
+                      | false => simpa using hok
+                      | true =>
+                        simp only [Bool.not_true, Bool.false_eq_true,
+                          ↓reduceIte] at hok ⊢
+                        cases hT : conv f1' prog lvl (.space 0) t1 t2 with
+                        | error e => simp [hT] at hok
+                        | ok tOk =>
+                          simp only [hT] at hok
+                          have hT' := conv_fuel_mono hle' hT
+                          simp only [hT']
+                          cases tOk with
+                          | false => simpa using hok
+                          | true =>
+                            simp only [Bool.not_true, Bool.false_eq_true,
+                              ↓reduceIte] at hok ⊢
+                            exact conv_fuel_mono hle' hok
+          | var _ | defRef _ | app _ _ | primBin _ _ _ _ | unitRec _ _ _
+          | neverRec _ _ | trapAbort _ _ | fst _ _ _ | snd _ _ _ | lower _ =>
             simpa [convNeutral] using hok
         | neverRec m1 s1 =>
           cases n2 with
@@ -899,7 +1016,8 @@ mutual
                     simp only [hM1', hM2']
                     exact conv_fuel_mono hle' hok
           | var _ | defRef _ | app _ _ | primBin _ _ _ _ | unitRec _ _ _
-          | trapAbort _ _ | fst _ _ _ | snd _ _ _ | lower _ =>
+          | boolRec _ _ _ _ | trapAbort _ _ | fst _ _ _ | snd _ _ _
+          | lower _ =>
             simpa [convNeutral] using hok
         | trapAbort r1 c1 =>
           cases n2 with
@@ -912,7 +1030,8 @@ mutual
             · simp only [hR, Bool.false_eq_true, ↓reduceIte] at hok ⊢
               exact conv_fuel_mono hle' hok
           | var _ | defRef _ | app _ _ | primBin _ _ _ _ | unitRec _ _ _
-          | neverRec _ _ | fst _ _ _ | snd _ _ _ | lower _ =>
+          | boolRec _ _ _ _ | neverRec _ _ | fst _ _ _ | snd _ _ _
+          | lower _ =>
             simpa [convNeutral] using hok
         | fst m1a m2a p1 =>
           cases n2 with
@@ -925,7 +1044,8 @@ mutual
             · simp only [hNe, Bool.false_eq_true, ↓reduceIte]
               exact convNeutral_fuel_mono hle' hok
           | var _ | defRef _ | app _ _ | primBin _ _ _ _ | unitRec _ _ _
-          | neverRec _ _ | trapAbort _ _ | snd _ _ _ | lower _ =>
+          | boolRec _ _ _ _ | neverRec _ _ | trapAbort _ _ | snd _ _ _
+          | lower _ =>
             simpa [convNeutral] using hok
         | snd m1a m2a p1 =>
           cases n2 with
@@ -938,7 +1058,8 @@ mutual
             · simp only [hNe, Bool.false_eq_true, ↓reduceIte]
               exact convNeutral_fuel_mono hle' hok
           | var _ | defRef _ | app _ _ | primBin _ _ _ _ | unitRec _ _ _
-          | neverRec _ _ | trapAbort _ _ | fst _ _ _ | lower _ =>
+          | boolRec _ _ _ _ | neverRec _ _ | trapAbort _ _ | fst _ _ _
+          | lower _ =>
             simpa [convNeutral] using hok
         | lower v1 =>
           cases n2 with
@@ -946,7 +1067,8 @@ mutual
             unfold convNeutral at hok ⊢
             exact convNeutral_fuel_mono hle' hok
           | var _ | defRef _ | app _ _ | primBin _ _ _ _ | unitRec _ _ _
-          | neverRec _ _ | trapAbort _ _ | fst _ _ _ | snd _ _ _ =>
+          | boolRec _ _ _ _ | neverRec _ _ | trapAbort _ _ | fst _ _ _
+          | snd _ _ _ =>
             simpa [convNeutral] using hok
   termination_by f1
 end

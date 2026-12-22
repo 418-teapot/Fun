@@ -177,8 +177,69 @@ public def runTests : IO Bool := do
   ok := ok && (<- assertEq "pair right trap bubbles through fst"
     (eval prog16) (.error .contractViolation))
 
+  let prog17 : RProgram := {
+    funcs := #[{
+      arity := 0
+      body := .ifElse (.bool true) (.num 42) (.trap .overflow)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "ifElse true short-circuits false branch"
+    (eval prog17) (.ok (.u64 42)))
+
+  let prog18 : RProgram := {
+    funcs := #[{
+      arity := 0
+      body := .ifElse (.bool false) (.trap .overflow) (.num 99)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "ifElse false short-circuits true branch"
+    (eval prog18) (.ok (.u64 99)))
+
+  let prog19 : RProgram := {
+    funcs := #[{
+      arity := 0
+      body := .ifElse (.bin .checkedDiv (.num 1) (.num 0))
+        (.num 1) (.num 2)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "ifElse condition trap bubbles"
+    (eval prog19) (.error .divideByZero))
+
+  let prog20 : RProgram := {
+    funcs := #[{
+      arity := 0
+      body := .pair
+        (.pair (.bin .eq (.num 3) (.num 3)) (.bin .ne (.num 3) (.num 3)))
+        (.pair (.bin .lt (.num 2) (.num 3)) (.bin .le (.num 4) (.num 3)))
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "u64 comparisons eq/ne/lt/le"
+    (eval prog20)
+    (.ok (.pair (.pair (.bool true) (.bool false))
+      (.pair (.bool true) (.bool false)))))
+
+  let prog21 : RProgram := {
+    funcs := #[{
+      arity := 0
+      body := .pair
+        (.pair (.bin .lt (.num u64Max) (.num u64Max))
+          (.bin .le (.num u64Max) (.num u64Max)))
+        (.pair (.bin .lt (.num 0) (.num u64Max))
+          (.bin .lt (.num u64Max) (.num 0)))
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "u64 unsigned comparison boundaries"
+    (eval prog21)
+    (.ok (.pair (.pair (.bool false) (.bool true))
+      (.pair (.bool true) (.bool false)))))
+
   if ok then
-    IO.println "[Runtime] 17 tests passed."
+    IO.println "[Runtime] 22 tests passed."
   return ok
 
 end FunTest.Runtime

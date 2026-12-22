@@ -25,6 +25,12 @@ mutual
     | .seq first second => do
       let _ <- evalExpr prog bound env first
       evalExpr prog bound env second
+    | .ifElse cond thenBranch elseBranch => do
+      let cv <- evalExpr prog bound env cond
+      match cv with
+      | .bool true => evalExpr prog bound env thenBranch
+      | .bool false => evalExpr prog bound env elseBranch
+      | _ => .ok (.u64 0)
     | .bin op l r => do
       let lv <- evalExpr prog bound env l
       let rv <- evalExpr prog bound env r
@@ -36,6 +42,10 @@ mutual
       | .checkedDiv, .u64 a, .u64 b =>
         if b == 0 then .error .divideByZero
         else .ok (.u64 (a / b))
+      | .eq, .u64 a, .u64 b => .ok (.bool (a == b))
+      | .ne, .u64 a, .u64 b => .ok (.bool (a != b))
+      | .lt, .u64 a, .u64 b => .ok (.bool (BitVec.ult a b))
+      | .le, .u64 a, .u64 b => .ok (.bool (BitVec.ule a b))
       | _, _, _ => .ok (.u64 0)
     | .call targetId args => do
       if _hBound : targetId < bound then

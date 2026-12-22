@@ -57,7 +57,22 @@ public inductive CoreBinOp where
   | wrappingAdd
   | checkedAdd
   | checkedDiv
-  deriving Repr, BEq, DecidableEq
+  | eq
+  | ne
+  | lt
+  | le
+  deriving Repr, DecidableEq
+
+public instance : BEq CoreBinOp where
+  beq
+    | .wrappingAdd, .wrappingAdd => true
+    | .checkedAdd, .checkedAdd => true
+    | .checkedDiv, .checkedDiv => true
+    | .eq, .eq => true
+    | .ne, .ne => true
+    | .lt, .lt => true
+    | .le, .le => true
+    | _, _ => false
 
 public inductive CoreTrapReason where
   | divideByZero
@@ -90,6 +105,9 @@ public inductive Term where
   | unitTy
   | unitLit
   | unitRec   (motive scrutinee body : Term)
+  | boolTy
+  | boolLit   (value : Bool)
+  | boolRec   (motive scrutinee thenBranch elseBranch : Term)
   | neverTy
   | neverRec  (motive scrutinee : Term)
   | trapAbort (reason : CoreTrapReason) (capArg : Term)

@@ -6,6 +6,10 @@ public inductive RBinOp where
   | wrappingAdd
   | checkedAdd
   | checkedDiv
+  | eq
+  | ne
+  | lt
+  | le
   deriving Repr, BEq, DecidableEq
 
 namespace RBinOp
@@ -14,6 +18,10 @@ namespace RBinOp
   | .wrappingAdd => "wrapping_add"
   | .checkedAdd  => "checked_add"
   | .checkedDiv  => "checked_div"
+  | .eq          => "eq"
+  | .ne          => "ne"
+  | .lt          => "lt"
+  | .le          => "le"
 
 end RBinOp
 
@@ -46,9 +54,10 @@ public inductive RExpr where
   | unit
   | trap  (reason : Trap)
   | var   (index : Nat)
-  | letIn (value body : RExpr)
-  | seq   (first second : RExpr)
-  | bin   (op : RBinOp) (left right : RExpr)
+  | letIn  (value body : RExpr)
+  | seq    (first second : RExpr)
+  | ifElse (cond thenBranch elseBranch : RExpr)
+  | bin    (op : RBinOp) (left right : RExpr)
   | call  (funcId : Nat) (args : List RExpr)
   | pair  (fst snd : RExpr)
   | fst   (p : RExpr)
@@ -66,6 +75,7 @@ mutual
     | .var idx => s!"(var {idx})"
     | .letIn val body => s!"(let {val.dump} {body.dump})"
     | .seq first second => s!"(seq {first.dump} {second.dump})"
+    | .ifElse c t e => s!"(if {c.dump} {t.dump} {e.dump})"
     | .bin op l r => s!"({op.dump} {l.dump} {r.dump})"
     | .call funcId args =>
       let argsStr := String.intercalate " " (dumpList args)

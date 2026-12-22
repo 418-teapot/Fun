@@ -289,6 +289,49 @@ private def testNbE : IO Bool := do
   ok := ok && (<- assertEq "conv distinguishes liftTy delta"
     (convTerms emptyProg 0 (.space 2)
       (.liftTy 1 .u64Ty) (.liftTy 2 .u64Ty)) (.ok false))
+
+  let stuckApp : Term := .app (.u64Lit 0) (.u64Lit 0)
+  ok := ok && (<- assertEq "NbE boolRec true short-circuits elseBranch"
+    (evalQuote emptyProg [] 0
+      (.boolRec .u64Ty (.boolLit true) (.u64Lit 1) stuckApp))
+    (.ok (.u64Lit 1)))
+  ok := ok && (<- assertEq "NbE boolRec false short-circuits thenBranch"
+    (evalQuote emptyProg [] 0
+      (.boolRec .u64Ty (.boolLit false) stuckApp (.u64Lit 2)))
+    (.ok (.u64Lit 2)))
+
+  let neuBoolRec : Term :=
+    .boolRec .u64Ty (.var 0) (.u64Lit 1) (.u64Lit 2)
+  ok := ok && (<- assertEq "NbE boolRec on neutral scrutinee stays neutral"
+    (evalQuote emptyProg [.neu (.var 0)] 1 neuBoolRec) (.ok neuBoolRec))
+
+  ok := ok && (<- assertEq "NbE eq u64 constant-folds"
+    (evalQuote emptyProg [] 0
+      (.primBin .eq (.u64Lit 5) (.u64Lit 5) none))
+    (.ok (.boolLit true)))
+  ok := ok && (<- assertEq "NbE ne u64 constant-folds"
+    (evalQuote emptyProg [] 0
+      (.primBin .ne (.u64Lit 5) (.u64Lit 3) none))
+    (.ok (.boolLit true)))
+  ok := ok && (<- assertEq "NbE lt u64 constant-folds"
+    (evalQuote emptyProg [] 0
+      (.primBin .lt (.u64Lit 5) (.u64Lit 3) none))
+    (.ok (.boolLit false)))
+  ok := ok && (<- assertEq "NbE le u64 constant-folds"
+    (evalQuote emptyProg [] 0
+      (.primBin .le (.u64Lit 5) (.u64Lit 5) none))
+    (.ok (.boolLit true)))
+  ok := ok && (<- assertEq "conv distinguishes boolLit true vs false"
+    (convTerms emptyProg 0 .boolTy (.boolLit true) (.boolLit false))
+    (.ok false))
+  let neuBoolV1 : Val :=
+    .neu (.boolRec { env := [], body := .u64Ty } (.var 0)
+      (.u64Lit 1) (.u64Lit 2))
+  let neuBoolV2 : Val :=
+    .neu (.boolRec { env := [], body := .u64Ty } (.var 0)
+      (.u64Lit 1) (.u64Lit 9))
+  ok := ok && (<- assertEq "convNeutral distinguishes boolRec branches"
+    (conv defaultFuel emptyProg 1 .u64Ty neuBoolV1 neuBoolV2) (.ok false))
   return ok
 
 private def testErase : IO Bool := do
@@ -433,6 +476,26 @@ private def testErase : IO Bool := do
     (.ok { funcs := #[{ arity := 0, body := .num 42 }], mainId := 0 }))
   ok := ok && (<- assertEq "eraseAndRun lift/lower returns 42"
     (eraseAndRun liftLowerProg) (.ok (.ok (.u64 42))))
+
+  let boolShortCircuitProg : CProgram := {
+    caps := #[trapDecl]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .cap
+      params := [{ mult := .one, ty := .capRef 0 }]
+      retTy := .u64Ty
+      body := .boolRec .u64Ty
+        (.primBin .lt (.u64Lit 1) (.u64Lit 2) none)
+        (.u64Lit 42)
+        (.neverRec .u64Ty (.trapAbort .contractViolation (.var 0)))
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram accepts boolRec with lt + trapAbort"
+    (checkProgram defaultFuel boolShortCircuitProg) (.ok ()))
+  ok := ok && (<- assertEq "eraseAndRun boolRec short-circuits trapBranch"
+    (eraseAndRun boolShortCircuitProg) (.ok (.ok (.u64 42))))
   return ok
 
 private def testCheck : IO Bool := do
@@ -787,6 +850,124 @@ private def testCheck : IO Bool := do
   }
   ok := ok && (<- assertEq "checkProgram rejects trapAbort in zero pair comp"
     (isTypeError (checkProgram defaultFuel trapInErasedPairProg)) true)
+
+  let depBoolRecProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .boolRec
+        (.boolRec (.space 0) (.var 0) .u64Ty .unitTy)
+        (.boolLit true)
+        (.u64Lit 42)
+        .unitLit
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram accepts dependent boolRec motive"
+    (checkProgram defaultFuel depBoolRecProg) (.ok ()))
+
+  let badBranchProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .boolRec
+        (.boolRec (.space 0) (.var 0) .u64Ty .unitTy)
+        (.boolLit true)
+        .unitLit
+        (.u64Lit 42)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects dependent boolRec mismatch"
+    (isTypeError (checkProgram defaultFuel badBranchProg)) true)
+
+  let trapInPureBranchProg : CProgram := {
+    caps := #[trapDecl]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .boolRec .u64Ty (.boolLit true) (.u64Lit 42)
+        (.neverRec .u64Ty (.trapAbort .contractViolation (.u64Lit 0)))
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects trapAbort in pure dead branch"
+    (isTypeError (checkProgram defaultFuel trapInPureBranchProg)) true)
+
+  let badBoolScrutProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .boolRec .u64Ty (.u64Lit 1) (.u64Lit 2) (.u64Lit 3)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects non-bool boolRec scrutinee"
+    (isTypeError (checkProgram defaultFuel badBoolScrutProg)) true)
+
+  let badBoolMotiveProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .boolRec (.space 0) (.boolLit true) .u64Ty .unitTy
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects Space 1 runtime boolRec motive"
+    (isTypeError (checkProgram defaultFuel badBoolMotiveProg)) true)
+
+  let eqWithCapProg : CProgram := {
+    caps := #[trapDecl]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .cap
+      params := [{ mult := .one, ty := .capRef 0 }]
+      retTy := .u64Ty
+      body := .boolRec .u64Ty
+        (.primBin .eq (.u64Lit 1) (.u64Lit 1) (some (.var 0)))
+        (.u64Lit 1) (.u64Lit 0)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects eq with capArg"
+    (isTypeError (checkProgram defaultFuel eqWithCapProg)) true)
+
+  let ltWithCapProg : CProgram := {
+    caps := #[trapDecl]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .cap
+      params := [{ mult := .one, ty := .capRef 0 }]
+      retTy := .u64Ty
+      body := .boolRec .u64Ty
+        (.primBin .lt (.u64Lit 1) (.u64Lit 2) (some (.var 0)))
+        (.u64Lit 1) (.u64Lit 0)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects lt with capArg"
+    (isTypeError (checkProgram defaultFuel ltWithCapProg)) true)
   return ok
 
 public def runTests : IO Bool := do

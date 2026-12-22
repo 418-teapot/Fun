@@ -9,6 +9,7 @@ open Fun.Runtime
 public inductive Frame where
   | letBody (env : List Value) (body : RExpr)
   | seqR (env : List Value) (second : RExpr)
+  | ifBranch (env : List Value) (thenBranch elseBranch : RExpr)
   | binLeft (op : RBinOp) (env : List Value) (right : RExpr)
   | binRight (op : RBinOp) (lv : Value)
   | callArg (targetId : Nat) (env : List Value)
@@ -50,6 +51,13 @@ public inductive Step (prog : RProgram) : State → State → Prop where
       (.eval env first (.seqR env second :: k))
   | retSeq {v : Value} {env : List Value} {second : RExpr} {k : List Frame} :
     Step prog (.ret v (.seqR env second :: k)) (.eval env second k)
+  | ifElse {env : List Value} {c t e : RExpr} {k : List Frame} :
+    Step prog (.eval env (.ifElse c t e) k)
+      (.eval env c (.ifBranch env t e :: k))
+  | retIfTrue {env : List Value} {t e : RExpr} {k : List Frame} :
+    Step prog (.ret (.bool true) (.ifBranch env t e :: k)) (.eval env t k)
+  | retIfFalse {env : List Value} {t e : RExpr} {k : List Frame} :
+    Step prog (.ret (.bool false) (.ifBranch env t e :: k)) (.eval env e k)
   | bin {env : List Value} {op : RBinOp} {l r : RExpr} {k : List Frame} :
     Step prog (.eval env (.bin op l r) k)
       (.eval env l (.binLeft op env r :: k))
@@ -75,6 +83,18 @@ public inductive Step (prog : RProgram) : State → State → Prop where
   | retBinCheckedDivZero {a : BitVec 64} {k : List Frame} :
     Step prog (.ret (.u64 0) (.binRight .checkedDiv (.u64 a) :: k))
       (.trap .divideByZero k)
+  | retBinEq {a b : BitVec 64} {k : List Frame} :
+    Step prog (.ret (.u64 b) (.binRight .eq (.u64 a) :: k))
+      (.ret (.bool (a == b)) k)
+  | retBinNe {a b : BitVec 64} {k : List Frame} :
+    Step prog (.ret (.u64 b) (.binRight .ne (.u64 a) :: k))
+      (.ret (.bool (a != b)) k)
+  | retBinLt {a b : BitVec 64} {k : List Frame} :
+    Step prog (.ret (.u64 b) (.binRight .lt (.u64 a) :: k))
+      (.ret (.bool (BitVec.ult a b)) k)
+  | retBinLe {a b : BitVec 64} {k : List Frame} :
+    Step prog (.ret (.u64 b) (.binRight .le (.u64 a) :: k))
+      (.ret (.bool (BitVec.ule a b)) k)
   | callEmpty {env : List Value} {targetId : Nat} {k : List Frame}
       (h : targetId < prog.funcs.size) :
     (prog.funcs[targetId]).arity = 0 →

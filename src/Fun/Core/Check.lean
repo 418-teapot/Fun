@@ -66,7 +66,7 @@ mutual
         .ok (.space 0)
     | .unitTy =>
       if stage != .erased then
-        .error (.typeError "Unit type not allowed at runtime")
+        .error (.typeError "unit type not allowed at runtime")
       else
         .ok (.space 0)
     | .unitLit => .ok .unitTy
@@ -84,9 +84,31 @@ mutual
           let scrutVal <- eval fuel prog ctx.env scrut
           eval fuel prog (scrutVal :: ctx.env) motive
       | _ => .error (.typeError "unitRec motive must be a type")
+    | .boolTy =>
+      if stage != .erased then
+        .error (.typeError "bool type not allowed at runtime")
+      else
+        .ok (.space 0)
+    | .boolLit _ => .ok .boolTy
+    | .boolRec motive scrut thenBranch elseBranch => do
+      let mSort <- inferTerm fuel prog bound .erased false
+        (ctx.pushFresh .many .boolTy false) motive
+      match mSort with
+      | .space n =>
+        if stage == .runtime && n != 0 then
+          .error (.typeError "runtime boolRec motive must live in Type 0")
+        else do
+          checkTerm fuel prog bound stage allowCap ctx scrut .boolTy
+          let thenTy <- eval fuel prog (.boolLit true :: ctx.env) motive
+          checkTerm fuel prog bound stage allowCap ctx thenBranch thenTy
+          let elseTy <- eval fuel prog (.boolLit false :: ctx.env) motive
+          checkTerm fuel prog bound stage allowCap ctx elseBranch elseTy
+          let scrutVal <- eval fuel prog ctx.env scrut
+          eval fuel prog (scrutVal :: ctx.env) motive
+      | _ => .error (.typeError "boolRec motive must be a type")
     | .neverTy =>
       if stage != .erased then
-        .error (.typeError "Never type not allowed at runtime")
+        .error (.typeError "never type not allowed at runtime")
       else
         .ok (.space 0)
     | .neverRec motive scrut => do
@@ -209,6 +231,10 @@ mutual
         checkTerm fuel prog bound stage allowCap ctx left .u64Ty
         checkTerm fuel prog bound stage allowCap ctx right .u64Ty
         .ok .u64Ty
+      | .eq, none | .ne, none | .lt, none | .le, none => do
+        checkTerm fuel prog bound stage allowCap ctx left .u64Ty
+        checkTerm fuel prog bound stage allowCap ctx right .u64Ty
+        .ok .boolTy
       | .checkedAdd, some c | .checkedDiv, some c =>
         if stage != .runtime || !allowCap then
           .error (.typeError "capability primitive op not allowed here")

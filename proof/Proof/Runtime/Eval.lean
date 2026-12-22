@@ -14,6 +14,10 @@ public inductive RTy where
   | pair (t1 t2 : RTy)
   deriving Repr, BEq, DecidableEq
 
+@[expose] public def binOpRetTy : RBinOp → RTy
+  | .wrappingAdd | .checkedAdd | .checkedDiv => .u64
+  | .eq | .ne | .lt | .le => .bool
+
 public structure FuncSig where
   params : List RTy
   ret    : RTy
@@ -90,10 +94,16 @@ mutual
       ExprHasType sigs bound ctx first t1 →
       ExprHasType sigs bound ctx second t2 →
       ExprHasType sigs bound ctx (.seq first second) t2
+    | ifElse {ctx : List RTy} {cond thenBranch elseBranch : RExpr}
+        {ty : RTy} :
+      ExprHasType sigs bound ctx cond .bool →
+      ExprHasType sigs bound ctx thenBranch ty →
+      ExprHasType sigs bound ctx elseBranch ty →
+      ExprHasType sigs bound ctx (.ifElse cond thenBranch elseBranch) ty
     | bin {ctx : List RTy} {op : RBinOp} {l r : RExpr} :
       ExprHasType sigs bound ctx l .u64 →
       ExprHasType sigs bound ctx r .u64 →
-      ExprHasType sigs bound ctx (.bin op l r) .u64
+      ExprHasType sigs bound ctx (.bin op l r) (binOpRetTy op)
     | call {ctx : List RTy} {targetId : Nat} {args : List RExpr}
         (hBound : targetId < bound) (hSig : targetId < sigs.size) :
       ArgsHasType sigs bound ctx args (sigs[targetId]).params →
@@ -197,6 +207,22 @@ mutual
       | ok _ =>
         simp [hFirstEval, Bind.bind, Except.bind] at hEval
         exact evalExpr_preserves_type hProg hEnv hSecond hEval
+    | @ifElse _ cond thenBranch elseBranch _ hC hT hE =>
+      unfold evalExpr at hEval
+      cases hCEval : evalExpr prog bound env cond with
+      | error t =>
+        simp [hCEval, Bind.bind, Except.bind] at hEval
+      | ok cv =>
+        have hCTy := evalExpr_preserves_type hProg hEnv hC hCEval
+        cases hCTy with
+        | bool b =>
+          cases b with
+          | false =>
+            simp [hCEval, Bind.bind, Except.bind] at hEval
+            exact evalExpr_preserves_type hProg hEnv hE hEval
+          | true =>
+            simp [hCEval, Bind.bind, Except.bind] at hEval
+            exact evalExpr_preserves_type hProg hEnv hT hEval
     | @bin _ op l r hL hR =>
       unfold evalExpr at hEval
       cases hLEval : evalExpr prog bound env l with
@@ -222,6 +248,14 @@ mutual
             · simp at hEval
             · cases hEval
               exact .u64 _
+          · subst hEval
+            exact .bool _
+          · subst hEval
+            exact .bool _
+          · subst hEval
+            exact .bool _
+          · subst hEval
+            exact .bool _
     | @call _ targetId args hBound hSig hArgs =>
       have hTargetProg : targetId < prog.funcs.size := hProg.size_eq ▸ hSig
       have hFn := hProg.funcs_typed targetId hTargetProg
@@ -377,6 +411,41 @@ mutual
         | ok _ =>
           simp only [hSecondEval] at ihSecond
           exact .step .seq (ihFirst.trans (.step .retSeq ihSecond))
+    | @ifElse _ cond thenBranch elseBranch _ hC hT hE =>
+      have ihC :=
+        evalExpr_sound hProg hEnv hC (.ifBranch env thenBranch elseBranch :: k)
+      unfold evalExpr
+      cases hCEval : evalExpr prog bound env cond with
+      | error t =>
+        simp only [hCEval] at ihC
+        simp only [Bind.bind, Except.bind]
+        exact .step .ifElse (ihC.trans (.single .trapBubble))
+      | ok cv =>
+        simp only [hCEval] at ihC
+        have hCTy := evalExpr_preserves_type hProg hEnv hC hCEval
+        cases hCTy with
+        | bool b =>
+          cases b with
+          | false =>
+            have ihE := evalExpr_sound hProg hEnv hE k
+            simp only [Bind.bind, Except.bind]
+            cases hEEval : evalExpr prog bound env elseBranch with
+            | error t =>
+              simp only [hEEval] at ihE
+              exact .step .ifElse (ihC.trans (.step .retIfFalse ihE))
+            | ok _ =>
+              simp only [hEEval] at ihE
+              exact .step .ifElse (ihC.trans (.step .retIfFalse ihE))
+          | true =>
+            have ihT := evalExpr_sound hProg hEnv hT k
+            simp only [Bind.bind, Except.bind]
+            cases hTEval : evalExpr prog bound env thenBranch with
+            | error t =>
+              simp only [hTEval] at ihT
+              exact .step .ifElse (ihC.trans (.step .retIfTrue ihT))
+            | ok _ =>
+              simp only [hTEval] at ihT
+              exact .step .ifElse (ihC.trans (.step .retIfTrue ihT))
     | @bin _ op l r hL hR =>
       have ihL := evalExpr_sound hProg hEnv hL (.binLeft op env r :: k)
       unfold evalExpr
@@ -428,6 +497,14 @@ mutual
               exact .step .bin
                 (ihL.trans (.step .retBinLeft
                   (ihR.trans (.single (.retBinCheckedDivOk hb)))))
+          · exact .step .bin
+              (ihL.trans (.step .retBinLeft (ihR.trans (.single .retBinEq))))
+          · exact .step .bin
+              (ihL.trans (.step .retBinLeft (ihR.trans (.single .retBinNe))))
+          · exact .step .bin
+              (ihL.trans (.step .retBinLeft (ihR.trans (.single .retBinLt))))
+          · exact .step .bin
+              (ihL.trans (.step .retBinLeft (ihR.trans (.single .retBinLe))))
     | @call _ targetId args hBound hSig hArgs =>
       have hTargetProg : targetId < prog.funcs.size := hProg.size_eq ▸ hSig
       have hFn := hProg.funcs_typed targetId hTargetProg
