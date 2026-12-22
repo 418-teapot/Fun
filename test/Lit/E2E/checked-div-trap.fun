@@ -4,4 +4,6 @@
 // CHECK: Trap.divideByZero
 // CHECK-NOT: {{.}}
 
-fun main() -> Comp(Trap, u64) { 10 + 2 / 0 }
+fun main(using trap: Trap) -> u64 {
+  wrapping_add(10, checked_div(2, 0))
+}

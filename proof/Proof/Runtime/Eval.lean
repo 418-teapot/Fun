@@ -10,7 +10,6 @@ open Fun.Runtime
 public inductive RTy where
   | u64
   | bool
-  | token
   deriving Repr, BEq, DecidableEq
 
 public structure FuncSig where
@@ -21,7 +20,6 @@ public structure FuncSig where
 public inductive ValHasType : Value → RTy → Prop where
   | u64 (v : BitVec 64) : ValHasType (.u64 v) .u64
   | bool (b : Bool) : ValHasType (.bool b) .bool
-  | token : ValHasType .token .token
 
 public inductive EnvHasType : List Value → List RTy → Prop where
   | nil : EnvHasType [] []
@@ -71,8 +69,6 @@ mutual
       ExprHasType sigs bound ctx (.num v) .u64
     | bool {ctx : List RTy} (b : Bool) :
       ExprHasType sigs bound ctx (.bool b) .bool
-    | token {ctx : List RTy} :
-      ExprHasType sigs bound ctx .token .token
     | var {ctx : List RTy} {idx : Nat} {ty : RTy} :
       ctx[idx]? = some ty →
       ExprHasType sigs bound ctx (.var idx) ty
@@ -88,9 +84,6 @@ mutual
         (hBound : targetId < bound) (hSig : targetId < sigs.size) :
       ArgsHasType sigs bound ctx args (sigs[targetId]).params →
       ExprHasType sigs bound ctx (.call targetId args) (sigs[targetId]).ret
-    | consume {ctx : List RTy} {res : RExpr} :
-      ExprHasType sigs bound ctx res .token →
-      ExprHasType sigs bound ctx (.consume res) .u64
 
   public inductive ArgsHasType (sigs : Array FuncSig) (bound : Nat) :
       List RTy → List RExpr → List RTy → Prop where
@@ -129,7 +122,7 @@ public structure ProgramTyping (prog : RProgram)
       FuncWellTyped prog sigs fid hProg (size_eq ▸ hProg)
 
 /-- Well-formedness: `targetId < fid` acyclic calls, reversed param
-    de Bruijn binding, typed ops/`consume`, and zero-arg `main`. -/
+    de Bruijn binding, typed ops, and zero-arg `main`. -/
 public inductive WellFormed (prog : RProgram) : Prop where
   | intro (sigs : Array FuncSig) (typing : ProgramTyping prog sigs) :
     WellFormed prog
@@ -152,10 +145,6 @@ mutual
       simp [evalExpr] at hEval
       subst hEval
       exact .bool _
-    | token =>
-      simp [evalExpr] at hEval
-      subst hEval
-      exact .token
     | var hGet =>
       obtain ⟨w, hw, hTy⟩ := hEnv.lookup hGet
       simp [evalExpr, hw] at hEval
@@ -191,6 +180,10 @@ mutual
             · simp at hEval
             · cases hEval
               exact .u64 _
+          · split at hEval
+            · simp at hEval
+            · cases hEval
+              exact .u64 _
     | @call _ targetId args hBound hSig hArgs =>
       have hTargetProg : targetId < prog.funcs.size := hProg.size_eq ▸ hSig
       have hFn := hProg.funcs_typed targetId hTargetProg
@@ -206,17 +199,6 @@ mutual
         simp [hArgsEval, hLen, Bind.bind, Except.bind] at hEval
         exact evalExpr_preserves_type hProg hArgValsTy.reverse
           hFn.body_typed hEval
-    | @consume _ res hRes =>
-      unfold evalExpr at hEval
-      cases hResEval : evalExpr prog bound env res with
-      | error t =>
-        simp [hResEval, Bind.bind, Except.bind] at hEval
-      | ok rv =>
-        have hRTy := evalExpr_preserves_type hProg hEnv hRes hResEval
-        cases hRTy
-        simp [hResEval, Bind.bind, Except.bind] at hEval
-        subst hEval
-        exact .u64 _
   termination_by (bound, sizeOf expr)
 
   public theorem evalArgs_preserves_type {prog : RProgram}
@@ -270,9 +252,6 @@ mutual
     | bool _ =>
       simp only [evalExpr]
       exact .single .bool
-    | token =>
-      simp only [evalExpr]
-      exact .single .token
     | var hGet =>
       obtain ⟨w, hw, _⟩ := hEnv.lookup hGet
       simp only [evalExpr, hw]
@@ -325,19 +304,29 @@ mutual
           rename_i b
           cases op <;> simp only [Bind.bind, Except.bind]
           · exact .step .bin
-              (ihL.trans (.step .retBinLeft (ihR.trans (.single .retBinAdd))))
+              (ihL.trans (.step .retBinLeft
+                (ihR.trans (.single .retBinWrappingAdd))))
+          · by_cases hOv : a.toNat + b.toNat > 18446744073709551615
+            · simp only [hOv, ↓reduceIte]
+              exact .step .bin
+                (ihL.trans (.step .retBinLeft
+                  (ihR.trans (.single (.retBinCheckedAddOverflow hOv)))))
+            · have hLe : a.toNat + b.toNat ≤ 18446744073709551615 := by omega
+              simp only [hOv, ↓reduceIte]
+              exact .step .bin
+                (ihL.trans (.step .retBinLeft
+                  (ihR.trans (.single (.retBinCheckedAddOk hLe)))))
           · by_cases hb : b = 0
             · subst hb
               simp only [beq_self_eq_true, ↓reduceIte]
               exact .step .bin
-                (ihL.trans
-                  (.step .retBinLeft (ihR.trans (.single .retBinDivZero))))
+                (ihL.trans (.step .retBinLeft
+                  (ihR.trans (.single .retBinCheckedDivZero))))
             · have hbBool : (b == 0) = false := beq_false_of_ne hb
               simp only [hbBool, Bool.false_eq_true, ↓reduceIte]
               exact .step .bin
-                (ihL.trans
-                  (.step .retBinLeft
-                    (ihR.trans (.single (.retBinDivOk hb)))))
+                (ihL.trans (.step .retBinLeft
+                  (ihR.trans (.single (.retBinCheckedDivOk hb)))))
     | @call _ targetId args hBound hSig hArgs =>
       have hTargetProg : targetId < prog.funcs.size := hProg.size_eq ▸ hSig
       have hFn := hProg.funcs_typed targetId hTargetProg
@@ -397,20 +386,6 @@ mutual
             simp only [hBodyEval] at hBodySound
             exact .step (.callCons hTargetProg hArgsLen)
               (hArgsSound.trans hBodySound)
-    | @consume _ res hRes =>
-      have ihRes := evalExpr_sound hProg hEnv hRes (.consumeArg :: k)
-      unfold evalExpr
-      cases hResEval : evalExpr prog bound env res with
-      | error t =>
-        simp only [hResEval] at ihRes
-        simp only [Bind.bind, Except.bind]
-        exact .step .consume (ihRes.trans (.single .trapBubble))
-      | ok rv =>
-        simp only [hResEval] at ihRes
-        have hRTy := evalExpr_preserves_type hProg hEnv hRes hResEval
-        cases hRTy
-        simp only [Bind.bind, Except.bind]
-        exact .step .consume (ihRes.trans (.single .retConsume))
   termination_by (bound, sizeOf expr)
 
   public theorem evalArgs_sound {prog : RProgram} {sigs : Array FuncSig}

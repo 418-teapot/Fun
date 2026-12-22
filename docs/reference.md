@@ -6,39 +6,39 @@
 
 一个 Fun 程序由一个或多个顶层函数组成。
 
-最后一个函数必须是入口函数 `main`。`main` 不接受参数，返回类型为 `u64` 或 `Comp(Trap, u64)`。
+最后一个函数必须是入口函数 `main`。`main` 不接受普通值参数，可声明 `using` 能力参数（类型为 `Trap`），返回类型为 `u64`。
 
 ```text
-fun add_half(a: u64, b: u64) -> u64 {
-  a + b / 2
+fun add_half(a: u64, b: u64, using trap: Trap) -> u64 {
+  wrapping_add(a, checked_div(b, 2))
 }
 
-fun main() -> u64 {
+fun main(using trap: Trap) -> u64 {
   let x: u64 = 10;
   let x: u64 = add_half(x, 6);
-  x + 29
+  wrapping_add(x, 29)
 }
 ```
 
 ## 2. 词法
 
 - **空白与注释**：空格、制表符和换行分隔记号。`//` 引导单行注释，持续到行尾。不支持块注释。
-- **关键字**：语言只有 4 个关键字——`fun`、`let`、`true`、`false`。其他常见名称（如 `u64`、`main`、`Comp`、`Trap`）都是普通标识符。
+- **关键字**：语言保留 7 个关键字——`fun`、`let`、`true`、`false`、`comptime`、`using`、`expose`。其他常见名称（如 `u64`、`Trap`、`main`、`wrapping_add`、`checked_add`、`checked_div`）都是普通标识符。
 - **标识符**：以英文字母或 `_` 开头，后接零或多个英文字母、数字或 `_`。
 - **整数字面量**：非负十进制整数，取值范围为 `0` 到 `18446744073709551615`（$2^{64} - 1$）。不支持负号、进制前缀或数字分隔符。
-- **符号**：`(` `)` `{` `}` `:` `::` `,` `;` `=` `->` `+` `/`。未识别字符或未紧跟 `>` 的 `-` 会触发词法错误。
+- **符号**：`(` `)` `{` `}` `:` `,` `;` `=` `->` `+` `/`。未识别字符或未紧跟 `>` 的 `-` 会触发词法错误。
 
 ## 3. 语法
 
 ```ebnf
 Program   ::= Function { Function }
-Function  ::= "fun" IDENT "(" [ Params ] ")" "->" TypeExpr Block
-Params    ::= Param { "," Param }
-Param     ::= IDENT ":" TypeExpr
+Function  ::= [ "expose" ] "fun" IDENT "(" [ Params ] ")" "->" TypeExpr Block
+Params    ::= Param { "," Param } [ "," ]
+Param     ::= [ "comptime" | "using" ] IDENT ":" TypeExpr
 TypeExpr  ::= Expr
 
 Block     ::= "{" BlockBody "}"
-BlockBody ::= "let" IDENT ":" TypeExpr "=" Expr ";" BlockBody
+BlockBody ::= "let" [ "using" ] IDENT ":" TypeExpr "=" Expr ";" BlockBody
             | Expr
 
 Expr      ::= Sum
@@ -48,44 +48,47 @@ Atom      ::= INT_LIT
             | "true"
             | "false"
             | "(" Expr ")"
-            | "Token" "::" "new" "(" ")"
             | IDENT "(" [ ArgList ] ")"
             | IDENT
-ArgList   ::= Expr { "," Expr }
+ArgList   ::= CallArg { "," CallArg } [ "," ]
+CallArg   ::= [ "using" ] Expr
 ```
 
 语法规则补充：
 
 - **优先级与结合性**：`/` 的优先级高于 `+`。两者都从左到右结合。圆括号可以改变结合顺序。
-- **代码块**：代码块包含零或多个以 `;` 结尾的 `let` 绑定，末尾必须跟一个不带分号的表达式作为结果。`let` 绑定不能嵌套在表达式内部。
-- **列表分隔**：参数列表与调用实参列表都不允许尾随逗号。
-- **路径写法**：`::` 目前只允许 `Token::new()` 这一种形式。其他 `X::Y` 写法会触发语法错误。
+- **代码块**：代码块包含零或多个以 `;` 结尾的 `let` 或 `let using` 绑定，末尾必须跟一个不带分号的表达式作为结果。`let` 绑定不能嵌套在表达式内部。
+- **列表分隔**：参数列表与调用实参列表都支持可选的尾随逗号。
 
 ## 4. 静态规则
 
 程序运行前会依次完成以下检查，遇到首个错误即停止并报告位置。
 
-- **类型**：函数参数、`let` 绑定与普通函数的返回类型必须为 `u64`。`main` 的返回类型必须为 `u64` 或 `Comp(Trap, u64)`。
-- **唯一命名**：顶层函数名不能重复。同一个函数的参数名不能重复。
+- **参数段顺序**：函数参数必须按 `comptime` -> 普通值参数 -> `using` 顺序排列，且每个函数最多声明 1 个 `using` 参数（类型为 `Trap`）。
+- **类型**：普通值参数与所有函数的返回类型必须为 `u64`；普通 `let` 绑定类型可为 `u64` 或 `Trap`；`using` 参数与 `let using` 绑定类型必须为 `Trap`。禁止将 `Trap` 变量用于期望 `u64` 的位置。
+- **唯一命名**：顶层函数名不能重复，且不能重定义内置函数 `wrapping_add`、`checked_add`、`checked_div`。同一个函数的参数名不能重复。
 - **作用域与遮蔽**：函数内只能访问本函数参数与此前定义的局部变量。内层 `let` 可以与外层变量同名，并遮蔽外层变量。
-- **`let` 初始化顺序**：在 `let x: u64 = v; body` 中，编译器先检查 `v`，再把 `x` 加入 `body` 的作用域。`v` 不能引用正在定义的 `x`。
-- **函数调用**：函数只能调用定义在它之前的顶层函数。不支持前向调用与递归。调用的实参数量必须与目标函数的参数数量一致。
-- **入口限制**：`main` 不能出现在非末尾位置，也不能声明参数。
-- **暂未启用的语法**：`true`、`false`、`Token::new()`、`consume(...)`、表达式位置的 `Comp(...)`，以及除上述规则外的类型写法目前只能通过语法解析，静态检查会拒绝它们。
+- **`let` 初始化顺序**：在 `let x: T = v; body` 中，编译器先检查 `v`，再把 `x` 加入 `body` 的作用域。`v` 不能引用正在定义的 `x`。
+- **隐式 `using` 解析**：只有当前作用域内的 `using` 参数与 `let using` 绑定进入隐式上下文池；普通 `let` 绑定（即使类型为 `Trap`）不进入隐式池。调用需要 `Trap` 的函数（`checked_add`、`checked_div` 或带 `using` 参数的用户函数）时，若未显式提供 `using <trap>` 实参，隐式池中必须恰好存在 1 个匹配的 `Trap` 绑定（0 个或 2 个及以上均报错）。纯函数（如 `wrapping_add`）拒绝接收 `using` 实参。
+- **调用与参数对齐**：函数只能调用定义在它之前的顶层函数或内置函数，不支持前向调用与递归。调用点位置实参必须排在 `using` 实参之前，且数量与目标函数的普通值参数数量一致。
+- **展开限制**：`expose` 仅允许修饰不含能力参数的纯函数，禁止修饰带有 `using` 能力参数的函数。
+- **入口限制**：`main` 不能出现在非末尾位置，也不能声明普通值参数。
+- **暂未启用的语法**：`true`、`false`、`comptime` 参数与中缀 `+`、`/` 目前只能通过语法解析，静态检查会拒绝它们（算术运算需使用 `wrapping_add`、`checked_add`、`checked_div`）。
 
 ## 5. 求值规则
 
 程序从 `main` 开始执行，严格按**从左到右**的顺序求值：
 
-1. `let x: u64 = v; body` 先求值 `v`，将结果绑定到 `x`，再求值 `body`。
-2. `a + b` 和 `a / b` 先求值 `a`，再求值 `b`。
-3. `f(a, b)` 从左到右依次求值全部实参，再进入 `f` 的函数体。
+1. `let x: u64 = v; body` 先求值 `v`，将结果绑定到 `x`，再求值 `body`。`Trap` 绑定在降级至运行时前完全擦除。
+2. `wrapping_add(a, b)`、`checked_add(a, b)`、`checked_div(a, b)` 先求值 `a`，再求值 `b`。
+3. `f(a, b)` 从左到右依次求值全部值实参，再进入 `f` 的函数体。
 
 运算与中止规则：
 
-- **加法 `+`**：执行 64 位无符号加法。超出 `18446744073709551615` 时回绕到 `0`（例如 `18446744073709551615 + 1` 的结果为 `Value.u64 0`）。
-- **除法 `/`**：执行 64 位无符号整除（向零截断）。除数为 `0` 时触发中止 `Trap.divideByZero`。
-- **中止传播**：任意子表达式、实参或被调函数触发 `Trap.divideByZero` 时，程序立刻停止后续求值，并将 `Trap.divideByZero` 作为最终结果返回。
+- **`wrapping_add(a, b)`**：执行 64 位无符号加法。超出 `18446744073709551615` 时回绕到 `0`（例如 `wrapping_add(18446744073709551615, 1)` 的结果为 `Value.u64 0`），永不触发中止。
+- **`checked_add(a, b)`**：执行 64 位无符号加法。结果超出 `18446744073709551615` 时触发中止 `Trap.overflow`。
+- **`checked_div(a, b)`**：执行 64 位无符号整除（向零截断）。除数为 `0` 时触发中止 `Trap.divideByZero`。
+- **中止传播**：任意子表达式、实参或被调函数触发 `Trap` 时，程序立刻停止后续求值，并将对应的 `Trap` 作为最终结果返回。
 
 ## 6. 命令行工具
 
@@ -93,7 +96,7 @@ ArgList   ::= Expr { "," Expr }
 
 | 命令 | 作用 |
 | --- | --- |
-| `fun <file.fun>` | 编译并运行程序。成功或触发中止时向标准输出打印 `Value.u64 <n>` 或 `Trap.divideByZero`（退出码 `0`）；出错时向标准错误打印诊断信息（退出码 `1`）。 |
+| `fun <file.fun>` | 编译并运行程序。成功或触发中止时向标准输出打印 `Value.u64 <n>`、`Trap.divideByZero` 或 `Trap.overflow`（退出码 `0`）；出错时向标准错误打印诊断信息（退出码 `1`）。 |
 | `fun --dump-ast <file.fun>` | 执行词法与语法分析，打印语法树。 |
 | `fun --dump-ir <file.fun>` | 执行静态检查，打印中间表示。 |
 | `fun --verify-diagnostics <file.fun>` | 核对源码中的期望错误注释与实际报错是否一致。 |
@@ -123,12 +126,12 @@ ArgList   ::= Expr { "," Expr }
 除零中止会沿函数调用向上传播：
 
 ```text
-fun div(a: u64, b: u64) -> u64 {
-  a / b
+fun div(a: u64, b: u64, using trap: Trap) -> u64 {
+  checked_div(a, b)
 }
 
-fun main() -> Comp(Trap, u64) {
-  10 + div(2, 0)
+fun main(using trap: Trap) -> u64 {
+  wrapping_add(10, div(2, 0))
 }
 ```
 

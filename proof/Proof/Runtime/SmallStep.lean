@@ -12,7 +12,6 @@ public inductive Frame where
   | binRight (op : RBinOp) (lv : Value)
   | callArg (targetId : Nat) (env : List Value)
       (done : List Value) (rest : List RExpr)
-  | consumeArg
   deriving Repr, BEq
 
 public inductive State where
@@ -28,8 +27,6 @@ public inductive Step (prog : RProgram) : State → State → Prop where
     Step prog (.eval env (.num v) k) (.ret (.u64 v) k)
   | bool {env : List Value} {b : Bool} {k : List Frame} :
     Step prog (.eval env (.bool b) k) (.ret (.bool b) k)
-  | token {env : List Value} {k : List Frame} :
-    Step prog (.eval env .token k) (.ret .token k)
   | var {env : List Value} {idx : Nat} {v : Value} {k : List Frame} :
     env[idx]? = some v →
     Step prog (.eval env (.var idx) k) (.ret v k)
@@ -46,15 +43,23 @@ public inductive Step (prog : RProgram) : State → State → Prop where
       {k : List Frame} :
     Step prog (.ret lv (.binLeft op env r :: k))
       (.eval env r (.binRight op lv :: k))
-  | retBinAdd {a b : BitVec 64} {k : List Frame} :
-    Step prog (.ret (.u64 b) (.binRight .add (.u64 a) :: k))
+  | retBinWrappingAdd {a b : BitVec 64} {k : List Frame} :
+    Step prog (.ret (.u64 b) (.binRight .wrappingAdd (.u64 a) :: k))
       (.ret (.u64 (a + b)) k)
-  | retBinDivOk {a b : BitVec 64} {k : List Frame} :
+  | retBinCheckedAddOk {a b : BitVec 64} {k : List Frame} :
+    a.toNat + b.toNat ≤ 18446744073709551615 →
+    Step prog (.ret (.u64 b) (.binRight .checkedAdd (.u64 a) :: k))
+      (.ret (.u64 (a + b)) k)
+  | retBinCheckedAddOverflow {a b : BitVec 64} {k : List Frame} :
+    a.toNat + b.toNat > 18446744073709551615 →
+    Step prog (.ret (.u64 b) (.binRight .checkedAdd (.u64 a) :: k))
+      (.trap .overflow k)
+  | retBinCheckedDivOk {a b : BitVec 64} {k : List Frame} :
     b ≠ 0 →
-    Step prog (.ret (.u64 b) (.binRight .div (.u64 a) :: k))
+    Step prog (.ret (.u64 b) (.binRight .checkedDiv (.u64 a) :: k))
       (.ret (.u64 (a / b)) k)
-  | retBinDivZero {a : BitVec 64} {k : List Frame} :
-    Step prog (.ret (.u64 0) (.binRight .div (.u64 a) :: k))
+  | retBinCheckedDivZero {a : BitVec 64} {k : List Frame} :
+    Step prog (.ret (.u64 0) (.binRight .checkedDiv (.u64 a) :: k))
       (.trap .divideByZero k)
   | callEmpty {env : List Value} {targetId : Nat} {k : List Frame}
       (h : targetId < prog.funcs.size) :
@@ -75,11 +80,6 @@ public inductive Step (prog : RProgram) : State → State → Prop where
       {k : List Frame} (h : targetId < prog.funcs.size) :
     Step prog (.ret v (.callArg targetId env done [] :: k))
       (.eval (v :: done) (prog.funcs[targetId]).body k)
-  | consume {env : List Value} {res : RExpr} {k : List Frame} :
-    Step prog (.eval env (.consume res) k)
-      (.eval env res (.consumeArg :: k))
-  | retConsume {k : List Frame} :
-    Step prog (.ret .token (.consumeArg :: k)) (.ret (.u64 0) k)
   | trapBubble {t : Trap} {f : Frame} {k : List Frame} :
     Step prog (.trap t (f :: k)) (.trap t k)
 
@@ -115,10 +115,16 @@ public theorem step_deterministic {prog : RProgram} {s s1 s2 : State}
     rw [hv1] at hv2
     cases hv2
     rfl
-  case retBinDivOk.retBinDivZero =>
+  case retBinCheckedAddOk.retBinCheckedAddOverflow =>
+    rename_i hle hgt
+    exact False.elim (Nat.not_lt.mpr hle hgt)
+  case retBinCheckedAddOverflow.retBinCheckedAddOk =>
+    rename_i hgt hle
+    exact False.elim (Nat.not_lt.mpr hle hgt)
+  case retBinCheckedDivOk.retBinCheckedDivZero =>
     rename_i hb
     exact False.elim (hb rfl)
-  case retBinDivZero.retBinDivOk =>
+  case retBinCheckedDivZero.retBinCheckedDivOk =>
     rename_i hb
     exact False.elim (hb rfl)
 
@@ -137,7 +143,8 @@ private theorem finalState_inj {r1 r2 : Except Trap Value}
   | error t1 =>
     cases r2 with
     | ok _ => simp [finalState] at h
-    | error t2 => cases t1; cases t2; rfl
+    | error t2 =>
+      cases t1 <;> cases t2 <;> simp [finalState] at h <;> rfl
 
 /-- Combines `step_deterministic` and `finalState_irreducible` to prove
     final states unique (used by `eval_complete`). -/

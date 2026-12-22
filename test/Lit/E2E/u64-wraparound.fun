@@ -4,4 +4,4 @@
 // CHECK: Value.u64 0
 // CHECK-NOT: {{.}}
 
-fun main() -> u64 { 18446744073709551615 + 1 }
+fun main() -> u64 { wrapping_add(18446744073709551615, 1) }

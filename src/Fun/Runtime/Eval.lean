@@ -13,7 +13,6 @@ mutual
     match expr with
     | .num v => .ok (.u64 v)
     | .bool b => .ok (.bool b)
-    | .token => .ok .token
     | .var idx =>
       match env[idx]? with
       | some v => .ok v
@@ -25,8 +24,11 @@ mutual
       let lv <- evalExpr prog bound env l
       let rv <- evalExpr prog bound env r
       match op, lv, rv with
-      | .add, .u64 a, .u64 b => .ok (.u64 (a + b))
-      | .div, .u64 a, .u64 b =>
+      | .wrappingAdd, .u64 a, .u64 b => .ok (.u64 (a + b))
+      | .checkedAdd, .u64 a, .u64 b =>
+        if a.toNat + b.toNat > 18446744073709551615 then .error .overflow
+        else .ok (.u64 (a + b))
+      | .checkedDiv, .u64 a, .u64 b =>
         if b == 0 then .error .divideByZero
         else .ok (.u64 (a / b))
       | _, _, _ => .ok (.u64 0)
@@ -43,11 +45,6 @@ mutual
           .ok (.u64 0)
       else
         .ok (.u64 0)
-    | .consume resExpr => do
-      let rv <- evalExpr prog bound env resExpr
-      match rv with
-      | .token => .ok (.u64 0)
-      | _ => .ok (.u64 0)
   termination_by (bound, sizeOf expr)
 
   @[expose] public def evalArgs (prog : RProgram) (bound : Nat)

@@ -11,6 +11,9 @@ public inductive TokenKind where
   | kwLet
   | kwTrue
   | kwFalse
+  | kwComptime
+  | kwUsing
+  | kwExpose
   | ident (name : String)
   | intLit (value : Nat)
   | lparen
@@ -18,7 +21,6 @@ public inductive TokenKind where
   | lbrace
   | rbrace
   | colon
-  | colonColon
   | comma
   | semi
   | eq
@@ -35,6 +37,9 @@ public def describe : TokenKind -> String
   | .kwLet      => "`let`"
   | .kwTrue     => "`true`"
   | .kwFalse    => "`false`"
+  | .kwComptime => "`comptime`"
+  | .kwUsing    => "`using`"
+  | .kwExpose   => "`expose`"
   | .ident s    => s!"identifier `{s}`"
   | .intLit n   => s!"integer `{n}`"
   | .lparen     => "`(`"
@@ -42,7 +47,6 @@ public def describe : TokenKind -> String
   | .lbrace     => "`{`"
   | .rbrace     => "`}`"
   | .colon      => "`:`"
-  | .colonColon => "`::`"
   | .comma      => "`,`"
   | .semi       => "`;`"
   | .eq         => "`=`"
@@ -201,11 +205,14 @@ termination_by chars.size - idx
 
 private def keywordOrIdent (s : String) : TokenKind :=
   match s with
-  | "fun"   => .kwFun
-  | "let"   => .kwLet
-  | "true"  => .kwTrue
-  | "false" => .kwFalse
-  | _       => .ident s
+  | "fun"      => .kwFun
+  | "let"      => .kwLet
+  | "true"     => .kwTrue
+  | "false"    => .kwFalse
+  | "comptime" => .kwComptime
+  | "using"    => .kwUsing
+  | "expose"   => .kwExpose
+  | _          => .ident s
 
 private def lexLoop (chars : Array Char) (idx0 : Nat) (loc0 : Loc)
     (acc : Array Token) : Except FunError (Array Token) :=
@@ -254,15 +261,7 @@ private def lexLoop (chars : Array Char) (idx0 : Nat) (loc0 : Loc)
         | '/' =>
           lexLoop chars (idx + 1) nextLoc (acc.push { kind := .slash, loc })
         | ':' =>
-          if h2 : idx + 1 < chars.size then
-            if chars[idx + 1] == ':' then
-              let loc' := advanceChar ':' (advanceChar ':' loc)
-              let tok := { kind := .colonColon, loc }
-              lexLoop chars (idx + 2) loc' (acc.push tok)
-            else
-              lexLoop chars (idx + 1) nextLoc (acc.push { kind := .colon, loc })
-          else
-            lexLoop chars (idx + 1) nextLoc (acc.push { kind := .colon, loc })
+          lexLoop chars (idx + 1) nextLoc (acc.push { kind := .colon, loc })
         | '-' =>
           if h2 : idx + 1 < chars.size then
             if chars[idx + 1] == '>' then
@@ -283,8 +282,8 @@ decreasing_by all_goals omega
 
 end Lexer
 
-/-- Reserves only `fun`/`let`/`true`/`false` as keywords and always
-    appends a trailing `.eof` sentinel token. -/
+/-- Reserves `fun`/`let`/`true`/`false`/`comptime`/`using`/`expose` as
+    keywords and always appends a trailing `.eof` sentinel token. -/
 public def tokenize (src : String) : Except FunError (Array Token) :=
   let chars := src.toList.toArray
   Lexer.lexLoop chars 0 Loc.start #[]

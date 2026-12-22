@@ -3,29 +3,29 @@ module
 namespace Fun.Runtime
 
 public inductive RBinOp where
-  | add
-  | div
+  | wrappingAdd
+  | checkedAdd
+  | checkedDiv
   deriving Repr, BEq, DecidableEq
 
 namespace RBinOp
 
 @[expose] public def dump : RBinOp -> String
-  | .add => "+"
-  | .div => "/"
+  | .wrappingAdd => "wrapping_add"
+  | .checkedAdd  => "checked_add"
+  | .checkedDiv  => "checked_div"
 
 end RBinOp
 
 /-- Untyped Runtime IR expressions (0-multiplicity terms erased,
     de Bruijn indexed). -/
 public inductive RExpr where
-  | num     (value : BitVec 64)
-  | bool    (value : Bool)
-  | token
-  | var     (index : Nat)
-  | letIn   (value body : RExpr)
-  | bin     (op : RBinOp) (left right : RExpr)
-  | call    (funcId : Nat) (args : List RExpr)
-  | consume (resource : RExpr)
+  | num   (value : BitVec 64)
+  | bool  (value : Bool)
+  | var   (index : Nat)
+  | letIn (value body : RExpr)
+  | bin   (op : RBinOp) (left right : RExpr)
+  | call  (funcId : Nat) (args : List RExpr)
   deriving Repr, BEq
 
 namespace RExpr
@@ -34,7 +34,6 @@ mutual
   public def dump : RExpr -> String
     | .num v => s!"(num {v.toNat})"
     | .bool b => s!"(bool {b})"
-    | .token => "(token)"
     | .var idx => s!"(var {idx})"
     | .letIn val body => s!"(let {val.dump} {body.dump})"
     | .bin op l r => s!"({op.dump} {l.dump} {r.dump})"
@@ -42,7 +41,6 @@ mutual
       let argsStr := String.intercalate " " (dumpList args)
       if argsStr.isEmpty then s!"(call {funcId})"
       else s!"(call {funcId} {argsStr})"
-    | .consume res => s!"(consume {res.dump})"
 
   private def dumpList : List RExpr -> List String
     | [] => []
@@ -81,9 +79,8 @@ public def dump (p : RProgram) : String :=
 end RProgram
 
 public inductive Value where
-  | u64   (v : BitVec 64)
-  | bool  (v : Bool)
-  | token
+  | u64  (v : BitVec 64)
+  | bool (v : Bool)
   deriving Repr, BEq, DecidableEq
 
 namespace Value
@@ -92,12 +89,12 @@ public instance : ToString Value where
   toString
     | .u64 v => s!"Value.u64 {v.toNat}"
     | .bool b => s!"Value.bool {b}"
-    | .token => "Value.token"
 
 end Value
 
 public inductive Trap where
   | divideByZero
+  | overflow
   deriving Repr, BEq, DecidableEq
 
 namespace Trap
@@ -105,6 +102,7 @@ namespace Trap
 public instance : ToString Trap where
   toString
     | .divideByZero => "Trap.divideByZero"
+    | .overflow     => "Trap.overflow"
 
 end Trap
 

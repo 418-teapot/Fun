@@ -30,17 +30,18 @@ public def runTests : IO Bool := do
   let mut ok := true
   let u64Max : BitVec 64 := BitVec.ofNat 64 18446744073709551615
   let prog1 : RProgram := {
-    funcs := #[{ arity := 0, body := .bin .add (.num u64Max) (.num 1) }]
+    funcs := #[{ arity := 0, body := .bin .wrappingAdd (.num u64Max) (.num 1) }]
     mainId := 0
   }
-  ok := ok && (<- assertEq "u64Max + 1 = 0" (eval prog1) (.ok (.u64 0)))
+  ok := ok && (<- assertEq "wrappingAdd u64Max + 1 = 0"
+    (eval prog1) (.ok (.u64 0)))
 
   let prog2 : RProgram := {
     funcs := #[{
       arity := 0
       body := .letIn (.num 10)
-        (.letIn (.bin .add (.var 0) (.num 5))
-          (.bin .add (.var 0) (.num 1)))
+        (.letIn (.bin .wrappingAdd (.var 0) (.num 5))
+          (.bin .wrappingAdd (.var 0) (.num 1)))
     }]
     mainId := 0
   }
@@ -48,62 +49,71 @@ public def runTests : IO Bool := do
 
   let prog3 : RProgram := {
     funcs := #[
-      { arity := 2, body := .bin .div (.var 1) (.var 0) },
+      { arity := 2, body := .bin .checkedDiv (.var 1) (.var 0) },
       { arity := 0, body := .call 0 [.num 20, .num 4] }
     ]
     mainId := 1
   }
-  ok := ok && (<- assertEq "call arg order div2(20, 4) = 5"
+  ok := ok && (<- assertEq "call arg order checkedDiv(20, 4) = 5"
     (eval prog3) (.ok (.u64 5)))
 
   let prog4 : RProgram := {
-    funcs := #[{ arity := 0, body := .consume .token }]
+    funcs := #[{ arity := 0, body := .bin .checkedAdd (.num u64Max) (.num 0) }]
     mainId := 0
   }
-  ok := ok && (<- assertEq "consume(token) = 0" (eval prog4) (.ok (.u64 0)))
+  ok := ok && (<- assertEq "checkedAdd u64Max + 0 = u64Max"
+    (eval prog4) (.ok (.u64 u64Max)))
 
   let prog5 : RProgram := {
-    funcs := #[{
-      arity := 0
-      body := .bin .add (.bin .div (.num 1) (.num 0)) (.consume .token)
-    }]
+    funcs := #[{ arity := 0, body := .bin .checkedAdd (.num u64Max) (.num 1) }]
     mainId := 0
   }
-  ok := ok && (<- assertEq "bin left trap bubbles"
-    (eval prog5) (.error .divideByZero))
+  ok := ok && (<- assertEq "checkedAdd overflow traps"
+    (eval prog5) (.error .overflow))
 
   let prog6 : RProgram := {
     funcs := #[{
       arity := 0
-      body := .letIn (.bin .div (.num 1) (.num 0)) (.num 42)
+      body := .bin .wrappingAdd (.bin .checkedDiv (.num 1) (.num 0)) (.num 9)
     }]
     mainId := 0
   }
-  ok := ok && (<- assertEq "letIn value trap bubbles"
+  ok := ok && (<- assertEq "bin left trap bubbles"
     (eval prog6) (.error .divideByZero))
 
   let prog7 : RProgram := {
+    funcs := #[{
+      arity := 0
+      body := .letIn (.bin .checkedAdd (.num u64Max) (.num 1)) (.num 42)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "letIn value overflow trap bubbles"
+    (eval prog7) (.error .overflow))
+
+  let prog8 : RProgram := {
     funcs := #[
       { arity := 1, body := .num 99 },
-      { arity := 0, body := .call 0 [.bin .div (.num 1) (.num 0)] }
+      { arity := 0, body := .call 0 [.bin .checkedDiv (.num 1) (.num 0)] }
     ]
     mainId := 1
   }
   ok := ok && (<- assertEq "call arg trap bubbles"
-    (eval prog7) (.error .divideByZero))
+    (eval prog8) (.error .divideByZero))
 
-  let prog8 : RProgram := {
+  let prog9 : RProgram := {
     funcs := #[{
       arity := 0
-      body := .consume (.letIn (.bin .div (.num 1) (.num 0)) .token)
+      body := .bin .wrappingAdd (.num 1)
+        (.bin .checkedAdd (.num u64Max) (.num 1))
     }]
     mainId := 0
   }
-  ok := ok && (<- assertEq "consume arg trap bubbles"
-    (eval prog8) (.error .divideByZero))
+  ok := ok && (<- assertEq "bin right overflow trap bubbles"
+    (eval prog9) (.error .overflow))
 
   if ok then
-    IO.println "[Runtime] 8 tests passed."
+    IO.println "[Runtime] 9 tests passed."
   return ok
 
 end FunTest.Runtime
