@@ -18,6 +18,10 @@ mutual
     | pi      (kind : PiKind) (mult : Mult) (dom : Val) (cod : Closure)
     | lam     (body : Closure)
     | u64Lit  (value : BitVec 64)
+    | sigma   (m1 m2 : Mult) (fstTy : Val) (sndTy : Closure)
+    | pair    (m1 m2 : Mult) (fst snd : Val)
+    | liftTy  (delta : Nat) (ty : Val)
+    | lift    (val : Val)
     | neu     (n : Neutral)
     deriving Repr
 
@@ -29,6 +33,9 @@ mutual
     | unitRec   (motive : Closure) (scrutinee : Neutral) (body : Val)
     | neverRec  (motive : Closure) (scrutinee : Neutral)
     | trapAbort (reason : CoreTrapReason) (capArg : Val)
+    | fst       (m1 m2 : Mult) (pair : Neutral)
+    | snd       (m1 m2 : Mult) (pair : Neutral)
+    | lower     (val : Neutral)
     deriving Repr
 
   public structure Closure where
@@ -42,6 +49,21 @@ public def defaultFuel : Nat := 100000
 @[expose] public def wrapLams : Nat -> Term -> Term
   | 0, body => body
   | n + 1, body => .lam (wrapLams n body)
+
+@[expose] public def fstVal (m1 m2 : Mult) : Val -> Except CoreError Val
+  | .pair _ _ a _ => .ok a
+  | .neu n => .ok (.neu (.fst m1 m2 n))
+  | _ => .error (.typeError "expected pair in fst")
+
+@[expose] public def sndVal (m1 m2 : Mult) : Val -> Except CoreError Val
+  | .pair _ _ _ b => .ok b
+  | .neu n => .ok (.neu (.snd m1 m2 n))
+  | _ => .error (.typeError "expected pair in snd")
+
+@[expose] public def lowerVal : Val -> Except CoreError Val
+  | .lift v => .ok v
+  | .neu n => .ok (.neu (.lower n))
+  | _ => .error (.typeError "expected lift in lower")
 
 mutual
   @[expose] public def applyClosure (fuel : Nat) (prog : CProgram)
@@ -128,6 +150,28 @@ mutual
         | .wrappingAdd, .u64Lit a, .u64Lit b, none =>
           .ok (.u64Lit (a + b))
         | _, _, _, _ => .ok (.neu (.primBin op lv rv cv))
+      | .sigma m1 m2 fstTy sndTy => do
+        let fv <- eval fuel prog env fstTy
+        .ok (.sigma m1 m2 fv { env := env, body := sndTy })
+      | .pair m1 m2 fst snd => do
+        let fv <- eval fuel prog env fst
+        let sv <- eval fuel prog env snd
+        .ok (.pair m1 m2 fv sv)
+      | .fst m1 m2 pair => do
+        let pv <- eval fuel prog env pair
+        fstVal m1 m2 pv
+      | .snd m1 m2 pair => do
+        let pv <- eval fuel prog env pair
+        sndVal m1 m2 pv
+      | .liftTy delta ty => do
+        let tv <- eval fuel prog env ty
+        .ok (.liftTy delta tv)
+      | .lift val => do
+        let vv <- eval fuel prog env val
+        .ok (.lift vv)
+      | .lower val => do
+        let vv <- eval fuel prog env val
+        lowerVal vv
   termination_by (fuel, (0 : Nat))
 end
 
@@ -157,6 +201,21 @@ mutual
         let qBody <- quote fuel prog (lvl + 1) bodyVal
         .ok (.lam qBody)
       | .u64Lit value => .ok (.u64Lit value)
+      | .sigma m1 m2 fstTy sndCl => do
+        let qFst <- quote fuel prog lvl fstTy
+        let sndVal <- applyClosure fuel prog sndCl (.neu (.var lvl))
+        let qSnd <- quote fuel prog (lvl + 1) sndVal
+        .ok (.sigma m1 m2 qFst qSnd)
+      | .pair m1 m2 fst snd => do
+        let qFst <- quote fuel prog lvl fst
+        let qSnd <- quote fuel prog lvl snd
+        .ok (.pair m1 m2 qFst qSnd)
+      | .liftTy delta ty => do
+        let qTy <- quote fuel prog lvl ty
+        .ok (.liftTy delta qTy)
+      | .lift val => do
+        let qVal <- quote fuel prog lvl val
+        .ok (.lift qVal)
       | .neu n => quoteNeutral fuel prog lvl n
   termination_by fuel
 
@@ -197,13 +256,22 @@ mutual
       | .trapAbort reason capArg => do
         let qCap <- quote fuel prog lvl capArg
         .ok (.trapAbort reason qCap)
+      | .fst m1 m2 pair => do
+        let qPair <- quoteNeutral fuel prog lvl pair
+        .ok (.fst m1 m2 qPair)
+      | .snd m1 m2 pair => do
+        let qPair <- quoteNeutral fuel prog lvl pair
+        .ok (.snd m1 m2 qPair)
+      | .lower val => do
+        let qVal <- quoteNeutral fuel prog lvl val
+        .ok (.lower qVal)
   termination_by fuel
 end
 
 mutual
-  /-- Type-directed conversion check. Definitional Pi eta currently applies
-      under explicit `.pi` expected types, while neutral arguments fall back
-      to structural comparison until wired to a typing context. -/
+  /-- Type-directed conversion check. Definitional eta applies under explicit
+      `.pi`, `.sigma`, and `.liftTy` expected types, while neutral arguments
+      fall back to structural comparison until wired to a typing context. -/
   @[expose] public def conv (fuel : Nat) (prog : CProgram) (lvl : Nat)
       (ty v1 v2 : Val) : Except CoreError Bool :=
     match fuel with
@@ -216,6 +284,20 @@ mutual
         let lhs <- applyVal fuel prog v1 fresh
         let rhs <- applyVal fuel prog v2 fresh
         conv fuel prog (lvl + 1) codTy lhs rhs
+      | .sigma m1 m2 fstTy sndCl => do
+        let l1 <- fstVal m1 m2 v1
+        let r1 <- fstVal m1 m2 v2
+        let ok1 <- conv fuel prog lvl fstTy l1 r1
+        if !ok1 then .ok false
+        else do
+          let sndTy <- applyClosure fuel prog sndCl l1
+          let l2 <- sndVal m1 m2 v1
+          let r2 <- sndVal m1 m2 v2
+          conv fuel prog lvl sndTy l2 r2
+      | .liftTy _ innerTy => do
+        let l1 <- lowerVal v1
+        let r1 <- lowerVal v2
+        conv fuel prog lvl innerTy l1 r1
       | _ =>
         match v1, v2 with
         | .space l1, .space l2 => .ok (l1 == l2)
@@ -243,6 +325,30 @@ mutual
           let b1 <- applyClosure fuel prog c1 fresh
           let b2 <- applyClosure fuel prog c2 fresh
           conv fuel prog (lvl + 1) (.space 0) b1 b2
+        | .sigma m1a m2a f1 s1, .sigma m1b m2b f2 s2 =>
+          if m1a != m1b || m2a != m2b then
+            .ok false
+          else do
+            let fstOk <- conv fuel prog lvl (.space 0) f1 f2
+            if !fstOk then
+              .ok false
+            else do
+              let fresh := Val.neu (.var lvl)
+              let snd1 <- applyClosure fuel prog s1 fresh
+              let snd2 <- applyClosure fuel prog s2 fresh
+              conv fuel prog (lvl + 1) (.space 0) snd1 snd2
+        | .pair m1a m2a a1 b1, .pair m1b m2b a2 b2 =>
+          if m1a != m1b || m2a != m2b then
+            .ok false
+          else do
+            let ok1 <- conv fuel prog lvl (.space 0) a1 a2
+            if !ok1 then .ok false
+            else conv fuel prog lvl (.space 0) b1 b2
+        | .liftTy d1 t1, .liftTy d2 t2 =>
+          if d1 != d2 then .ok false
+          else conv fuel prog lvl (.space 0) t1 t2
+        | .lift a1, .lift a2 =>
+          conv fuel prog lvl (.space 0) a1 a2
         | .neu n1, .neu n2 => convNeutral fuel prog lvl n1 n2
         | _, _ => .ok false
   termination_by fuel
@@ -298,6 +404,14 @@ mutual
       | .trapAbort r1 c1, .trapAbort r2 c2 =>
         if r1 != r2 then .ok false
         else conv fuel prog lvl (.space 0) c1 c2
+      | .fst m1a m2a p1, .fst m1b m2b p2 =>
+        if m1a != m1b || m2a != m2b then .ok false
+        else convNeutral fuel prog lvl p1 p2
+      | .snd m1a m2a p1, .snd m1b m2b p2 =>
+        if m1a != m1b || m2a != m2b then .ok false
+        else convNeutral fuel prog lvl p1 p2
+      | .lower v1, .lower v2 =>
+        convNeutral fuel prog lvl v1 v2
       | _, _ => .ok false
   termination_by fuel
 end

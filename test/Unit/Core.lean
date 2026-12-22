@@ -23,6 +23,9 @@ private instance {E A : Type} [ToString E] [ToString A] :
 private instance : ToString Term where
   toString t := reprStr t
 
+private instance : ToString RProgram where
+  toString p := p.dump
+
 private def emptyProg : CProgram :=
   { caps := #[], defs := #[], mainId := 0 }
 
@@ -248,6 +251,44 @@ private def testNbE : IO Bool := do
   ok := ok && (<- assertEq "self-recursive exposed defRef hits outOfFuel"
     (eval 10 recExposedProg [] (.defRef 0) |>.map (fun _ => true))
     (.error .outOfFuel))
+
+  let pairTerm : Term := .pair .many .many (.u64Lit 10) (.u64Lit 20)
+  ok := ok && (<- assertEq "NbE fst beta-reduces pair"
+    (evalQuote emptyProg [] 0 (.fst .many .many pairTerm))
+    (.ok (.u64Lit 10)))
+  ok := ok && (<- assertEq "NbE snd beta-reduces pair"
+    (evalQuote emptyProg [] 0 (.snd .many .many pairTerm))
+    (.ok (.u64Lit 20)))
+
+  let sigmaTyVal : Val :=
+    .sigma .many .many .u64Ty { env := [], body := .u64Ty }
+  let pVal : Val := .neu (.var 0)
+  let etaPairVal : Val :=
+    .pair .many .many (.neu (.fst .many .many (.var 0)))
+      (.neu (.snd .many .many (.var 0)))
+  ok := ok && (<- assertEq "sigma eta equivalence"
+    (conv defaultFuel emptyProg 1 sigmaTyVal pVal etaPairVal) (.ok true))
+
+  ok := ok && (<- assertEq "NbE lower (lift v) reduces to v"
+    (evalQuote emptyProg [] 0 (.lower (.lift (.u64Lit 42))))
+    (.ok (.u64Lit 42)))
+
+  let liftTyVal : Val := .liftTy 1 .u64Ty
+  let xVal : Val := .neu (.var 0)
+  let etaLiftVal : Val := .lift (.neu (.lower (.var 0)))
+  ok := ok && (<- assertEq "lift eta equivalence"
+    (conv defaultFuel emptyProg 1 liftTyVal xVal etaLiftVal) (.ok true))
+
+  let sigMM : Term := .sigma .many .many .u64Ty .u64Ty
+  let sigMZ : Term := .sigma .many .zero .u64Ty .u64Ty
+  let sigZM : Term := .sigma .zero .many .u64Ty .u64Ty
+  ok := ok && (<- assertEq "conv distinguishes sigma snd mult"
+    (convTerms emptyProg 0 (.space 0) sigMM sigMZ) (.ok false))
+  ok := ok && (<- assertEq "conv distinguishes sigma fst mult"
+    (convTerms emptyProg 0 (.space 0) sigMM sigZM) (.ok false))
+  ok := ok && (<- assertEq "conv distinguishes liftTy delta"
+    (convTerms emptyProg 0 (.space 2)
+      (.liftTy 1 .u64Ty) (.liftTy 2 .u64Ty)) (.ok false))
   return ok
 
 private def testErase : IO Bool := do
@@ -291,6 +332,107 @@ private def testErase : IO Bool := do
   ok := ok && (<- assertEq "erase rejects non-runtime term in value position"
     (eraseProgram nonRuntimeValueProg |>.map (fun _ => true))
     (.error (.eraseError "non-runtime term in erased value position")))
+
+  let rtPairProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .letIn .many (.sigma .many .many .u64Ty .u64Ty)
+        (.pair .many .many (.u64Lit 10) (.u64Lit 32))
+        (.primBin .wrappingAdd
+          (.fst .many .many (.var 0))
+          (.snd .many .many (.var 0)) none)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram accepts runtime pair + fst/snd"
+    (checkProgram defaultFuel rtPairProg) (.ok ()))
+  ok := ok && (<- assertEq "eraseAndRun runtime pair + fst/snd returns 42"
+    (eraseAndRun rtPairProg) (.ok (.ok (.u64 42))))
+
+  let refinePairProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .pair .many .zero (.u64Lit 42) .unitLit
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "refinement pair erases directly to RExpr.num"
+    (eraseProgram refinePairProg)
+    (.ok { funcs := #[{ arity := 0, body := .num 42 }], mainId := 0 }))
+
+  let refineFstProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .fst .many .zero (.pair .many .zero (.u64Lit 42) .unitLit)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "eraseAndRun refinement fst returns 42"
+    (eraseAndRun refineFstProg) (.ok (.ok (.u64 42))))
+
+  let existSndProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .snd .zero .many (.pair .zero .many .u64Ty (.u64Lit 42))
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "eraseAndRun existential (0, many) snd returns 42"
+    (eraseAndRun existSndProg) (.ok (.ok (.u64 42))))
+
+  let erasedSndProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .snd .many .zero (.pair .many .zero (.u64Lit 42) .unitLit)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "erase rejects projection of erased sigma comp"
+    (eraseProgram erasedSndProg |>.map (fun _ => true))
+    (.error (.eraseError "projection of erased component")))
+
+  let liftLowerProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .lower (.lift (.u64Lit 42))
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "lift/lower erase transparently to RExpr.num"
+    (eraseProgram liftLowerProg)
+    (.ok { funcs := #[{ arity := 0, body := .num 42 }], mainId := 0 }))
+  ok := ok && (<- assertEq "eraseAndRun lift/lower returns 42"
+    (eraseAndRun liftLowerProg) (.ok (.ok (.u64 42))))
   return ok
 
 private def testCheck : IO Bool := do
@@ -494,6 +636,157 @@ private def testCheck : IO Bool := do
   }
   ok := ok && (<- assertEq "checkProgram rejects cap ann in pure def"
     (isTypeError (checkProgram defaultFuel capAnnInPureProg)) true)
+
+  let depSigmaProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .letIn .zero (.sigma .zero .many (.space 0) (.var 0))
+        (.pair .zero .many .u64Ty (.u64Lit 42))
+        (.letIn .zero .u64Ty (.snd .zero .many (.var 0)) (.u64Lit 42))
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram accepts dependent sigma (0, many)"
+    (checkProgram defaultFuel depSigmaProg) (.ok ()))
+
+  let refineSigmaProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .letIn .many (.sigma .many .zero .u64Ty .unitTy)
+        (.pair .many .zero (.u64Lit 42) .unitLit)
+        (.fst .many .zero (.var 0))
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram accepts refinement sigma (many, 0)"
+    (checkProgram defaultFuel refineSigmaProg) (.ok ()))
+  ok := ok && (<- assertEq "eraseAndRun checked refinement sigma returns 42"
+    (eraseAndRun refineSigmaProg) (.ok (.ok (.u64 42))))
+
+  let liftCheckProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .letIn .zero (.space 1)
+        (.ann (.liftTy 1 .u64Ty) (.space 1))
+        (.letIn .zero (.var 0) (.lift (.u64Lit 42))
+          (.letIn .zero .u64Ty (.lower (.var 0)) (.u64Lit 42)))
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram accepts Lift 1 u64Ty : Space 1"
+    (checkProgram defaultFuel liftCheckProg) (.ok ()))
+
+  let capInSigmaProg : CProgram := {
+    caps := #[trapDecl]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .letIn .zero (.space 0)
+        (.sigma .many .many (.capRef 0) .u64Ty) (.u64Lit 0)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects Cap in pure sigma"
+    (isTypeError (checkProgram defaultFuel capInSigmaProg)) true)
+
+  let runtimeZeroProjProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .letIn .many (.sigma .many .zero .u64Ty .unitTy)
+        (.pair .many .zero (.u64Lit 42) .unitLit)
+        (.unitRec .u64Ty (.snd .many .zero (.var 0)) (.u64Lit 0))
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects runtime proj of zero comp"
+    (isTypeError (checkProgram defaultFuel runtimeZeroProjProg)) true)
+
+  let spaceInSpace0Prog : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .letIn .zero (.space 0) (.space 0) (.u64Lit 0)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects Space 0 : Space 0"
+    (isTypeError (checkProgram defaultFuel spaceInSpace0Prog)) true)
+
+  let impredicativePiProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .letIn .zero (.space 0)
+        (.pi .pure .zero (.space 0) (.var 0)) (.u64Lit 0)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects impredicative Pi in Space 0"
+    (isTypeError (checkProgram defaultFuel impredicativePiProg)) true)
+
+  let capInLiftProg : CProgram := {
+    caps := #[trapDecl]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .letIn .zero (.space 1) (.liftTy 1 (.capRef 0)) (.u64Lit 0)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects Cap in Lift"
+    (isTypeError (checkProgram defaultFuel capInLiftProg)) true)
+
+  let trapInErasedPairProg : CProgram := {
+    caps := #[trapDecl]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .cap
+      params := [{ mult := .one, ty := .capRef 0 }]
+      retTy := .u64Ty
+      body := .letIn .many (.sigma .many .zero .u64Ty .neverTy)
+        (.pair .many .zero (.u64Lit 42)
+          (.trapAbort .contractViolation (.var 0)))
+        (.fst .many .zero (.var 0))
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects trapAbort in zero pair comp"
+    (isTypeError (checkProgram defaultFuel trapInErasedPairProg)) true)
   return ok
 
 public def runTests : IO Bool := do

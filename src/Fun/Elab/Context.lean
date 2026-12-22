@@ -188,6 +188,18 @@ mutual
       | fuel + 1 =>
         s!"(never_rec {formatNeutral fuel ctx scrut})"
     | .trapAbort reason _ => s!"(trap {reason.dump})"
+    | .fst _ _ p =>
+      match fuel with
+      | 0 => "fst"
+      | fuel + 1 => s!"(fst {formatNeutral fuel ctx p})"
+    | .snd _ _ p =>
+      match fuel with
+      | 0 => "snd"
+      | fuel + 1 => s!"(snd {formatNeutral fuel ctx p})"
+    | .lower v =>
+      match fuel with
+      | 0 => "lower"
+      | fuel + 1 => s!"(lower {formatNeutral fuel ctx v})"
   termination_by fuel
 
   private def formatValAux (fuel : Nat) (ctx : ElabCtx) : Val -> String
@@ -205,6 +217,20 @@ mutual
     | .pi _ _ _ _ => "<pi>"
     | .lam _ => "<lam>"
     | .u64Lit n => s!"{n.toNat}"
+    | .sigma _ _ _ _ => "<sigma>"
+    | .pair _ _ a b =>
+      match fuel with
+      | 0 => "<pair>"
+      | fuel + 1 =>
+        s!"({formatValAux fuel ctx a}, {formatValAux fuel ctx b})"
+    | .liftTy delta ty =>
+      match fuel with
+      | 0 => "<liftTy>"
+      | fuel + 1 => s!"(Lift {delta} {formatValAux fuel ctx ty})"
+    | .lift v =>
+      match fuel with
+      | 0 => "<lift>"
+      | fuel + 1 => s!"(lift {formatValAux fuel ctx v})"
     | .neu n =>
       match fuel with
       | 0 => "<term>"

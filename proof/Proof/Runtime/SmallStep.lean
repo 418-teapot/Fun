@@ -13,6 +13,10 @@ public inductive Frame where
   | binRight (op : RBinOp) (lv : Value)
   | callArg (targetId : Nat) (env : List Value)
       (done : List Value) (rest : List RExpr)
+  | pairLeft (env : List Value) (snd : RExpr)
+  | pairRight (fstVal : Value)
+  | fstFrame
+  | sndFrame
   deriving Repr, BEq
 
 public inductive State where
@@ -90,6 +94,21 @@ public inductive Step (prog : RProgram) : State → State → Prop where
       {k : List Frame} (h : targetId < prog.funcs.size) :
     Step prog (.ret v (.callArg targetId env done [] :: k))
       (.eval (v :: done) (prog.funcs[targetId]).body k)
+  | pair {env : List Value} {a b : RExpr} {k : List Frame} :
+    Step prog (.eval env (.pair a b) k) (.eval env a (.pairLeft env b :: k))
+  | retPairLeft {va : Value} {env : List Value} {b : RExpr} {k : List Frame} :
+    Step prog (.ret va (.pairLeft env b :: k))
+      (.eval env b (.pairRight va :: k))
+  | retPairRight {vb va : Value} {k : List Frame} :
+    Step prog (.ret vb (.pairRight va :: k)) (.ret (.pair va vb) k)
+  | fst {env : List Value} {p : RExpr} {k : List Frame} :
+    Step prog (.eval env (.fst p) k) (.eval env p (.fstFrame :: k))
+  | retFst {va vb : Value} {k : List Frame} :
+    Step prog (.ret (.pair va vb) (.fstFrame :: k)) (.ret va k)
+  | snd {env : List Value} {p : RExpr} {k : List Frame} :
+    Step prog (.eval env (.snd p) k) (.eval env p (.sndFrame :: k))
+  | retSnd {va vb : Value} {k : List Frame} :
+    Step prog (.ret (.pair va vb) (.sndFrame :: k)) (.ret vb k)
   | trapBubble {t : Trap} {f : Frame} {k : List Frame} :
     Step prog (.trap t (f :: k)) (.trap t k)
 

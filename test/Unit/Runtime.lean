@@ -143,8 +143,42 @@ public def runTests : IO Bool := do
   ok := ok && (<- assertEq "trap contractViolation bubbles through seq/letIn"
     (eval prog12) (.error .contractViolation))
 
+  let prog13 : RProgram := {
+    funcs := #[{ arity := 0, body := .fst (.pair (.num 10) (.num 20)) }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "fst of pair returns first component"
+    (eval prog13) (.ok (.u64 10)))
+
+  let prog14 : RProgram := {
+    funcs := #[{ arity := 0, body := .snd (.pair (.num 10) (.bool true)) }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "snd of pair returns second component"
+    (eval prog14) (.ok (.bool true)))
+
+  let prog15 : RProgram := {
+    funcs := #[{
+      arity := 0
+      body := .pair (.bin .checkedDiv (.num 1) (.num 0)) (.trap .overflow)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "pair left trap bubbles before right"
+    (eval prog15) (.error .divideByZero))
+
+  let prog16 : RProgram := {
+    funcs := #[{
+      arity := 0
+      body := .fst (.pair (.num 1) (.trap .contractViolation))
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "pair right trap bubbles through fst"
+    (eval prog16) (.error .contractViolation))
+
   if ok then
-    IO.println "[Runtime] 13 tests passed."
+    IO.println "[Runtime] 17 tests passed."
   return ok
 
 end FunTest.Runtime

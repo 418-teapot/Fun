@@ -61,15 +61,15 @@ flowchart LR
   - `Elab/Context.lean` 维护增量构建的 `CProgram`（预置零大小能力 `Trap`）、函数元数据 `FuncMeta`、词法作用域 `LocalBinding`（记录重数 `Mult`、语义类型 `Val`、NbE 语义值、隐式标记与能力标记）以及 `inType` 阶段标记。
   - `Elab/Elab.lean` 执行双向类型检查（`infer` / `check`），校验参数段顺序（`comptime` -> 普通值参数 -> `using`）、能力隔离与 `comptime` 运行期逃逸限制，并通过 `Core/NbE.lean` 对类型与 `comptime` 实参执行规范化与转换判定。
   - 隐式 `using` 解析采用单步精确匹配：仅 `using` 形参与 `let using` 局部绑定进入隐式池，恰好 1 项匹配时自动填入，0 项或多项匹配时静态报错（可通过 `using <trap>` 显式覆盖）。
-  - `Core/Check.lean` 作为独立的极小内核类型检查器运行在 `Elab` 与 `Core/Erase` 之间，独立复核 `CProgram` 的类型（含 `u64`、`Unit`、`Never`、`ann` 与纯/能力 `Pi`）、重数逃逸、能力隔离（禁止在纯函数与 `0`-重数上下文中使用 `trapAbort`）与入口签名；`Proof/Core/Typing.lean` 证明了其相对于声明式类型规则的健全性、纯度隔离、燃料单调性与纯程序端到端无 `Trap` 性质。
-  - `Core/Erase.lean` 将饱和调用的 `CProgram` 擦除降级为无类型 `RProgram`：剥离全部 `Mult.zero`（`comptime`）、类型标注 `ann` 与零大小能力（`Trap`）参数和局部绑定，并将剩余变量重映射为紧凑的 de Bruijn 索引。
+  - `Core/Check.lean` 作为独立的极小内核类型检查器运行在 `Elab` 与 `Core/Erase` 之间，独立复核 `CProgram` 的类型（含 `u64`、`Unit`、`Never`、`ann`、纯/能力 `Pi`、带分量重数的纯 `Sigma` 与非累积宇宙提升 `Lift`）、重数逃逸、能力隔离（禁止在纯函数与 `0`-重数上下文中使用 `trapAbort`，禁止能力进入纯 `Sigma` 与 `Lift`）与入口签名；`Proof/Core/Typing.lean` 证明了其相对于声明式类型规则的健全性、纯度隔离、燃料单调性与纯程序端到端无 `Trap` 性质。
+  - `Core/Erase.lean` 将饱和调用的 `CProgram` 擦除降级为无类型 `RProgram`：剥离全部 `Mult.zero`（`comptime` 与 `Sigma` 零重数分量）、类型标注 `ann`、宇宙提升 `lift`/`lower` 与零大小能力（`Trap`）参数和局部绑定，并将剩余变量重映射为紧凑的 de Bruijn 索引。
 2. **停机证明方式**
   - 当前解析器、精化器、内核类型检查器、擦除器与参考解释器都不使用 `partial def`。
   - `Parser.lean` 按 `(tokens.size - pos) * 10 + rank` 递减证明递归下降停机。
   - `Elab/Elab.lean` 按 `(sizeOf expr, ...)` / `(sizeOf args, ...)` 的良基字典序证明结构停机，并将 `Core.defaultFuel` 传入 `Core.NbE` 执行编译期求值与转换检查。
   - `Core/Check.lean` 按 `(termSize t, ...)` 证明双向内核检查停机；`Elab/Elab.lean` 处理第 `fid` 个函数时，函数环境仅包含编号 `0 .. fid - 1` 的函数（`targetId < fid`），`Core/Erase.lean` 与 `Runtime/Eval.lean` 据此分别按 `2 * termSize t` 与 `(bound, sizeOf expr)` 通过 Lean 停机检查。
 3. **求值顺序与中止传播**
-  - `IR.lean` 定义了 `Value`（`u64`、`bool`、`unit`）、`Trap`（`divideByZero`、`overflow`、`contractViolation`）、顺序求值 `.seq`、直接中止 `.trap`，以及三条二元算术原语：`wrappingAdd`、`checkedAdd`（溢出触发 `Trap.overflow`）与 `checkedDiv`（除零触发 `Trap.divideByZero`）。
+  - `IR.lean` 定义了 `Value`（`u64`、`bool`、`unit`、`pair`）、`Trap`（`divideByZero`、`overflow`、`contractViolation`）、二元组构造与投影（`.pair`/`.fst`/`.snd`）、顺序求值 `.seq`、直接中止 `.trap`，以及三条二元算术原语：`wrappingAdd`、`checkedAdd`（溢出触发 `Trap.overflow`）与 `checkedDiv`（除零触发 `Trap.divideByZero`）。
   - `Eval.lean` 通过 `Except Trap` 按从左到右顺序求值，任意子表达式触发 `Trap` 时短路返回。
   - `Proof/Runtime/SmallStep.lean` 使用显式求值帧栈（CEK 状态机）独立描述该语义，并用单条 `trapBubble` 规则向上传播 `Trap`。
 

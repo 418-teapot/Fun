@@ -50,6 +50,20 @@ mutual
           .ok (.u64 0)
       else
         .ok (.u64 0)
+    | .pair a b => do
+      let va <- evalExpr prog bound env a
+      let vb <- evalExpr prog bound env b
+      .ok (.pair va vb)
+    | .fst p => do
+      let vp <- evalExpr prog bound env p
+      match vp with
+      | .pair a _ => .ok a
+      | _ => .ok (.u64 0)
+    | .snd p => do
+      let vp <- evalExpr prog bound env p
+      match vp with
+      | .pair _ b => .ok b
+      | _ => .ok (.u64 0)
   termination_by (bound, sizeOf expr)
 
   @[expose] public def evalArgs (prog : RProgram) (bound : Nat)

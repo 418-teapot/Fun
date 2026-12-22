@@ -103,6 +103,13 @@ public inductive Term where
   | letIn     (mult : Mult) (ty val body : Term)
   | u64Lit    (value : BitVec 64)
   | primBin   (op : CoreBinOp) (left right : Term) (capArg : Option Term)
+  | sigma     (m1 m2 : Mult) (fstTy sndTy : Term)
+  | pair      (m1 m2 : Mult) (fst snd : Term)
+  | fst       (m1 m2 : Mult) (pair : Term)
+  | snd       (m1 m2 : Mult) (pair : Term)
+  | liftTy    (delta : Nat) (ty : Term)
+  | lift      (val : Term)
+  | lower     (val : Term)
   deriving Repr, BEq
 
 public structure CCapField where

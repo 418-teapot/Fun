@@ -11,6 +11,7 @@ public inductive RTy where
   | u64
   | bool
   | unit
+  | pair (t1 t2 : RTy)
   deriving Repr, BEq, DecidableEq
 
 public structure FuncSig where
@@ -22,6 +23,9 @@ public inductive ValHasType : Value → RTy → Prop where
   | u64 (v : BitVec 64) : ValHasType (.u64 v) .u64
   | bool (b : Bool) : ValHasType (.bool b) .bool
   | unit : ValHasType .unit .unit
+  | pair {v1 v2 : Value} {t1 t2 : RTy} :
+    ValHasType v1 t1 → ValHasType v2 t2 →
+    ValHasType (.pair v1 v2) (.pair t1 t2)
 
 public inductive EnvHasType : List Value → List RTy → Prop where
   | nil : EnvHasType [] []
@@ -94,6 +98,16 @@ mutual
         (hBound : targetId < bound) (hSig : targetId < sigs.size) :
       ArgsHasType sigs bound ctx args (sigs[targetId]).params →
       ExprHasType sigs bound ctx (.call targetId args) (sigs[targetId]).ret
+    | pair {ctx : List RTy} {a b : RExpr} {t1 t2 : RTy} :
+      ExprHasType sigs bound ctx a t1 →
+      ExprHasType sigs bound ctx b t2 →
+      ExprHasType sigs bound ctx (.pair a b) (.pair t1 t2)
+    | fst {ctx : List RTy} {p : RExpr} {t1 t2 : RTy} :
+      ExprHasType sigs bound ctx p (.pair t1 t2) →
+      ExprHasType sigs bound ctx (.fst p) t1
+    | snd {ctx : List RTy} {p : RExpr} {t1 t2 : RTy} :
+      ExprHasType sigs bound ctx p (.pair t1 t2) →
+      ExprHasType sigs bound ctx (.snd p) t2
 
   public inductive ArgsHasType (sigs : Array FuncSig) (bound : Nat) :
       List RTy → List RExpr → List RTy → Prop where
@@ -223,6 +237,44 @@ mutual
         simp [hArgsEval, hLen, Bind.bind, Except.bind] at hEval
         exact evalExpr_preserves_type hProg hArgValsTy.reverse
           hFn.body_typed hEval
+    | @pair _ a b _ _ hA hB =>
+      unfold evalExpr at hEval
+      cases hAEval : evalExpr prog bound env a with
+      | error t =>
+        simp [hAEval, Bind.bind, Except.bind] at hEval
+      | ok va =>
+        cases hBEval : evalExpr prog bound env b with
+        | error t =>
+          simp [hAEval, hBEval, Bind.bind, Except.bind] at hEval
+        | ok vb =>
+          simp [hAEval, hBEval, Bind.bind, Except.bind] at hEval
+          subst hEval
+          exact .pair (evalExpr_preserves_type hProg hEnv hA hAEval)
+            (evalExpr_preserves_type hProg hEnv hB hBEval)
+    | @fst _ p _ _ hP =>
+      unfold evalExpr at hEval
+      cases hPEval : evalExpr prog bound env p with
+      | error t =>
+        simp [hPEval, Bind.bind, Except.bind] at hEval
+      | ok vp =>
+        have hPTy := evalExpr_preserves_type hProg hEnv hP hPEval
+        cases hPTy with
+        | pair hA _ =>
+          simp [hPEval, Bind.bind, Except.bind] at hEval
+          subst hEval
+          exact hA
+    | @snd _ p _ _ hP =>
+      unfold evalExpr at hEval
+      cases hPEval : evalExpr prog bound env p with
+      | error t =>
+        simp [hPEval, Bind.bind, Except.bind] at hEval
+      | ok vp =>
+        have hPTy := evalExpr_preserves_type hProg hEnv hP hPEval
+        cases hPTy with
+        | pair _ hB =>
+          simp [hPEval, Bind.bind, Except.bind] at hEval
+          subst hEval
+          exact hB
   termination_by (bound, sizeOf expr)
 
   public theorem evalArgs_preserves_type {prog : RProgram}
@@ -435,6 +487,56 @@ mutual
             simp only [hBodyEval] at hBodySound
             exact .step (.callCons hTargetProg hArgsLen)
               (hArgsSound.trans hBodySound)
+    | @pair _ a b _ _ hA hB =>
+      have ihA := evalExpr_sound hProg hEnv hA (.pairLeft env b :: k)
+      unfold evalExpr
+      cases hAEval : evalExpr prog bound env a with
+      | error t =>
+        simp only [hAEval] at ihA
+        simp only [Bind.bind, Except.bind]
+        exact .step .pair (ihA.trans (.single .trapBubble))
+      | ok va =>
+        simp only [hAEval] at ihA
+        have ihB := evalExpr_sound hProg hEnv hB (.pairRight va :: k)
+        cases hBEval : evalExpr prog bound env b with
+        | error t =>
+          simp only [hBEval] at ihB
+          simp only [Bind.bind, Except.bind]
+          exact .step .pair
+            (ihA.trans (.step .retPairLeft (ihB.trans (.single .trapBubble))))
+        | ok vb =>
+          simp only [hBEval] at ihB
+          simp only [Bind.bind, Except.bind]
+          exact .step .pair
+            (ihA.trans (.step .retPairLeft (ihB.trans (.single .retPairRight))))
+    | @fst _ p _ _ hP =>
+      have ihP := evalExpr_sound hProg hEnv hP (.fstFrame :: k)
+      unfold evalExpr
+      cases hPEval : evalExpr prog bound env p with
+      | error t =>
+        simp only [hPEval] at ihP
+        simp only [Bind.bind, Except.bind]
+        exact .step .fst (ihP.trans (.single .trapBubble))
+      | ok vp =>
+        simp only [hPEval] at ihP
+        have hPTy := evalExpr_preserves_type hProg hEnv hP hPEval
+        cases hPTy
+        simp only [Bind.bind, Except.bind]
+        exact .step .fst (ihP.trans (.single .retFst))
+    | @snd _ p _ _ hP =>
+      have ihP := evalExpr_sound hProg hEnv hP (.sndFrame :: k)
+      unfold evalExpr
+      cases hPEval : evalExpr prog bound env p with
+      | error t =>
+        simp only [hPEval] at ihP
+        simp only [Bind.bind, Except.bind]
+        exact .step .snd (ihP.trans (.single .trapBubble))
+      | ok vp =>
+        simp only [hPEval] at ihP
+        have hPTy := evalExpr_preserves_type hProg hEnv hP hPEval
+        cases hPTy
+        simp only [Bind.bind, Except.bind]
+        exact .step .snd (ihP.trans (.single .retSnd))
   termination_by (bound, sizeOf expr)
 
   public theorem evalArgs_sound {prog : RProgram} {sigs : Array FuncSig}

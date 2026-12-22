@@ -50,6 +50,9 @@ public inductive RExpr where
   | seq   (first second : RExpr)
   | bin   (op : RBinOp) (left right : RExpr)
   | call  (funcId : Nat) (args : List RExpr)
+  | pair  (fst snd : RExpr)
+  | fst   (p : RExpr)
+  | snd   (p : RExpr)
   deriving Repr, BEq
 
 namespace RExpr
@@ -68,6 +71,9 @@ mutual
       let argsStr := String.intercalate " " (dumpList args)
       if argsStr.isEmpty then s!"(call {funcId})"
       else s!"(call {funcId} {argsStr})"
+    | .pair a b => s!"(pair {a.dump} {b.dump})"
+    | .fst p => s!"(fst {p.dump})"
+    | .snd p => s!"(snd {p.dump})"
 
   private def dumpList : List RExpr -> List String
     | [] => []
@@ -109,15 +115,19 @@ public inductive Value where
   | u64  (v : BitVec 64)
   | bool (v : Bool)
   | unit
+  | pair (fst snd : Value)
   deriving Repr, BEq, DecidableEq
 
 namespace Value
 
+@[expose] public def showValue : Value -> String
+  | .u64 v => s!"Value.u64 {v.toNat}"
+  | .bool b => s!"Value.bool {b}"
+  | .unit => "Value.unit"
+  | .pair a b => s!"Value.pair ({showValue a}, {showValue b})"
+
 public instance : ToString Value where
-  toString
-    | .u64 v => s!"Value.u64 {v.toNat}"
-    | .bool b => s!"Value.bool {b}"
-    | .unit => "Value.unit"
+  toString := showValue
 
 end Value
 

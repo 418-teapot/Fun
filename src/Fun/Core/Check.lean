@@ -220,6 +220,61 @@ mutual
           checkTerm fuel prog bound .runtime true ctx c (.capRef 0)
           .ok .u64Ty
       | _, _ => .error (.typeError "malformed primitive binary op")
+    | .sigma m1 _ a b =>
+      if stage != .erased then
+        .error (.typeError "Sigma type not allowed at runtime")
+      else do
+        let aSort <- inferTerm fuel prog bound .erased false ctx a
+        match aSort with
+        | .space n => do
+          let aVal <- eval fuel prog ctx.env a
+          let ctx' := ctx.pushFresh m1 aVal false
+          let bSort <- inferTerm fuel prog bound .erased false ctx' b
+          match bSort with
+          | .space m => .ok (.space (Nat.max n m))
+          | _ => .error (.typeError "invalid Sigma second component sort")
+        | _ => .error (.typeError "Sigma first component must be a type")
+    | .pair _ _ _ _ =>
+      .error (.typeError "cannot infer type of pair")
+    | .fst m1 m2 p => do
+      let pTy <- inferTerm fuel prog bound stage allowCap ctx p
+      match pTy with
+      | .sigma m1' m2' fstTy _ =>
+        if m1 != m1' || m2 != m2' then
+          .error (.typeError "sigma multiplicity mismatch in fst")
+        else if stage == .runtime && m1 == .zero then
+          .error (.typeError "cannot project erased component at runtime")
+        else
+          .ok fstTy
+      | _ => .error (.typeError "expected Sigma type in fst")
+    | .snd m1 m2 p => do
+      let pTy <- inferTerm fuel prog bound stage allowCap ctx p
+      match pTy with
+      | .sigma m1' m2' _ sndCl =>
+        if m1 != m1' || m2 != m2' then
+          .error (.typeError "sigma multiplicity mismatch in snd")
+        else if stage == .runtime && m2 == .zero then
+          .error (.typeError "cannot project erased component at runtime")
+        else do
+          let pVal <- eval fuel prog ctx.env p
+          let pFst <- fstVal m1 m2 pVal
+          applyClosure fuel prog sndCl pFst
+      | _ => .error (.typeError "expected Sigma type in snd")
+    | .liftTy delta ty =>
+      if stage != .erased then
+        .error (.typeError "Lift type not allowed at runtime")
+      else do
+        let tySort <- inferTerm fuel prog bound .erased false ctx ty
+        match tySort with
+        | .space n => .ok (.space (n + delta))
+        | _ => .error (.typeError "Lift argument must be a type")
+    | .lift _ =>
+      .error (.typeError "cannot infer type of lift")
+    | .lower v => do
+      let vTy <- inferTerm fuel prog bound stage allowCap ctx v
+      match vTy with
+      | .liftTy _ innerTy => .ok innerTy
+      | _ => .error (.typeError "expected Lift type in lower")
   termination_by (termSize t, (0 : Nat))
   decreasing_by
     all_goals
@@ -287,6 +342,26 @@ mutual
     | .letIn mult ty val body => do
       let ctx' <- checkLetHeader fuel prog bound stage allowCap ctx mult ty val
       checkTerm fuel prog bound stage allowCap ctx' body expected
+    | .pair m1 m2 a b =>
+      match expected with
+      | .sigma m1' m2' fstTy sndCl =>
+        if m1 != m1' || m2 != m2' then
+          .error (.typeError "sigma multiplicity mismatch in pair")
+        else do
+          let aStage := if m1 == .zero then CheckStage.erased else stage
+          let aAllowCap := if m1 == .zero then false else allowCap
+          checkTerm fuel prog bound aStage aAllowCap ctx a fstTy
+          let aVal <- eval fuel prog ctx.env a
+          let sndTy <- applyClosure fuel prog sndCl aVal
+          let bStage := if m2 == .zero then CheckStage.erased else stage
+          let bAllowCap := if m2 == .zero then false else allowCap
+          checkTerm fuel prog bound bStage bAllowCap ctx b sndTy
+      | _ => .error (.typeError "expected Sigma type for pair")
+    | .lift v =>
+      match expected with
+      | .liftTy _ innerTy =>
+        checkTerm fuel prog bound stage allowCap ctx v innerTy
+      | _ => .error (.typeError "expected Lift type for lift")
     | _ => do
       let actual <- inferTerm fuel prog bound stage allowCap ctx t
       let ok <- conv fuel prog ctx.lvl (.space 0) expected actual

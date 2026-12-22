@@ -88,6 +88,13 @@ mutual
     | .letIn _ ty v b => 1 + termSize ty + termSize v + termSize b
     | .u64Lit _ => 1
     | .primBin _ l r c => 1 + termSize l + termSize r + optTermSize c
+    | .sigma _ _ f s => 1 + termSize f + termSize s
+    | .pair _ _ f s => 1 + termSize f + termSize s
+    | .fst _ _ p => 1 + termSize p
+    | .snd _ _ p => 1 + termSize p
+    | .liftTy _ ty => 1 + termSize ty
+    | .lift v => 1 + termSize v
+    | .lower v => 1 + termSize v
 
   @[expose] public def optTermSize : Option Term -> Nat
     | none => 0
@@ -126,7 +133,9 @@ public theorem collectAppSpine_bound (t : Term) (acc : List Term) :
     omega
   | .space _ | .cap | .u64Ty | .unitTy | .unitLit | .neverTy | .capRef _
   | .pi _ _ _ _ | .lam _ | .var _ | .defRef _ | .letIn _ _ _ _ | .u64Lit _
-  | .primBin _ _ _ _ | .unitRec _ _ _ | .neverRec _ _ | .trapAbort _ _ => by
+  | .primBin _ _ _ _ | .unitRec _ _ _ | .neverRec _ _ | .trapAbort _ _
+  | .sigma _ _ _ _ | .pair _ _ _ _ | .fst _ _ _ | .snd _ _ _
+  | .liftTy _ _ | .lift _ | .lower _ => by
     simp [collectAppSpine]
 
 mutual
@@ -194,8 +203,37 @@ mutual
         else
           .error (.eraseError s!"forward or recursive call to def {id}")
     | .space _ | .cap | .u64Ty | .unitTy | .neverTy | .capRef _
-    | .pi _ _ _ _ | .lam _ =>
+    | .pi _ _ _ _ | .lam _ | .sigma _ _ _ _ | .liftTy _ _ =>
       .error (.eraseError "non-runtime term in erased value position")
+    | .pair m1 m2 a b =>
+      if m1 != .zero && m2 != .zero then do
+        let ra <- eraseExpr prog bound mask a
+        let rb <- eraseExpr prog bound mask b
+        .ok (.pair ra rb)
+      else if m1 != .zero && m2 == .zero then
+        eraseExpr prog bound mask a
+      else if m1 == .zero && m2 != .zero then
+        eraseExpr prog bound mask b
+      else
+        .ok .unit
+    | .fst m1 m2 p =>
+      if m1 == .zero then
+        .error (.eraseError "projection of erased component")
+      else if m2 == .zero then
+        eraseExpr prog bound mask p
+      else do
+        let rp <- eraseExpr prog bound mask p
+        .ok (.fst rp)
+    | .snd m1 m2 p =>
+      if m2 == .zero then
+        .error (.eraseError "projection of erased component")
+      else if m1 == .zero then
+        eraseExpr prog bound mask p
+      else do
+        let rp <- eraseExpr prog bound mask p
+        .ok (.snd rp)
+    | .lift v => eraseExpr prog bound mask v
+    | .lower v => eraseExpr prog bound mask v
   termination_by 2 * termSize t
   decreasing_by
     all_goals

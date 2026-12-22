@@ -188,6 +188,57 @@ public inductive HasType (fuel : Nat) (prog : CProgram) (bound : Nat) :
     HasType fuel prog bound .runtime true ctx capArg (.capRef 0) →
     HasType fuel prog bound .runtime true ctx
       (.primBin .checkedDiv left right (some capArg)) .u64Ty
+  | sigma {allowCap : Bool} {ctx : CheckCtx}
+      {m1 m2 : Mult} {a b : Term} {n m : Nat} {aVal : Val} :
+    HasType fuel prog bound .erased false ctx a (.space n) →
+    eval fuel prog ctx.env a = .ok aVal →
+    HasType fuel prog bound .erased false
+      (ctx.pushFresh m1 aVal false) b (.space m) →
+    HasType fuel prog bound .erased allowCap ctx
+      (.sigma m1 m2 a b) (.space (Nat.max n m))
+  | pair {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
+      {m1 m2 : Mult} {a b : Term} {fstTy : Val} {sndCl : Closure}
+      {aVal sndTy : Val} :
+    HasType fuel prog bound
+      (if m1 == .zero then .erased else stage)
+      (if m1 == .zero then false else allowCap)
+      ctx a fstTy →
+    eval fuel prog ctx.env a = .ok aVal →
+    applyClosure fuel prog sndCl aVal = .ok sndTy →
+    HasType fuel prog bound
+      (if m2 == .zero then .erased else stage)
+      (if m2 == .zero then false else allowCap)
+      ctx b sndTy →
+    HasType fuel prog bound stage allowCap ctx
+      (.pair m1 m2 a b) (.sigma m1 m2 fstTy sndCl)
+  | fst {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
+      {m1 m2 : Mult} {p : Term} {fstTy : Val} {sndCl : Closure} :
+    HasType fuel prog bound stage allowCap ctx p (.sigma m1 m2 fstTy sndCl) →
+    (stage = .runtime → m1 ≠ .zero) →
+    HasType fuel prog bound stage allowCap ctx (.fst m1 m2 p) fstTy
+  | snd {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
+      {m1 m2 : Mult} {p : Term} {fstTy : Val} {sndCl : Closure}
+      {pVal pFst resTy : Val} :
+    HasType fuel prog bound stage allowCap ctx p (.sigma m1 m2 fstTy sndCl) →
+    (stage = .runtime → m2 ≠ .zero) →
+    eval fuel prog ctx.env p = .ok pVal →
+    fstVal m1 m2 pVal = .ok pFst →
+    applyClosure fuel prog sndCl pFst = .ok resTy →
+    HasType fuel prog bound stage allowCap ctx (.snd m1 m2 p) resTy
+  | liftTy {allowCap : Bool} {ctx : CheckCtx}
+      {delta : Nat} {ty : Term} {n : Nat} :
+    HasType fuel prog bound .erased false ctx ty (.space n) →
+    HasType fuel prog bound .erased allowCap ctx
+      (.liftTy delta ty) (.space (n + delta))
+  | lift {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
+      {delta : Nat} {v : Term} {innerTy : Val} :
+    HasType fuel prog bound stage allowCap ctx v innerTy →
+    HasType fuel prog bound stage allowCap ctx
+      (.lift v) (.liftTy delta innerTy)
+  | lower {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
+      {delta : Nat} {v : Term} {innerTy : Val} :
+    HasType fuel prog bound stage allowCap ctx v (.liftTy delta innerTy) →
+    HasType fuel prog bound stage allowCap ctx (.lower v) innerTy
   | conv {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
       {t : Term} {actual expected : Val} :
     HasType fuel prog bound stage allowCap ctx t actual →
@@ -243,7 +294,9 @@ private theorem checkTerm_other_eq {fuel : Nat} {prog : CProgram}
     {bound : Nat} {stage : CheckStage} {allowCap : Bool}
     {ctx : CheckCtx} {t : Term} {expected : Val}
     (hNotLam : ∀ b, t ≠ .lam b)
-    (hNotLet : ∀ m ty v b, t ≠ .letIn m ty v b) :
+    (hNotLet : ∀ m ty v b, t ≠ .letIn m ty v b)
+    (hNotPair : ∀ m1 m2 a b, t ≠ .pair m1 m2 a b)
+    (hNotLift : ∀ v, t ≠ .lift v) :
     checkTerm fuel prog bound stage allowCap ctx t expected =
       (do
         let actual <- inferTerm fuel prog bound stage allowCap ctx t
@@ -252,6 +305,8 @@ private theorem checkTerm_other_eq {fuel : Nat} {prog : CProgram}
   cases t <;> first
     | exact absurd rfl (hNotLam _)
     | exact absurd rfl (hNotLet _ _ _ _)
+    | exact absurd rfl (hNotPair _ _ _ _)
+    | exact absurd rfl (hNotLift _)
     | simp [checkTerm]
 
 mutual
@@ -343,7 +398,8 @@ mutual
                       (checkTerm_sound hScrut) hBodyTy
                       (checkTerm_sound hBody) hScrutVal hOk
         | cap | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _
-        | lam _ | u64Lit _ | neu _ =>
+        | lam _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _
+        | lift _ | neu _ =>
           simp at hOk
     | .neverTy =>
       subst hTerm
@@ -390,7 +446,8 @@ mutual
                 exact .neverRec (inferTerm_sound hM) hMultOk
                   (checkTerm_sound hScrut) hScrutVal hOk
         | cap | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _
-        | lam _ | u64Lit _ | neu _ =>
+        | lam _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _
+        | lift _ | neu _ =>
           simp at hOk
     | .trapAbort reason capArg =>
       subst hTerm
@@ -477,7 +534,8 @@ mutual
                 exact .annCap (inferTerm_sound hTySort) hTyEv
                   (checkTerm_sound hTermChk)
         | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _ | lam _
-        | u64Lit _ | neu _ =>
+        | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _ | lift _
+        | neu _ =>
           simp at hOk
     | .capRef capId =>
       subst hTerm
@@ -524,7 +582,8 @@ mutual
                     exact .piPure (inferTerm_sound hDom) hDomVal
                       (inferTerm_sound hCod)
                   | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
-                  | pi _ _ _ _ | lam _ | u64Lit _ | neu _ =>
+                  | pi _ _ _ _ | lam _ | u64Lit _ | sigma _ _ _ _
+                  | pair _ _ _ _ | liftTy _ _ | lift _ | neu _ =>
                     simp at hOk
                 | cap =>
                   cases codSort with
@@ -539,7 +598,8 @@ mutual
                     exact .piCapSpace (inferTerm_sound hDom) hDomVal
                       (inferTerm_sound hCod) (Or.inr rfl)
                   | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _
-                  | lam _ | u64Lit _ | neu _ =>
+                  | lam _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _
+                  | liftTy _ _ | lift _ | neu _ =>
                     simp at hOk
           | cap =>
             simp only at hOk
@@ -572,7 +632,8 @@ mutual
                       exact .piCapCap (by decide) (inferTerm_sound hDom) hDomVal
                         (inferTerm_sound hCod) (Or.inr rfl)
                     | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _
-                    | lam _ | u64Lit _ | neu _ =>
+                    | lam _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _
+                    | liftTy _ _ | lift _ | neu _ =>
                       simp at hOk
               | many =>
                 simp only [Bool.not_true, Bool.false_or,
@@ -598,10 +659,12 @@ mutual
                       exact .piCapCap (by decide) (inferTerm_sound hDom) hDomVal
                         (inferTerm_sound hCod) (Or.inr rfl)
                     | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _
-                    | lam _ | u64Lit _ | neu _ =>
+                    | lam _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _
+                    | liftTy _ _ | lift _ | neu _ =>
                       simp at hOk
           | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _ | lam _
-          | u64Lit _ | neu _ =>
+          | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _ | lift _
+          | neu _ =>
             simp at hOk
     | .lam _ =>
       subst hTerm
@@ -643,7 +706,8 @@ mutual
                 exact .app (inferTerm_sound hFn) hCapOk
                   (checkTerm_sound hArg) hArgVal hOk
         | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
-        | lam _ | u64Lit _ | neu _ =>
+        | lam _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _
+        | lift _ | neu _ =>
           simp at hOk
     | .var ix =>
       subst hTerm
@@ -837,13 +901,167 @@ mutual
             · simp only [hCaps, decide_false, Bool.not_false,
                 ↓reduceIte] at hOk
               simp at hOk
+    | .sigma m1 m2 a b =>
+      subst hTerm
+      cases stage with
+      | runtime => simp [inferTerm, bne, BEq.beq] at hOk
+      | erased =>
+        unfold inferTerm at hOk
+        simp only [bne, BEq.beq, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+          Bind.bind, Except.bind] at hOk
+        cases hA : inferTerm fuel prog bound .erased false ctx a with
+        | error e => simp [hA] at hOk
+        | ok aSort =>
+          simp only [hA] at hOk
+          cases aSort with
+          | space n =>
+            simp only at hOk
+            cases hAVal : eval fuel prog ctx.env a with
+            | error e => simp [hAVal] at hOk
+            | ok aVal =>
+              simp only [hAVal] at hOk
+              cases hB : inferTerm fuel prog bound .erased false
+                  (ctx.pushFresh m1 aVal false) b with
+              | error e => simp [hB] at hOk
+              | ok bSort =>
+                simp only [hB] at hOk
+                cases bSort with
+                | space m =>
+                  simp only [Except.ok.injEq] at hOk
+                  subst hOk
+                  exact .sigma (inferTerm_sound hA) hAVal (inferTerm_sound hB)
+                | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
+                | pi _ _ _ _ | lam _ | u64Lit _ | sigma _ _ _ _
+                | pair _ _ _ _ | liftTy _ _ | lift _ | neu _ =>
+                  simp at hOk
+          | cap | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _
+          | lam _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _
+          | lift _ | neu _ =>
+            simp at hOk
+    | .pair _ _ _ _ =>
+      subst hTerm
+      simp [inferTerm] at hOk
+    | .fst m1 m2 p =>
+      subst hTerm
+      unfold inferTerm at hOk
+      simp only [Bind.bind, Except.bind] at hOk
+      cases hP : inferTerm fuel prog bound stage allowCap ctx p with
+      | error e => simp [hP] at hOk
+      | ok pTy =>
+        simp only [hP] at hOk
+        cases pTy with
+        | sigma m1' m2' fstTy sndCl =>
+          simp only at hOk
+          by_cases hMult : (m1 != m1' || m2 != m2') = true
+          · simp [hMult] at hOk
+          · have hEq1 : m1 = m1' := by
+              cases m1 <;> cases m1' <;> simp [bne, BEq.beq] at hMult ⊢
+            have hEq2 : m2 = m2' := by
+              cases m2 <;> cases m2' <;> simp [bne, BEq.beq] at hMult ⊢
+            subst hEq1 hEq2
+            simp only [hMult, Bool.false_eq_true, ↓reduceIte] at hOk
+            by_cases hErased : (stage == .runtime && m1 == .zero) = true
+            · simp [hErased] at hOk
+            · have hM1Ok : stage = .runtime → m1 ≠ .zero := by
+                intro hSt hZ
+                subst hSt hZ
+                simp [BEq.beq] at hErased
+              simp only [hErased, Bool.false_eq_true, ↓reduceIte,
+                Except.ok.injEq] at hOk
+              subst hOk
+              exact .fst (inferTerm_sound hP) hM1Ok
+        | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
+        | pi _ _ _ _ | lam _ | u64Lit _ | pair _ _ _ _ | liftTy _ _
+        | lift _ | neu _ =>
+          simp at hOk
+    | .snd m1 m2 p =>
+      subst hTerm
+      unfold inferTerm at hOk
+      simp only [Bind.bind, Except.bind] at hOk
+      cases hP : inferTerm fuel prog bound stage allowCap ctx p with
+      | error e => simp [hP] at hOk
+      | ok pTy =>
+        simp only [hP] at hOk
+        cases pTy with
+        | sigma m1' m2' fstTy sndCl =>
+          simp only at hOk
+          by_cases hMult : (m1 != m1' || m2 != m2') = true
+          · simp [hMult] at hOk
+          · have hEq1 : m1 = m1' := by
+              cases m1 <;> cases m1' <;> simp [bne, BEq.beq] at hMult ⊢
+            have hEq2 : m2 = m2' := by
+              cases m2 <;> cases m2' <;> simp [bne, BEq.beq] at hMult ⊢
+            subst hEq1 hEq2
+            simp only [hMult, Bool.false_eq_true, ↓reduceIte] at hOk
+            by_cases hErased : (stage == .runtime && m2 == .zero) = true
+            · simp [hErased] at hOk
+            · have hM2Ok : stage = .runtime → m2 ≠ .zero := by
+                intro hSt hZ
+                subst hSt hZ
+                simp [BEq.beq] at hErased
+              simp only [hErased, Bool.false_eq_true, ↓reduceIte] at hOk
+              cases hPVal : eval fuel prog ctx.env p with
+              | error e => simp [hPVal] at hOk
+              | ok pVal =>
+                simp only [hPVal] at hOk
+                cases hFst : fstVal m1 m2 pVal with
+                | error e => simp [hFst] at hOk
+                | ok pFst =>
+                  simp only [hFst] at hOk
+                  exact .snd (inferTerm_sound hP) hM2Ok hPVal hFst hOk
+        | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
+        | pi _ _ _ _ | lam _ | u64Lit _ | pair _ _ _ _ | liftTy _ _
+        | lift _ | neu _ =>
+          simp at hOk
+    | .liftTy delta ty =>
+      subst hTerm
+      cases stage with
+      | runtime => simp [inferTerm, bne, BEq.beq] at hOk
+      | erased =>
+        unfold inferTerm at hOk
+        simp only [bne, BEq.beq, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+          Bind.bind, Except.bind] at hOk
+        cases hTy : inferTerm fuel prog bound .erased false ctx ty with
+        | error e => simp [hTy] at hOk
+        | ok tySort =>
+          simp only [hTy] at hOk
+          cases tySort with
+          | space n =>
+            simp only [Except.ok.injEq] at hOk
+            subst hOk
+            exact .liftTy (inferTerm_sound hTy)
+          | cap | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _
+          | lam _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _
+          | lift _ | neu _ =>
+            simp at hOk
+    | .lift _ =>
+      subst hTerm
+      simp [inferTerm] at hOk
+    | .lower v =>
+      subst hTerm
+      unfold inferTerm at hOk
+      simp only [Bind.bind, Except.bind] at hOk
+      cases hV : inferTerm fuel prog bound stage allowCap ctx v with
+      | error e => simp [hV] at hOk
+      | ok vTy =>
+        simp only [hV] at hOk
+        cases vTy with
+        | liftTy delta innerTy =>
+          simp only [Except.ok.injEq] at hOk
+          subst hOk
+          exact .lower (inferTerm_sound hV)
+        | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
+        | pi _ _ _ _ | lam _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _
+        | lift _ | neu _ =>
+          simp at hOk
   termination_by (termSize t, (0 : Nat))
   decreasing_by
     all_goals
-      (try dsimp [termSize, optTermSize] at *)
       first
         | exact Prod.Lex.right _ (by omega)
-        | exact Prod.Lex.left _ _ (by omega)
+        | exact Prod.Lex.left _ _ (by assumption)
+        | ((try simp only [termSize]);
+            exact Prod.Lex.left _ _ (by omega))
 
   private theorem checkLetHeader_sound {fuel : Nat} {prog : CProgram}
       {bound : Nat} {stage : CheckStage} {allowCap : Bool}
@@ -946,7 +1164,8 @@ mutual
                   inferTerm_sound hTy, rfl, checkTerm_sound hVal,
                   rfl, hOk.symm⟩
       | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _ | lam _
-      | u64Lit _ | neu _ =>
+      | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _ | lift _
+      | neu _ =>
         simp at hOk
   termination_by (termSize ty + termSize val, (2 : Nat))
   decreasing_by
@@ -993,7 +1212,8 @@ mutual
             simp only [hCodTy] at hOk
             exact .lam hCapOk hCodTy (checkTerm_sound hOk)
       | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
-      | lam _ | u64Lit _ | neu _ =>
+      | lam _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _
+      | lift _ | neu _ =>
         simp at hOk
     · by_cases hLet : ∃ m ty val body, t = .letIn m ty val body
       · obtain ⟨mult, ty, val, body, hEq⟩ := hLet
@@ -1018,30 +1238,90 @@ mutual
             exact .letSpace hTy hMult hTyEv hVal hValEv (checkTerm_sound hOk)
           · subst hSt hCap hEq
             exact .letCap hMult hTy hTyEv hVal hValEv (checkTerm_sound hOk)
-      · have hEq := checkTerm_other_eq (fuel := fuel) (prog := prog)
-          (bound := bound) (stage := stage) (allowCap := allowCap)
-          (ctx := ctx) (t := t) (expected := expected)
-          (fun b h => hLam ⟨b, h⟩)
-          (fun m ty v b h => hLet ⟨m, ty, v, b, h⟩)
-        rw [hEq] at hOk
-        simp only [Bind.bind, Except.bind] at hOk
-        cases hInf : inferTerm fuel prog bound stage allowCap ctx t with
-        | error e =>
-          simp only [hInf] at hOk
-          simp at hOk
-        | ok actual =>
-          simp only [hInf] at hOk
-          cases hConv : conv fuel prog ctx.lvl (.space 0) expected actual with
-          | error e =>
-            simp only [hConv] at hOk
+      · by_cases hPair : ∃ m1 m2 a b, t = .pair m1 m2 a b
+        · obtain ⟨m1, m2, a, b, hEq⟩ := hPair
+          have _hASz : termSize a < termSize t := by
+            rw [hEq]; dsimp [termSize]; omega
+          have _hBSz : termSize b < termSize t := by
+            rw [hEq]; dsimp [termSize]; omega
+          subst hEq
+          unfold checkTerm at hOk
+          dsimp only at hOk
+          cases expected with
+          | sigma m1' m2' fstTy sndCl =>
+            simp only at hOk
+            by_cases hMult : (m1 != m1' || m2 != m2') = true
+            · simp [hMult] at hOk
+            · have hEq1 : m1 = m1' := by
+                cases m1 <;> cases m1' <;> simp [bne, BEq.beq] at hMult ⊢
+              have hEq2 : m2 = m2' := by
+                cases m2 <;> cases m2' <;> simp [bne, BEq.beq] at hMult ⊢
+              subst hEq1 hEq2
+              simp only [hMult, Bool.false_eq_true, ↓reduceIte,
+                Bind.bind, Except.bind] at hOk
+              cases hA : checkTerm fuel prog bound
+                  (if m1 == .zero then .erased else stage)
+                  (if m1 == .zero then false else allowCap) ctx a fstTy with
+              | error e =>
+                simp only [hA] at hOk
+                simp at hOk
+              | ok _ =>
+                simp only [hA] at hOk
+                cases hAVal : eval fuel prog ctx.env a with
+                | error e => simp [hAVal] at hOk
+                | ok aVal =>
+                  simp only [hAVal] at hOk
+                  cases hSndTy : applyClosure fuel prog sndCl aVal with
+                  | error e => simp [hSndTy] at hOk
+                  | ok sndTy =>
+                    simp only [hSndTy] at hOk
+                    exact .pair (checkTerm_sound hA) hAVal hSndTy
+                      (checkTerm_sound hOk)
+          | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
+          | pi _ _ _ _ | lam _ | u64Lit _ | pair _ _ _ _ | liftTy _ _
+          | lift _ | neu _ =>
             simp at hOk
-          | ok isEq =>
-            simp only [hConv] at hOk
-            cases isEq with
-            | false =>
-              simp only [Bool.false_eq_true, ↓reduceIte] at hOk
+        · by_cases hLift : ∃ v, t = .lift v
+          · obtain ⟨v, hEq⟩ := hLift
+            have _hVSz : termSize v < termSize t := by
+              rw [hEq]; dsimp [termSize]; omega
+            subst hEq
+            unfold checkTerm at hOk
+            cases expected with
+            | liftTy delta innerTy =>
+              simp only at hOk
+              exact .lift (checkTerm_sound hOk)
+            | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
+            | pi _ _ _ _ | lam _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _
+            | lift _ | neu _ =>
               simp at hOk
-            | true => exact .conv (inferTerm_sound hInf) hConv
+          · have hEq := checkTerm_other_eq (fuel := fuel) (prog := prog)
+              (bound := bound) (stage := stage) (allowCap := allowCap)
+              (ctx := ctx) (t := t) (expected := expected)
+              (fun b h => hLam ⟨b, h⟩)
+              (fun m ty v b h => hLet ⟨m, ty, v, b, h⟩)
+              (fun m1 m2 a b h => hPair ⟨m1, m2, a, b, h⟩)
+              (fun v h => hLift ⟨v, h⟩)
+            rw [hEq] at hOk
+            simp only [Bind.bind, Except.bind] at hOk
+            cases hInf : inferTerm fuel prog bound stage allowCap ctx t with
+            | error e =>
+              simp only [hInf] at hOk
+              simp at hOk
+            | ok actual =>
+              simp only [hInf] at hOk
+              cases hConv :
+                  conv fuel prog ctx.lvl (.space 0) expected actual with
+              | error e =>
+                simp only [hConv] at hOk
+                simp at hOk
+              | ok isEq =>
+                simp only [hConv] at hOk
+                cases isEq with
+                | false =>
+                  simp only [Bool.false_eq_true, ↓reduceIte] at hOk
+                  simp at hOk
+                | true => exact .conv (inferTerm_sound hInf) hConv
   termination_by (termSize t, (1 : Nat))
   decreasing_by
     all_goals
@@ -1106,7 +1386,8 @@ public theorem checkParams_sound {fuel : Nat} {prog : CProgram}
             simp only [hEv] at hOk
             exact .consCap hKind hMult (inferTerm_sound hSort) hEv (ih hOk)
       | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _ | lam _
-      | u64Lit _ | neu _ =>
+      | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _ | lift _
+      | neu _ =>
         simp at hOk
 
 /-- Soundness of top-level definition checking. -/
@@ -1171,7 +1452,8 @@ public theorem checkDef_sound {fuel : Nat} {prog : CProgram}
                       fun hEq => absurd hEq hMain, checkTerm_sound hOk⟩ }
           | succ _ => simp at hOk
         | cap | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _
-        | lam _ | u64Lit _ | neu _ =>
+        | lam _ | u64Lit _ | sigma _ _ _ _ | pair _ _ _ _ | liftTy _ _
+        | lift _ | neu _ =>
           simp at hOk
 
 private theorem checkDefsAux_sound {fuel : Nat} {prog : CProgram} :
@@ -1279,6 +1561,14 @@ private theorem hasType_pure_aux {fuel : Nat} {prog : CProgram} {bound : Nat}
     exact .primBinNone (ihL hPure) (ihR hPure)
   | primCheckedAdd => cases hPure
   | primCheckedDiv => cases hPure
+  | sigma _ _ _ ihA ihB => exact .sigma (ihA rfl) (ihB rfl)
+  | pair _ _ _ _ ihA ihB =>
+    refine .pair (ihA ?_) (ihB ?_) <;> (split <;> simp [hPure])
+  | fst _ _ ihP => exact .fst (ihP hPure)
+  | snd _ _ _ _ _ ihP => exact .snd (ihP hPure)
+  | liftTy _ ihTy => exact .liftTy _ (ihTy rfl)
+  | lift _ ihV => exact .lift (ihV hPure)
+  | lower _ ihV => exact .lower (ihV hPure)
   | conv _ _ ih => exact ih hPure
 
 /-- Terms typed without capability permission contain only pure ops. -/
@@ -1380,6 +1670,18 @@ public theorem hasType_fuel_mono {f1 f2 : Nat} {prog : CProgram}
     exact .primCheckedAdd hCaps ihL ihR ihC
   | primCheckedDiv hCaps _ _ _ ihL ihR ihC =>
     exact .primCheckedDiv hCaps ihL ihR ihC
+  | sigma _ hEv _ ihA ihB =>
+    exact .sigma ihA (eval_fuel_mono hle hEv) ihB
+  | pair _ hEv hCl _ ihA ihB =>
+    exact .pair ihA (eval_fuel_mono hle hEv) (applyClosure_fuel_mono hle hCl)
+      ihB
+  | fst _ hM ihP => exact .fst ihP hM
+  | snd _ hM hPEv hFst hCl ihP =>
+    exact .snd ihP hM (eval_fuel_mono hle hPEv) hFst
+      (applyClosure_fuel_mono hle hCl)
+  | liftTy _ ihTy => exact .liftTy ihTy
+  | lift _ ihV => exact .lift ihV
+  | lower _ ihV => exact .lower ihV
   | conv _ hConv ih => exact .conv ih (conv_fuel_mono hle hConv)
 
 /-- Fuel monotonicity for parameter telescope typing. -/

@@ -44,6 +44,22 @@ public inductive CorePureTerm : Term → Prop where
   | primBinNone {l r : Term} :
     CorePureTerm l → CorePureTerm r →
     CorePureTerm (.primBin .wrappingAdd l r none)
+  | sigma {m1 m2 : Mult} {fstTy sndTy : Term} :
+    CorePureTerm fstTy → CorePureTerm sndTy →
+    CorePureTerm (.sigma m1 m2 fstTy sndTy)
+  | pair {m1 m2 : Mult} {fst snd : Term} :
+    CorePureTerm fst → CorePureTerm snd →
+    CorePureTerm (.pair m1 m2 fst snd)
+  | fst {m1 m2 : Mult} {p : Term} :
+    CorePureTerm p → CorePureTerm (.fst m1 m2 p)
+  | snd {m1 m2 : Mult} {p : Term} :
+    CorePureTerm p → CorePureTerm (.snd m1 m2 p)
+  | liftTy (delta : Nat) {ty : Term} :
+    CorePureTerm ty → CorePureTerm (.liftTy delta ty)
+  | lift {val : Term} :
+    CorePureTerm val → CorePureTerm (.lift val)
+  | lower {val : Term} :
+    CorePureTerm val → CorePureTerm (.lower val)
 
 /-- Pure Core program: every definition body uses only `.wrappingAdd`. -/
 public structure CorePure (prog : CProgram) : Prop where
@@ -85,6 +101,26 @@ mutual
       CoreU64ValTerm (.trapAbort reason capArg)
     | ann {term ty : Term} :
       CoreU64ValTerm term → CoreU64ValTerm (.ann term ty)
+    | sigma {m1 m2 : Mult} {fstTy sndTy : Term} :
+      CoreU64ValTerm (.sigma m1 m2 fstTy sndTy)
+    | pairFst {m1 : Mult} {a b : Term} :
+      m1 ≠ .zero → CoreU64ValTerm a →
+      CoreU64ValTerm (.pair m1 .zero a b)
+    | pairSnd {m2 : Mult} {a b : Term} :
+      m2 ≠ .zero → CoreU64ValTerm b →
+      CoreU64ValTerm (.pair .zero m2 a b)
+    | fstErased {m1 : Mult} {p : Term} :
+      m1 ≠ .zero → CoreU64ValTerm p →
+      CoreU64ValTerm (.fst m1 .zero p)
+    | sndErased {m2 : Mult} {p : Term} :
+      m2 ≠ .zero → CoreU64ValTerm p →
+      CoreU64ValTerm (.snd .zero m2 p)
+    | liftTy (delta : Nat) {ty : Term} :
+      CoreU64ValTerm (.liftTy delta ty)
+    | lift {v : Term} :
+      CoreU64ValTerm v → CoreU64ValTerm (.lift v)
+    | lower {v : Term} :
+      CoreU64ValTerm v → CoreU64ValTerm (.lower v)
 
   /-- Core term whose runtime-erased subexpressions are well-typed (`u64` or
       `Unit`), used for `.unitRec` scrutinees. -/
@@ -101,6 +137,13 @@ mutual
     | letIn {m : Mult} {ty val body : Term} :
       CoreU64ValTerm val → CoreAnyValTerm body →
       CoreAnyValTerm (.letIn m ty val body)
+    | pair {m1 m2 : Mult} {a b : Term} :
+      CoreAnyValTerm a → CoreAnyValTerm b →
+      CoreAnyValTerm (.pair m1 m2 a b)
+    | lift {v : Term} :
+      CoreAnyValTerm v → CoreAnyValTerm (.lift v)
+    | lower {v : Term} :
+      CoreAnyValTerm v → CoreAnyValTerm (.lower v)
 end
 
 /-- Core program whose definition bodies satisfy `CoreU64ValTerm`. -/
@@ -127,6 +170,13 @@ public inductive RuntimeTrapFree : RExpr → Prop where
   | call {targetId : Nat} {args : List RExpr} :
     (∀ a ∈ args, RuntimeTrapFree a) →
     RuntimeTrapFree (.call targetId args)
+  | pair {a b : RExpr} :
+    RuntimeTrapFree a → RuntimeTrapFree b →
+    RuntimeTrapFree (.pair a b)
+  | fst {p : RExpr} :
+    RuntimeTrapFree p → RuntimeTrapFree (.fst p)
+  | snd {p : RExpr} :
+    RuntimeTrapFree p → RuntimeTrapFree (.snd p)
 
 /-- Runtime program whose functions all satisfy `RuntimeTrapFree`. -/
 public structure RProgramTrapFree (rProg : RProgram) : Prop where
@@ -214,7 +264,9 @@ private theorem checkErased_ok {caps : Array CCapDecl} {mult : Mult}
       exact h.symm
   | space _ | cap | u64Ty | unitTy | unitLit | unitRec _ _ _ | neverTy
   | neverRec _ _ | trapAbort _ _ | ann _ _ | pi _ _ _ _ | lam _ | app _ _
-  | var _ | defRef _ | letIn _ _ _ _ | u64Lit _ | primBin _ _ _ _ =>
+  | var _ | defRef _ | letIn _ _ _ _ | u64Lit _ | primBin _ _ _ _
+  | sigma _ _ _ _ | pair _ _ _ _ | fst _ _ _ | snd _ _ _ | liftTy _ _
+  | lift _ | lower _ =>
     simp only [checkErased, Except.ok.injEq] at h
     exact h.symm
 
@@ -380,7 +432,8 @@ private theorem collectAppSpine_pure {t : Term} {acc : List Term}
   | .space _ | .cap | .u64Ty | .unitTy | .unitLit | .unitRec _ _ _
   | .neverTy | .neverRec _ _ | .trapAbort _ _ | .capRef _
   | .pi _ _ _ _ | .lam _ | .var _ | .defRef _ | .letIn _ _ _ _
-  | .u64Lit _ | .primBin _ _ _ _ =>
+  | .u64Lit _ | .primBin _ _ _ _ | .sigma _ _ _ _ | .pair _ _ _ _
+  | .fst _ _ _ | .snd _ _ _ | .liftTy _ _ | .lift _ | .lower _ =>
     ⟨ht, hAcc⟩
 termination_by termSize t
 decreasing_by
@@ -412,7 +465,8 @@ private theorem collectAppSpine_u64 {t : Term} {acc : List Term}
   | .space _ | .cap | .u64Ty | .unitTy | .unitLit | .unitRec _ _ _
   | .neverTy | .neverRec _ _ | .trapAbort _ _ | .capRef _
   | .pi _ _ _ _ | .lam _ | .var _ | .defRef _ | .letIn _ _ _ _
-  | .u64Lit _ | .primBin _ _ _ _ =>
+  | .u64Lit _ | .primBin _ _ _ _ | .sigma _ _ _ _ | .pair _ _ _ _
+  | .fst _ _ _ | .snd _ _ _ | .liftTy _ _ | .lift _ | .lower _ =>
     ⟨ht, hAcc⟩
 termination_by termSize t
 decreasing_by
@@ -611,7 +665,8 @@ mutual
         | space _ | cap | u64Ty | unitTy | unitLit | unitRec _ _ _ | neverTy
         | neverRec _ _ | trapAbort _ _ | ann _ _ | capRef _ | pi _ _ _ _
         | lam _ | app _ _ | var _ | letIn _ _ _ _ | u64Lit _
-        | primBin _ _ _ _ =>
+        | primBin _ _ _ _ | sigma _ _ _ _ | pair _ _ _ _ | fst _ _ _
+        | snd _ _ _ | liftTy _ _ | lift _ | lower _ =>
           simp [hHead] at hEr
     | .defRef targetId =>
       subst hTerm
@@ -667,8 +722,53 @@ mutual
     | .unitLit =>
       subst hTerm
       cases hU64
+    | .pair m1 m2 a b =>
+      subst hTerm
+      cases hU64 with
+      | pairFst hm1 hA =>
+        cases m1 with
+        | zero => exact absurd rfl hm1
+        | one | many =>
+          simp [eraseExpr, BEq.beq, bne] at hEr
+          exact eraseExpr_hasType hA hEr
+      | pairSnd hm2 hB =>
+        cases m2 with
+        | zero => exact absurd rfl hm2
+        | one | many =>
+          simp [eraseExpr, BEq.beq, bne] at hEr
+          exact eraseExpr_hasType hB hEr
+    | .fst m1 m2 p =>
+      subst hTerm
+      cases hU64 with
+      | fstErased hm1 hP =>
+        cases m1 with
+        | zero => exact absurd rfl hm1
+        | one | many =>
+          simp [eraseExpr, BEq.beq] at hEr
+          exact eraseExpr_hasType hP hEr
+    | .snd m1 m2 p =>
+      subst hTerm
+      cases hU64 with
+      | sndErased hm2 hP =>
+        cases m2 with
+        | zero => exact absurd rfl hm2
+        | one | many =>
+          simp [eraseExpr, BEq.beq] at hEr
+          exact eraseExpr_hasType hP hEr
+    | .lift v =>
+      subst hTerm
+      cases hU64 with
+      | lift hV =>
+        unfold eraseExpr at hEr
+        exact eraseExpr_hasType hV hEr
+    | .lower v =>
+      subst hTerm
+      cases hU64 with
+      | lower hV =>
+        unfold eraseExpr at hEr
+        exact eraseExpr_hasType hV hEr
     | .space _ | .cap | .u64Ty | .unitTy | .neverTy | .capRef _
-    | .pi _ _ _ _ | .lam _ =>
+    | .pi _ _ _ _ | .lam _ | .sigma _ _ _ _ | .liftTy _ _ =>
       subst hTerm
       simp [eraseExpr] at hEr
   termination_by (2 * termSize t, 0)
@@ -760,9 +860,53 @@ mutual
                 simp only [List.filter_cons, id_eq, ↓reduceIte,
                   List.length_cons, List.replicate_succ] at hBodyTy
                 exact ⟨t2, .letIn hValTy hBodyTy⟩
+    | .pair m1 m2 a b =>
+      subst hTerm
+      cases hAny with
+      | ofU64 hU64 =>
+        exact ⟨.u64, eraseExpr_hasType hU64 hEr⟩
+      | pair hA hB =>
+        unfold eraseExpr at hEr
+        split at hEr
+        · simp only [Bind.bind, Except.bind] at hEr
+          cases hAEr : eraseExpr prog bound mask a with
+          | error e => simp [hAEr] at hEr
+          | ok ra =>
+            cases hBEr : eraseExpr prog bound mask b with
+            | error e => simp [hAEr, hBEr] at hEr
+            | ok rb =>
+              simp only [hAEr, hBEr, Except.ok.injEq] at hEr
+              subst hEr
+              obtain ⟨t1, hRaTy⟩ := eraseExpr_anyHasType hA hAEr
+              obtain ⟨t2, hRbTy⟩ := eraseExpr_anyHasType hB hBEr
+              exact ⟨.pair t1 t2, .pair hRaTy hRbTy⟩
+        · split at hEr
+          · exact eraseExpr_anyHasType hA hEr
+          · split at hEr
+            · exact eraseExpr_anyHasType hB hEr
+            · simp only [Except.ok.injEq] at hEr
+              subst hEr
+              exact ⟨.unit, .unit⟩
+    | .lift v =>
+      subst hTerm
+      cases hAny with
+      | ofU64 hU64 =>
+        exact ⟨.u64, eraseExpr_hasType hU64 hEr⟩
+      | lift hV =>
+        unfold eraseExpr at hEr
+        exact eraseExpr_anyHasType hV hEr
+    | .lower v =>
+      subst hTerm
+      cases hAny with
+      | ofU64 hU64 =>
+        exact ⟨.u64, eraseExpr_hasType hU64 hEr⟩
+      | lower hV =>
+        unfold eraseExpr at hEr
+        exact eraseExpr_anyHasType hV hEr
     | .space _ | .cap | .u64Ty | .unitTy | .neverTy | .trapAbort _ _
     | .capRef _ | .pi _ _ _ _ | .lam _ | .app _ _ | .var _ | .defRef _
-    | .u64Lit _ | .primBin _ _ _ _ =>
+    | .u64Lit _ | .primBin _ _ _ _ | .sigma _ _ _ _ | .fst _ _ _
+    | .snd _ _ _ | .liftTy _ _ =>
       cases hAny with
       | ofU64 hU64 =>
         subst hTerm
@@ -1105,7 +1249,8 @@ mutual
         | space _ | cap | u64Ty | unitTy | unitLit | unitRec _ _ _ | neverTy
         | neverRec _ _ | trapAbort _ _ | ann _ _ | capRef _ | pi _ _ _ _
         | lam _ | app _ _ | var _ | letIn _ _ _ _ | u64Lit _
-        | primBin _ _ _ _ =>
+        | primBin _ _ _ _ | sigma _ _ _ _ | pair _ _ _ _ | fst _ _ _
+        | snd _ _ _ | liftTy _ _ | lift _ | lower _ =>
           simp [hHead] at hEr
     | .defRef targetId =>
       subst hTerm
@@ -1122,8 +1267,76 @@ mutual
             exact .call (fun _ hMem => by simp at hMem)
           · simp [hEmpty] at hEr
         · simp [hBound] at hEr
+    | .pair m1 m2 a b =>
+      subst hTerm
+      cases hPure with
+      | pair hAPure hBPure =>
+        unfold eraseExpr at hEr
+        split at hEr
+        · simp only [Bind.bind, Except.bind] at hEr
+          cases hAEr : eraseExpr prog bound mask a with
+          | error e => simp [hAEr] at hEr
+          | ok ra =>
+            cases hBEr : eraseExpr prog bound mask b with
+            | error e => simp [hAEr, hBEr] at hEr
+            | ok rb =>
+              simp only [hAEr, hBEr, Except.ok.injEq] at hEr
+              subst hEr
+              exact .pair (eraseExpr_trapFree hAPure hAEr)
+                (eraseExpr_trapFree hBPure hBEr)
+        · split at hEr
+          · exact eraseExpr_trapFree hAPure hEr
+          · split at hEr
+            · exact eraseExpr_trapFree hBPure hEr
+            · simp only [Except.ok.injEq] at hEr
+              subst hEr
+              exact .unit
+    | .fst m1 m2 p =>
+      subst hTerm
+      cases hPure with
+      | fst hPPure =>
+        unfold eraseExpr at hEr
+        split at hEr
+        · simp at hEr
+        · split at hEr
+          · exact eraseExpr_trapFree hPPure hEr
+          · simp only [Bind.bind, Except.bind] at hEr
+            cases hPEr : eraseExpr prog bound mask p with
+            | error e => simp [hPEr] at hEr
+            | ok rp =>
+              simp only [hPEr, Except.ok.injEq] at hEr
+              subst hEr
+              exact .fst (eraseExpr_trapFree hPPure hPEr)
+    | .snd m1 m2 p =>
+      subst hTerm
+      cases hPure with
+      | snd hPPure =>
+        unfold eraseExpr at hEr
+        split at hEr
+        · simp at hEr
+        · split at hEr
+          · exact eraseExpr_trapFree hPPure hEr
+          · simp only [Bind.bind, Except.bind] at hEr
+            cases hPEr : eraseExpr prog bound mask p with
+            | error e => simp [hPEr] at hEr
+            | ok rp =>
+              simp only [hPEr, Except.ok.injEq] at hEr
+              subst hEr
+              exact .snd (eraseExpr_trapFree hPPure hPEr)
+    | .lift v =>
+      subst hTerm
+      cases hPure with
+      | lift hVPure =>
+        unfold eraseExpr at hEr
+        exact eraseExpr_trapFree hVPure hEr
+    | .lower v =>
+      subst hTerm
+      cases hPure with
+      | lower hVPure =>
+        unfold eraseExpr at hEr
+        exact eraseExpr_trapFree hVPure hEr
     | .space _ | .cap | .u64Ty | .unitTy | .neverTy | .capRef _
-    | .pi _ _ _ _ | .lam _ =>
+    | .pi _ _ _ _ | .lam _ | .sigma _ _ _ _ | .liftTy _ _ =>
       subst hTerm
       simp [eraseExpr] at hEr
     | .trapAbort _ _ =>
@@ -1265,8 +1478,8 @@ mutual
       | u64 a =>
         cases rv with
         | u64 b => exact ⟨.u64 (a + b), rfl⟩
-        | bool _ | unit => exact ⟨.u64 0, rfl⟩
-      | bool _ | unit => exact ⟨.u64 0, rfl⟩
+        | bool _ | unit | pair _ _ => exact ⟨.u64 0, rfl⟩
+      | bool _ | unit | pair _ _ => exact ⟨.u64 0, rfl⟩
     | @call targetId args hArgs =>
       simp only [Fun.Runtime.evalExpr]
       by_cases hBound : targetId < bound
@@ -1284,6 +1497,23 @@ mutual
             exact ⟨.u64 0, rfl⟩
         · simp [hBound, hFuncs]
       · simp [hBound]
+    | @pair a b hA hB =>
+      obtain ⟨va, ha⟩ := evalExpr_trapFree_ok hTf bound env hA
+      obtain ⟨vb, hb⟩ := evalExpr_trapFree_ok hTf bound env hB
+      exact ⟨.pair va vb, by
+        simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, ha, hb]⟩
+    | @fst p hP =>
+      obtain ⟨vp, hp⟩ := evalExpr_trapFree_ok hTf bound env hP
+      simp only [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hp]
+      cases vp with
+      | pair va _ => exact ⟨va, rfl⟩
+      | u64 _ | bool _ | unit => exact ⟨.u64 0, rfl⟩
+    | @snd p hP =>
+      obtain ⟨vp, hp⟩ := evalExpr_trapFree_ok hTf bound env hP
+      simp only [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hp]
+      cases vp with
+      | pair _ vb => exact ⟨vb, rfl⟩
+      | u64 _ | bool _ | unit => exact ⟨.u64 0, rfl⟩
   termination_by (bound, sizeOf expr)
 
   private theorem evalArgs_trapFree_ok {rProg : RProgram}
@@ -1314,6 +1544,11 @@ private inductive FrameTrapFree : Frame → Prop where
   | callArg (targetId : Nat) (env done : List Value) {rest : List RExpr} :
     (∀ a ∈ rest, RuntimeTrapFree a) →
     FrameTrapFree (.callArg targetId env done rest)
+  | pairLeft (env : List Value) {snd : RExpr} :
+    RuntimeTrapFree snd → FrameTrapFree (.pairLeft env snd)
+  | pairRight (fstVal : Value) : FrameTrapFree (.pairRight fstVal)
+  | fstFrame : FrameTrapFree .fstFrame
+  | sndFrame : FrameTrapFree .sndFrame
 
 private inductive StateTrapFree : State → Prop where
   | eval (env : List Value) {expr : RExpr} {k : List Frame} :
@@ -1421,6 +1656,51 @@ private theorem step_preserves_trapFree {rProg : RProgram}
     | ret _ hk =>
       exact .eval _ (hTf.funcs_trapFree _ hLt)
         (fun f hf => hk f (by simp [hf]))
+  | pair =>
+    cases hState with
+    | eval _ hExpr hk =>
+      cases hExpr with
+      | pair hA hB =>
+        refine .eval _ hA (fun f hf => ?_)
+        cases List.mem_cons.mp hf with
+        | inl hEq => subst hEq; exact .pairLeft _ hB
+        | inr hMem => exact hk f hMem
+  | retPairLeft =>
+    cases hState with
+    | ret _ hk =>
+      cases hk _ List.mem_cons_self with
+      | pairLeft _ hB =>
+        refine .eval _ hB (fun f hf => ?_)
+        cases List.mem_cons.mp hf with
+        | inl hEq => subst hEq; exact .pairRight _
+        | inr hMem => exact hk f (by simp [hMem])
+  | retPairRight =>
+    cases hState with
+    | ret _ hk => exact .ret _ (fun f hf => hk f (by simp [hf]))
+  | fst =>
+    cases hState with
+    | eval _ hExpr hk =>
+      cases hExpr with
+      | fst hP =>
+        refine .eval _ hP (fun f hf => ?_)
+        cases List.mem_cons.mp hf with
+        | inl hEq => subst hEq; exact .fstFrame
+        | inr hMem => exact hk f hMem
+  | retFst =>
+    cases hState with
+    | ret _ hk => exact .ret _ (fun f hf => hk f (by simp [hf]))
+  | snd =>
+    cases hState with
+    | eval _ hExpr hk =>
+      cases hExpr with
+      | snd hP =>
+        refine .eval _ hP (fun f hf => ?_)
+        cases List.mem_cons.mp hf with
+        | inl hEq => subst hEq; exact .sndFrame
+        | inr hMem => exact hk f hMem
+  | retSnd =>
+    cases hState with
+    | ret _ hk => exact .ret _ (fun f hf => hk f (by simp [hf]))
   | trapBubble =>
     cases hState
 
