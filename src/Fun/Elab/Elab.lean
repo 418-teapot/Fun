@@ -46,6 +46,7 @@ private def splitCallArgs (args : List SCallArg) (seenUsing : Bool)
 private def preludeTypeVal : String -> Option (Prod Term Val)
   | "Type" => some (.space 0, .space 1)
   | "u64"  => some (.u64Ty, .space 0)
+  | "bool" => some (.boolTy, .space 0)
   | "Trap" => some (.capRef 0, .cap)
   | _      => none
 
@@ -93,17 +94,64 @@ mutual
         .error (FunError.elabError loc msg)
       else
         .ok (.u64Lit (BitVec.ofNat 64 n), .u64Ty)
-    | .boolLit loc _ =>
-      .error (FunError.elabError loc "boolean literals are not enabled")
+    | .boolLit _ b =>
+      .ok (.boolLit b, .boolTy)
     | .var loc name =>
       lookupVarType ctx loc name
-    | .bin loc .add _ _ =>
-      let msg :=
-        "infix `+` is not enabled; use `wrapping_add` or `checked_add`"
-      .error (FunError.elabError loc msg)
-    | .bin loc .div _ _ =>
-      let msg := "infix `/` is not enabled; use `checked_div`"
-      .error (FunError.elabError loc msg)
+    | .not _ e => do
+      let ce <- check ctx e .boolTy
+      .ok (.boolRec .boolTy ce (.boolLit false) (.boolLit true), .boolTy)
+    | .bin loc op l r =>
+      match op with
+      | .add =>
+        let msg :=
+          "infix `+` is not enabled; use `wrapping_add` or `checked_add`"
+        .error (FunError.elabError loc msg)
+      | .div =>
+        let msg := "infix `/` is not enabled; use `checked_div`"
+        .error (FunError.elabError loc msg)
+      | .eq => do
+        let cl <- check ctx l .u64Ty
+        let cr <- check ctx r .u64Ty
+        .ok (.primBin .eq cl cr none, .boolTy)
+      | .ne => do
+        let cl <- check ctx l .u64Ty
+        let cr <- check ctx r .u64Ty
+        .ok (.primBin .ne cl cr none, .boolTy)
+      | .lt => do
+        let cl <- check ctx l .u64Ty
+        let cr <- check ctx r .u64Ty
+        .ok (.primBin .lt cl cr none, .boolTy)
+      | .le => do
+        let cl <- check ctx l .u64Ty
+        let cr <- check ctx r .u64Ty
+        .ok (.primBin .le cl cr none, .boolTy)
+      | .gt | .ge => do
+        let cl <- check ctx l .u64Ty
+        let lv <- ctx.evalTerm l.loc cl
+        let ctx1 := ctx.pushLocal "" .many .u64Ty lv false false
+        let cr <- check ctx1 r .u64Ty
+        let coreOp := if op == .gt then CoreBinOp.lt else CoreBinOp.le
+        .ok (.letIn .many .u64Ty cl (.primBin coreOp cr (.var 0) none), .boolTy)
+      | .and => do
+        let cl <- check ctx l .boolTy
+        let cr <- check ctx r .boolTy
+        .ok (.boolRec .boolTy cl cr (.boolLit false), .boolTy)
+      | .or => do
+        let cl <- check ctx l .boolTy
+        let cr <- check ctx r .boolTy
+        .ok (.boolRec .boolTy cl (.boolLit true) cr, .boolTy)
+    | .ifExpr loc cond thenBranch elseBranch => do
+      let cCond <- check ctx cond .boolTy
+      let (cThen, tyVal) <- infer ctx thenBranch
+      match tyVal with
+      | .cap | .capRef _ =>
+        let msg := "capability type cannot be returned from `if`"
+        .error (FunError.elabError loc msg)
+      | _ => do
+        let cElse <- check ctx elseBranch tyVal
+        let motive <- ctx.quoteVal loc (ctx.lvl + 1) tyVal
+        .ok (.boolRec motive cCond cThen cElse, tyVal)
     | .letIn _ isUsing name ty val body => do
       let (ctx', tyTerm, cVal) <- elabLetHeader ctx isUsing name ty val
       let (cBody, bodyTy) <- infer ctx' body
@@ -237,6 +285,17 @@ mutual
       let (ctx', tyTerm, cVal) <- elabLetHeader ctx isUsing name ty val
       let cBody <- check ctx' body expected
       .ok (.letIn .many tyTerm cVal cBody)
+    | .ifExpr loc cond thenBranch elseBranch => do
+      match expected with
+      | .cap | .capRef _ =>
+        let msg := "capability type cannot be returned from `if`"
+        .error (FunError.elabError loc msg)
+      | _ => do
+        let cCond <- check ctx cond .boolTy
+        let cThen <- check ctx thenBranch expected
+        let cElse <- check ctx elseBranch expected
+        let motive <- ctx.quoteVal loc (ctx.lvl + 1) expected
+        .ok (.boolRec motive cCond cThen cElse)
     | e => do
       let (cTerm, actual) <- infer ctx e
       let u := universeForType expected

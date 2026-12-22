@@ -11,6 +11,8 @@ public inductive TokenKind where
   | kwLet
   | kwTrue
   | kwFalse
+  | kwIf
+  | kwElse
   | kwComptime
   | kwUsing
   | kwExpose
@@ -24,6 +26,15 @@ public inductive TokenKind where
   | comma
   | semi
   | eq
+  | eqeq
+  | bangEq
+  | bang
+  | lt
+  | le
+  | gt
+  | ge
+  | andAnd
+  | orOr
   | arrow
   | plus
   | slash
@@ -37,6 +48,8 @@ public def describe : TokenKind -> String
   | .kwLet      => "`let`"
   | .kwTrue     => "`true`"
   | .kwFalse    => "`false`"
+  | .kwIf       => "`if`"
+  | .kwElse     => "`else`"
   | .kwComptime => "`comptime`"
   | .kwUsing    => "`using`"
   | .kwExpose   => "`expose`"
@@ -50,6 +63,15 @@ public def describe : TokenKind -> String
   | .comma      => "`,`"
   | .semi       => "`;`"
   | .eq         => "`=`"
+  | .eqeq       => "`==`"
+  | .bangEq     => "`!=`"
+  | .bang       => "`!`"
+  | .lt         => "`<`"
+  | .le         => "`<=`"
+  | .gt         => "`>`"
+  | .ge         => "`>=`"
+  | .andAnd     => "`&&`"
+  | .orOr       => "`||`"
   | .arrow      => "`->`"
   | .plus       => "`+`"
   | .slash      => "`/`"
@@ -209,6 +231,8 @@ private def keywordOrIdent (s : String) : TokenKind :=
   | "let"      => .kwLet
   | "true"     => .kwTrue
   | "false"    => .kwFalse
+  | "if"       => .kwIf
+  | "else"     => .kwElse
   | "comptime" => .kwComptime
   | "using"    => .kwUsing
   | "expose"   => .kwExpose
@@ -255,7 +279,63 @@ private def lexLoop (chars : Array Char) (idx0 : Nat) (loc0 : Loc)
         | ';' =>
           lexLoop chars (idx + 1) nextLoc (acc.push { kind := .semi, loc })
         | '=' =>
-          lexLoop chars (idx + 1) nextLoc (acc.push { kind := .eq, loc })
+          if h2 : idx + 1 < chars.size then
+            if chars[idx + 1] == '=' then
+              let loc' := advanceChar '=' nextLoc
+              lexLoop chars (idx + 2) loc' (acc.push { kind := .eqeq, loc })
+            else
+              lexLoop chars (idx + 1) nextLoc (acc.push { kind := .eq, loc })
+          else
+            lexLoop chars (idx + 1) nextLoc (acc.push { kind := .eq, loc })
+        | '!' =>
+          if h2 : idx + 1 < chars.size then
+            if chars[idx + 1] == '=' then
+              let loc' := advanceChar '=' nextLoc
+              lexLoop chars (idx + 2) loc' (acc.push { kind := .bangEq, loc })
+            else
+              lexLoop chars (idx + 1) nextLoc (acc.push { kind := .bang, loc })
+          else
+            lexLoop chars (idx + 1) nextLoc (acc.push { kind := .bang, loc })
+        | '<' =>
+          if h2 : idx + 1 < chars.size then
+            if chars[idx + 1] == '=' then
+              let loc' := advanceChar '=' nextLoc
+              lexLoop chars (idx + 2) loc' (acc.push { kind := .le, loc })
+            else
+              lexLoop chars (idx + 1) nextLoc (acc.push { kind := .lt, loc })
+          else
+            lexLoop chars (idx + 1) nextLoc (acc.push { kind := .lt, loc })
+        | '>' =>
+          if h2 : idx + 1 < chars.size then
+            if chars[idx + 1] == '=' then
+              let loc' := advanceChar '=' nextLoc
+              lexLoop chars (idx + 2) loc' (acc.push { kind := .ge, loc })
+            else
+              lexLoop chars (idx + 1) nextLoc (acc.push { kind := .gt, loc })
+          else
+            lexLoop chars (idx + 1) nextLoc (acc.push { kind := .gt, loc })
+        | '&' =>
+          if h2 : idx + 1 < chars.size then
+            if chars[idx + 1] == '&' then
+              let loc' := advanceChar '&' nextLoc
+              lexLoop chars (idx + 2) loc' (acc.push { kind := .andAnd, loc })
+            else
+              let msg := "unexpected character `&` (expected `&&`)"
+              .error (FunError.lex loc msg)
+          else
+            let msg := "unexpected character `&` at end of input"
+            .error (FunError.lex loc msg)
+        | '|' =>
+          if h2 : idx + 1 < chars.size then
+            if chars[idx + 1] == '|' then
+              let loc' := advanceChar '|' nextLoc
+              lexLoop chars (idx + 2) loc' (acc.push { kind := .orOr, loc })
+            else
+              let msg := "unexpected character `|` (expected `||`)"
+              .error (FunError.lex loc msg)
+          else
+            let msg := "unexpected character `|` at end of input"
+            .error (FunError.lex loc msg)
         | '+' =>
           lexLoop chars (idx + 1) nextLoc (acc.push { kind := .plus, loc })
         | '/' =>
@@ -282,8 +362,8 @@ decreasing_by all_goals omega
 
 end Lexer
 
-/-- Reserves `fun`/`let`/`true`/`false`/`comptime`/`using`/`expose` as
-    keywords and always appends a trailing `.eof` sentinel token. -/
+/-- Reserves keywords (`fun`/`let`/`true`/`false`/`if`/`else`/`comptime`/
+    `using`/`expose`) and always appends a trailing `.eof` sentinel token. -/
 public def tokenize (src : String) : Except FunError (Array Token) :=
   let chars := src.toList.toArray
   Lexer.lexLoop chars 0 Loc.start #[]

@@ -9,6 +9,14 @@ open Fun.Common
 public inductive BinOp where
   | add
   | div
+  | eq
+  | ne
+  | lt
+  | le
+  | gt
+  | ge
+  | and
+  | or
   deriving Repr, BEq, DecidableEq
 
 namespace BinOp
@@ -16,6 +24,14 @@ namespace BinOp
 @[expose] public def dump : BinOp -> String
   | .add => "+"
   | .div => "/"
+  | .eq  => "=="
+  | .ne  => "!="
+  | .lt  => "<"
+  | .le  => "<="
+  | .gt  => ">"
+  | .ge  => ">="
+  | .and => "&&"
+  | .or  => "||"
 
 end BinOp
 
@@ -35,6 +51,8 @@ mutual
     | letIn   (loc : Loc) (isUsing : Bool) (name : String) (ty : SExpr)
               (value body : SExpr)
     | bin     (loc : Loc) (op : BinOp) (left right : SExpr)
+    | not     (loc : Loc) (expr : SExpr)
+    | ifExpr  (loc : Loc) (cond thenBranch elseBranch : SExpr)
     | call    (loc : Loc) (name : String) (args : List SCallArg)
     deriving Repr, BEq
 end
@@ -47,6 +65,8 @@ namespace SExpr
   | .var l _           => l
   | .letIn l _ _ _ _ _ => l
   | .bin l _ _ _       => l
+  | .not l _           => l
+  | .ifExpr l _ _ _    => l
   | .call l _ _        => l
 
 mutual
@@ -59,6 +79,10 @@ mutual
       s!"({head} {name} {ty.dump} {val.dump} {body.dump})"
     | .bin _ op l r =>
       s!"({op.dump} {l.dump} {r.dump})"
+    | .not _ e =>
+      s!"(! {e.dump})"
+    | .ifExpr _ c t e =>
+      s!"(if {c.dump} {t.dump} {e.dump})"
     | .call _ name args =>
       let argsStr := String.intercalate " " (dumpList args)
       if argsStr.isEmpty then s!"(call {name})" else s!"(call {name} {argsStr})"

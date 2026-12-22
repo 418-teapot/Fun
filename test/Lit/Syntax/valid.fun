@@ -10,8 +10,8 @@
 // CHECK-SAME: (call checked_div (var a) (num 2)
 // CHECK-SAME: (using (var local_trap))))){{$}}
 // CHECK-NEXT: {{^}}  (fun main ((using-param trap (var Trap))) (var u64)
-// CHECK-SAME: (let a (var Bool) (bool true)
-// CHECK-SAME: (let b (var Bool) (bool false)
+// CHECK-SAME: (let a (var bool) (bool true)
+// CHECK-SAME: (let b (var bool) (bool false)
 // CHECK-SAME: (call helper (num 10) (using (var trap)))))){{$}}
 // CHECK-NEXT: {{^}}){{$}}
 // CHECK-NOT: {{.}}
@@ -29,7 +29,7 @@ fun helper(
 }
 
 fun main(using trap: Trap) -> u64 {
-  let a: Bool = true;
-  let b: Bool = false;
+  let a: bool = true;
+  let b: bool = false;
   helper(10, using trap)
 }

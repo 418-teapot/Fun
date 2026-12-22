@@ -144,6 +144,12 @@ public def convVal (ctx : ElabCtx) (loc : Loc) (ty v1 v2 : Val) :
   | .ok b => .ok b
   | .error e => .error (FunError.elabError loc (toString e))
 
+public def quoteVal (ctx : ElabCtx) (loc : Loc) (lvl : Nat) (v : Val) :
+    Except FunError Term :=
+  match Fun.Core.quote defaultFuel ctx.prog lvl v with
+  | .ok t => .ok t
+  | .error e => .error (FunError.elabError loc (toString e))
+
 public def lookupFuncMeta (ctx : ElabCtx) (name : String) : Option FuncMeta :=
   ctx.funcMeta.find? (fun m => m.name == name)
 

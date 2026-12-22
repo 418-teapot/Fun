@@ -38,7 +38,7 @@ flowchart LR
   C --> V["Runtime/Eval\nValue 或 Trap"]
 ```
 
-- **表层语法树**：`Surface.lean` 将值表达式与类型表达式统一表示为 `SExpr`，参数按 `ParamKind`（`comptime` / `value` / `using`）区分，函数记录 `isExposed`，`letIn` 记录 `isUsing`，调用实参以 `SCallArg` 记录 `isUsing`。词法器保留 `fun`、`let`、`true`、`false`、`comptime`、`using`、`expose` 七个关键字，其余名称按普通标识符解析。
+- **表层语法树**：`Surface.lean` 将值表达式与类型表达式统一表示为 `SExpr`，支持条件表达式 `ifExpr`、逻辑非 `not` 以及比较与逻辑二元运算，参数按 `ParamKind`（`comptime` / `value` / `using`）区分，函数记录 `isExposed`，`letIn` 记录 `isUsing`，调用实参以 `SCallArg` 记录 `isUsing`。词法器保留 `fun`、`let`、`true`、`false`、`if`、`else`、`comptime`、`using`、`expose` 九个关键字，其余名称按普通标识符解析。
 - **调试输出格式**：`fun --dump-ast` 与 `fun --dump-ir` 分别输出 `SProgram` 与 `RProgram` 的紧凑 S-expression 文本（省略源码位置偏移），用于调试与 `FileCheck` 断言。
 
 示例输出（`fun main(using trap: Trap) -> u64 { checked_div(6, 2) }`）：
@@ -65,7 +65,7 @@ flowchart LR
   - `Core/Erase.lean` 将饱和调用的 `CProgram` 擦除降级为无类型 `RProgram`：剥离全部 `Mult.zero`（`comptime` 与 `Sigma` 零重数分量）、类型标注 `ann`、宇宙提升 `lift`/`lower` 与零大小能力（`Trap`）参数和局部绑定，并将剩余变量重映射为紧凑的 de Bruijn 索引。
 2. **停机证明方式**
   - 当前解析器、精化器、内核类型检查器、擦除器与参考解释器都不使用 `partial def`。
-  - `Parser.lean` 按 `(tokens.size - pos) * 10 + rank` 递减证明递归下降停机。
+  - `Parser.lean` 按 `(tokens.size - pos) * 20 + rank` 递减证明递归下降停机。
   - `Elab/Elab.lean` 按 `(sizeOf expr, ...)` / `(sizeOf args, ...)` 的良基字典序证明结构停机，并将 `Core.defaultFuel` 传入 `Core.NbE` 执行编译期求值与转换检查。
   - `Core/Check.lean` 按 `(termSize t, ...)` 证明双向内核检查停机；`Elab/Elab.lean` 处理第 `fid` 个函数时，函数环境仅包含编号 `0 .. fid - 1` 的函数（`targetId < fid`），`Core/Erase.lean` 与 `Runtime/Eval.lean` 据此分别按 `2 * termSize t` 与 `(bound, sizeOf expr)` 通过 Lean 停机检查。
 3. **求值顺序与中止传播**

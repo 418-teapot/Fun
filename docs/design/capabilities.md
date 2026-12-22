@@ -62,7 +62,7 @@ CallArg       ::= [ "using" ] Expr
 
 ```fun
 cap struct Trap {
-  abort: cap (reason: TrapReason) -> Never,
+  abort: cap (reason: TrapReason) -> never,
 }
 ```
 
@@ -75,7 +75,7 @@ cap struct Trap {
 // 1. 外部资源能力与权限衰减
 cap struct FileSystem {
   read_abs:  cap (p: Path) -> Result(Bytes, IoErr),
-  write_abs: cap (p: Path, data: Bytes) -> Result(Unit, IoErr),
+  write_abs: cap (p: Path, data: Bytes) -> Result(unit, IoErr),
 }
 
 cap struct ReadOnlyDir(root: Path) {
@@ -186,7 +186,7 @@ Elaborator 在类型检查阶段将全部 `using` 参数消解为显式参数：
 `check where` 直接建立在 `Trap` 能力之上，不再依赖单独的返回侧 `Comp(Trap, ...)` 类型：
 
 - 含 `check where P` 的函数签名中必须持有 `Trap` 能力参数（通常位于 `using` 段），否则编译器静态拒绝。
-- `check where P` 仅接受可执行 `Bool` 表达式或具备经证明一致的 `Decidable` 判定实例的命题。
+- `check where P` 仅接受可执行 `bool` 表达式或具备经证明一致的 `Decidable` 判定实例的命题。
 - 多条 `check where` 在函数体入口按声明顺序脱糖为：
 
 ```fun
@@ -207,11 +207,11 @@ if !P {
 
 ## 4. 类型内核与运行时映射
 
-类型内核采用**纯同伦宇宙与能力宇宙硬隔离**结构，以保证 `Trap.abort -> Never` 等底类型能力操作不破坏逻辑一致性：
+类型内核采用**纯同伦宇宙与能力宇宙硬隔离**结构，以保证 `Trap.abort -> never` 等底类型能力操作不破坏逻辑一致性：
 
 - **独立能力宇宙 `Cap`**：所有 `cap struct` 与 `cap (A) -> B` 均属于独立的 `Cap` 宇宙，与纯宇宙（`Prop` / `Type` / `Space n`）互斥，禁止进入 `where`、`comptime`、`Prop` 与 `Path`。
 - **纯函数与能力函数分离（`Π` vs `Π_cap`）**：纯函数 `Π` 仅接受纯宇宙参数并产生纯宇宙结果，可参与 `conv` 归约与静态契约；凡参数含 `Cap` 或显式标为 `cap` 的函数均映射为 `Π_cap`（位于 `Cap` 层），其能力原语在 `conv` 中永不展开求值。
-- **防逻辑爆炸规则**：在 `0`-multiplicity 证明上下文（`where`、`comptime`、`Prop`）中彻底屏蔽一切 `Cap` 项与 `Π_cap` 调用。`trap.abort(reason) : Never` 仅允许在运行期可执行死分支中消去结果类型，绝不能作为 `0`-multiplicity 证明项构造 `Empty`。
+- **防逻辑爆炸规则**：在 `0`-multiplicity 证明上下文（`where`、`comptime`、`Prop`）中彻底屏蔽一切 `Cap` 项与 `Π_cap` 调用。`trap.abort(reason) : never` 仅允许在运行期可执行死分支中消去结果类型，绝不能作为 `0`-multiplicity 证明项构造 `Empty`。
 
 Elaborator 完成纯度检查、闭包捕获检查与 `using` 参数补全后，表层能力结构按以下规则降级至类型内核、运行时 IR 与操作语义层：
 
