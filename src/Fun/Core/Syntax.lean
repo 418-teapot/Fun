@@ -8,7 +8,14 @@ public inductive Mult where
   | zero
   | one
   | many
-  deriving Repr, BEq, DecidableEq
+  deriving Repr, DecidableEq
+
+public instance : BEq Mult where
+  beq
+    | .zero, .zero => true
+    | .one, .one => true
+    | .many, .many => true
+    | _, _ => false
 
 namespace Mult
 
@@ -110,6 +117,7 @@ public inductive CoreError where
   | invalidCap (id : Nat)
   | notAFunction
   | eraseError (msg : String)
+  | typeError (msg : String)
   deriving Repr, BEq, DecidableEq
 
 namespace CoreError
@@ -122,6 +130,7 @@ public instance : ToString CoreError where
     | .invalidCap id => s!"CoreError.invalidCap({id})"
     | .notAFunction => "CoreError.notAFunction"
     | .eraseError msg => s!"CoreError.eraseError({msg})"
+    | .typeError msg => s!"CoreError.typeError({msg})"
 
 end CoreError
 

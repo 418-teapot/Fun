@@ -5,3 +5,4 @@ public import Proof.Runtime.Eval
 public import Proof.Core.Syntax
 public import Proof.Core.NbE
 public import Proof.Core.Erase
+public import Proof.Core.Typing
