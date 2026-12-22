@@ -7,35 +7,42 @@
 Fun 契约系统围绕以下六项原则设计：
 
 1. **单一语言世界**：契约、可执行代码与逻辑引理使用同一套纯 ASCII 语法、表达式与运算符，不引入外部规范语言或专用逻辑符号表。
-2. **纯度与总停机边界**：参与静态契约判断的表达式必须是纯且确定终止的，禁止直接包含 `Comp` 效应计算或未证明停机的递归。
+2. **纯度与总停机边界**：参与静态契约判断的表达式必须是纯且确定终止的，禁止包含任何 `cap` 能力类型、依赖能力的函数调用或未证明停机的递归。
 3. **零运行时污染**：编译期已确立的契约与证明属于擦除世界（`0`-multiplicity），在降级至运行时中间表示时完全移除，不改变计算结果，不引入运行开销。
-4. **诚实的效应边界**：标为纯类型 `T` 的函数绝不因契约检查失败而触发 `Trap`；任何显式降级为运行时断言的契约必须反映在 `Comp(Trap, ...)` 类型中。
+4. **诚实的能力边界**：不含 `Trap` 能力的纯函数绝不因契约检查失败而触发 `Trap`；任何显式降级为运行时断言的契约（`check where`）必须要求函数持有 `Trap` 能力参数（详见 `capabilities.md`）。
 5. **可组合与封装隔离**：契约可像普通类型与函数一样抽象并组合到高阶接口与数据结构中；函数默认跨模块不透明，修改私有实现不破坏调用方的既有证明。
 6. **默认自动证明**：常见契约义务由编译器自动生成证明项；遇到自动推导覆盖不了的复杂性质时，允许通过局部提示或可复用引理补充，并由极小类型内核独立核查。
 
 ## 2. 表层语法
 
-### 2.1 统一项列表与 `where`
+### 2.1 四段参数顺序、统一项列表与 `where`
 
-Fun 将函数输入参数、具名/多值返回类型、精化类型与结构体字段统一为逗号分隔的项列表（`EntryList`）。每条约束以 `where` 引导，默认匿名，支持可选具名 `where name: Expr`。
+Fun 将函数与结构体头部参数统一按四段顺序组织：`comptime` -> 普通参数 -> `using` -> `where`；具名/多值返回类型、精化类型与结构体字段则统一表示为逗号分隔的项列表（`EntryList`）。每条约束以 `where` 引导，默认匿名，支持可选具名 `where name: Expr`。
 
 ```ebnf
-EntryList ::= Entry { "," Entry } [ "," ]
-Entry     ::= [ "comptime" ] IDENT ":" TypeExpr
-            | [ "check" ] "where" [ IDENT ":" ] Expr
+ParamList     ::= [ ComptimeList ] [ ValueList ] [ UsingList ] [ WhereList ]
+ComptimeParam ::= "comptime" IDENT ":" TypeExpr
+ValueParam    ::= IDENT ":" TypeExpr
+UsingParam    ::= "using" IDENT ":" TypeExpr
+WhereClause   ::= [ "check" ] "where" [ IDENT ":" ] Expr
 
-Function  ::= [ "expose" ] [ "comptime" ] "fun" IDENT
-              "(" [ EntryList ] ")" "->" RetType Block
-RetType   ::= "(" EntryList ")"
-            | TypeExpr
+EntryList     ::= Entry { "," Entry } [ "," ]
+Entry         ::= IDENT ":" TypeExpr
+                | "where" [ IDENT ":" ] Expr
 
-Struct    ::= "struct" IDENT [ "(" EntryList ")" ] "{" [ EntryList ] "}"
-TypeAlias ::= "type" IDENT [ "(" EntryList ")" ] "=" TypeExpr
+Function      ::= [ "expose" ] [ "comptime" ] "fun" IDENT
+                  "(" [ ParamList ] ")" "->" RetType Block
+RetType       ::= "(" EntryList ")"
+                | TypeExpr
+
+Struct        ::= [ "cap" ] "struct" IDENT [ "(" ParamList ")" ] "{" [ EntryList ] "}"
+TypeAlias     ::= "type" IDENT [ "(" ParamList ")" ] "=" TypeExpr
 ```
 
 语义映射规则：
 
-- **输入前置条件**：参数括号内的 `where P` 表示调用方必须满足的前提。多条 `, where` 表示逻辑与（且）。
+- **四段参数顺序**：函数与结构体头部参数按 `comptime`（编译期参数）、普通值参数、`using`（隐式上下文参数，含纯接口字典与能力对象）、`where`（前置契约与 `check where`）四段依次排列，使调用点位置实参与普通参数段保持一对一连续对齐，同时允许后段引用前段参数。
+- **输入前置条件**：参数括号内 `where` 段的 `where P` 表示调用方必须满足的前提。多条 `, where` 表示逻辑与（且）。
 - **输出后置条件**：返回括号 `-> (r: R, where Q)` 中的 `where Q` 表示函数正常返回时的承诺，作用域覆盖全部输入参数与返回值名；单值无约束返回仍写作 `-> R`。
 - **多返回值关系**：返回括号可声明多个具名返回值及其跨值约束，如 `-> (q: u64, r: u64, where r < b, where q * b + r == a)`。
 - **精化类型**：单值精化 `(x: T, where P)` 是 `EntryList` 的特例，可用于类型别名、结构体字段与高阶函数类型。
@@ -130,7 +137,11 @@ struct Ord(comptime T: AnyType) {
   where total: (x: T, y: T) -> le(x, y) || le(y, x),
 }
 
-expose fun is_sorted(comptime T: AnyType, ord: Ord(T), xs: Array(T)) -> Bool {
+expose fun is_sorted(
+  comptime T: AnyType,
+  xs: Array(T),
+  using ord: Ord(T),
+) -> Bool {
   all_of(0..xs.len(), |i| all_of(i + 1..xs.len(), |j| ord.le(xs[i], xs[j])))
 }
 
@@ -138,18 +149,20 @@ expose comptime fun is_perm(comptime T: AnyType, a: Array(T), b: Array(T)) -> Pr
   to_bag(a) == to_bag(b)
 }
 
-fun sort(comptime T: AnyType, ord: Ord(T), xs: Array(T))
-  -> (r: Array(T), where is_sorted(ord, r), where is_perm(xs, r))
-{
+fun sort(
+  comptime T: AnyType,
+  xs: Array(T),
+  using ord: Ord(T),
+) -> (r: Array(T), where is_sorted(r), where is_perm(xs, r)) {
   ...
 }
 
 fun binary_search(
   comptime T: AnyType,
-  ord: Ord(T),
   xs: Array(T),
   target: T,
-  where is_sorted(ord, xs),
+  using ord: Ord(T),
+  where is_sorted(xs),
 ) -> (
   r: Option(u64),
   where match r {
@@ -163,9 +176,10 @@ fun binary_search(
 
 ## 3. 静态语义与 Elaborator 规则
 
-### 3.1 `comptime` 参数隐式推断
+### 3.1 `comptime` 与 `using` 参数隐式填充
 
-调用带有 `comptime` 参数的函数时，Elaborator 根据后续实参类型自动推断可唯一确定的 `comptime` 参数（例如由 `xs: Array(T)` 推断 `T`）。无法唯一推断时，调用方须显式传参。
+- 调用带有 `comptime` 参数的函数时，Elaborator 根据后续实参类型自动推断可唯一确定的 `comptime` 参数（例如由 `xs: Array(T)` 推断 `T`）。无法唯一推断时，调用方须显式传参。
+- 调用带有 `using` 参数的函数时，Elaborator 从当前作用域隐式上下文池中按类型唯一匹配自动填入（如纯接口字典 `ord: Ord(T)` 或能力对象 `trap: Trap`）；纯接口字典允许在 `where` 契约中使用，能力对象禁止进入 `where`（详见 `capabilities.md`）。
 
 ### 3.2 `Bool` 到 `Prop` 的单向提升与相等语义
 
@@ -239,35 +253,36 @@ Fun 采用“自动消解为主、局部提示与引理兜底、小内核终审�
 - **明确责任归属（Blame）**：明确区分调用方违约（未满足被调函数的输入 `where`）、实现方违约（未满足自身的输出 `where`）、不变式破坏（构造结构体时未满足字段 `where`）与高阶回调违约。
 - **失败归因清晰**：在自动消解失败时，准确指出具体失败的 `where` 项（若具名则直接报出约束名，如 `Ord.trans`）及当前已知上下文前提；条件允许时提供反例赋值，区分“契约本身不成立”与“自动化能力不足”。
 
-## 6. 运行时 Fallback 与效应边界
+## 6. 运行时 Fallback 与能力边界
 
 Fun 当前阶段优先构建纯静态验证能力，并为渐进式验证预留显式运行时降级机制：
 
 - **显式声明**：需要运行时检查的前置条件显式写作 `check where P`，未标 `check` 的 `where` 一律要求静态证明。
-- **效应诚实性**：带有 `check where P` 的函数，其返回类型必须包含 `Comp(Trap, ...)`。运行时 `P` 求值为 `false` 时触发契约违约 `Trap`。返回类型为纯 `T` 的函数永远不插入运行时契约检查。
+- **能力诚实性**：带有 `check where P` 的函数，其参数列表中必须持有 `Trap` 能力（通常写作 `using trap: Trap`）。运行时 `P` 求值为 `false` 时通过 `trap.abort(ContractViolation)` 触发契约违约中止。不含 `Trap` 能力的纯函数永远不插入运行时契约检查。
 - **可判定性要求**：`check where P` 仅接受可执行 `Bool` 表达式，或具备经证明与 `Path` 一致的 `Decidable` 判定实例的命题。若 `P` 调用了不可执行的 `comptime fun`，编译器直接拒绝降级。
 - **求值顺序与上下文注入**：多条 `check where` 严格按声明顺序求值；每通过一条 `check where P`，`P` 立即注入后续 `check where`、输出 `where` 与函数体的静态已知上下文，供后续静态义务（如数组不越界）直接使用。
 
 ```fun
-// 静态验证：调用方证明 is_sorted(ord, xs)，返回纯 Option(u64)
+// 静态验证：调用方证明 is_sorted(xs)，不含 Trap 能力，属于纯函数
 fun binary_search(
   comptime T: AnyType,
-  ord: Ord(T),
   xs: Array(T),
   target: T,
-  where is_sorted(ord, xs),
+  using ord: Ord(T),
+  where is_sorted(xs),
 ) -> Option(u64) {
   ...
 }
 
-// 运行时 fallback：复用同一可执行 fun is_sorted，失败诚实返回 Comp(Trap, ...)
+// 运行时 fallback：复用同一可执行 fun is_sorted，通过 Trap 能力诚实声明中止边界
 fun binary_search_checked(
   comptime T: AnyType,
-  ord: Ord(T),
   xs: Array(T),
   target: T,
-  check where is_sorted(ord, xs),
-) -> Comp(Trap, Option(u64)) {
+  using ord: Ord(T),
+  using trap: Trap,
+  check where is_sorted(xs),
+) -> Option(u64) {
   ...
 }
 ```
@@ -277,7 +292,7 @@ fun binary_search_checked(
 以下问题将在后续阶段结合类型内核与标准库实践逐步定案（在相关规则定案前，编译器须保持红线：禁止无停机证明的递归与未受控可变状态进入纯函数与 `where` 契约）：
 
 1. **非结构递归的终止度量**：为非结构递减的递归函数（如递增索引的尾递归循环）确定递减度量语法（如函数体内的 `decreases expr;`）与良基归纳降级规则。
-2. **托管语言的可变状态模型**：明确未来是否仅通过线性值传递或效应建模原地更新，或引入受控可变引用及其对应的帧条件与前值表示。
-3. **效应的逻辑层推理规则**：明确 `Comp(Trap, T)` 等计算类型在 `comptime` 契约中的代数视图，使上层契约可直接对带效应函数表达“不触发 `Trap`”等条件性质。
+2. **可变状态与线性能力模型**：明确通过线性所有权（`1`-multiplicity）建模原地更新与独占能力的具体语法及借用规则，或评估是否引入受控可变引用及其对应的帧条件与前值表示。
+3. **能力操作的逻辑层规约边界**：明确带能力函数（如持有 `Trap` 或外部资源能力）与纯静态契约之间的规约接口，使上层契约在需要时可表达前置条件与不触发 `Trap` 的条件性质（能力系统设计见 `capabilities.md`）。
 4. **复杂谓词的规范与实现等价绑定**：当同一谓词的高效运行实现与简洁数学定义分离时，提供规范与实现的等价绑定机制。
 5. **引理体内的证明构造语法**：细化 `comptime fun` 引理体中显式归纳与商类型路径构造的表达形式，以及自动消解失败时显式提供具名 `where` 证明项的写法。
