@@ -29,6 +29,97 @@ private def emptyProg : CProgram :=
 private def trapDecl : CCapDecl :=
   { name := "Trap", fields := [] }
 
+private def twoCapProg : CProgram :=
+  { caps := #[trapDecl, { name := "IO", fields := [] }]
+    defs := #[]
+    mainId := 0 }
+
+private def letSandwichProg : CProgram :=
+  { caps := #[trapDecl]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .cap
+      params := [{ mult := .one, ty := .capRef 0 }]
+      retTy := .u64Ty
+      body := .letIn .many .u64Ty (.u64Lit 10)
+        (.letIn .zero .u64Ty (.u64Lit 99)
+          (.letIn .one (.capRef 0) (.var 2)
+            (.letIn .many .u64Ty (.u64Lit 32)
+              (.primBin .wrappingAdd (.var 3) (.var 0) none))))
+    }]
+    mainId := 0 }
+
+private def erasedVarRefProg : CProgram :=
+  { caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .letIn .zero .u64Ty (.u64Lit 1) (.var 0)
+    }]
+    mainId := 0 }
+
+private def forwardCallProg : CProgram :=
+  { caps := #[]
+    defs := #[
+      { name := "main"
+        isExposed := false
+        piKind := .pure
+        params := []
+        retTy := .u64Ty
+        body := .defRef 1 },
+      { name := "later"
+        isExposed := false
+        piKind := .pure
+        params := []
+        retTy := .u64Ty
+        body := .u64Lit 1 }
+    ]
+    mainId := 0 }
+
+private def unitAnnProg : CProgram :=
+  { caps := #[]
+    defs := #[
+      { name := "id_u64"
+        isExposed := false
+        piKind := .pure
+        params := [{ mult := .many, ty := .u64Ty }]
+        retTy := .u64Ty
+        body := .var 0 },
+      { name := "main"
+        isExposed := false
+        piKind := .pure
+        params := []
+        retTy := .u64Ty
+        body := .letIn .zero (.pi .pure .many .u64Ty .u64Ty)
+          (.ann (.lam (.var 0)) (.pi .pure .many .u64Ty .u64Ty))
+          (.unitRec .u64Ty (.ann .unitLit .unitTy)
+            (.app (.ann (.defRef 0) (.pi .pure .many .u64Ty .u64Ty))
+              (.ann (.u64Lit 42) .u64Ty))) }
+    ]
+    mainId := 1 }
+
+private def neverTrapProg : CProgram :=
+  { caps := #[trapDecl]
+    defs := #[
+      { name := "abort_u64"
+        isExposed := false
+        piKind := .cap
+        params := [{ mult := .one, ty := .capRef 0 }]
+        retTy := .u64Ty
+        body := .neverRec .u64Ty (.trapAbort .contractViolation (.var 0)) },
+      { name := "main"
+        isExposed := false
+        piKind := .cap
+        params := [{ mult := .one, ty := .capRef 0 }]
+        retTy := .u64Ty
+        body := .app (.defRef 0) (.var 0) }
+    ]
+    mainId := 1 }
+
 private def evalQuote (prog : CProgram) (env : List Val) (lvl : Nat)
     (t : Term) : Except CoreError Term := do
   let v <- eval defaultFuel prog env t
@@ -58,10 +149,8 @@ private def assertEq {A : Type} [BEq A] [ToString A]
     IO.eprintln s!"[Core FAIL] {name}: expected {expected}, got {actual}"
     return false
 
-public def runTests : IO Bool := do
+private def testNbE : IO Bool := do
   let mut ok := true
-
-  -- 1. NbE beta-reduction, constant folding, and Pi eta-equivalence
   let betaTerm : Term :=
     .app (.lam (.primBin .wrappingAdd (.var 0) (.u64Lit 2) none))
       (.u64Lit 40)
@@ -76,12 +165,6 @@ public def runTests : IO Bool := do
   ok := ok && (<- assertEq "pi eta equivalence"
     (conv defaultFuel emptyProg 1 piTyVal etaVal fVal) (.ok true))
 
-  -- 2. conv distinguishes PiKind, Mult, and capRef
-  let twoCapProg : CProgram := {
-    caps := #[trapDecl, { name := "IO", fields := [] }]
-    defs := #[]
-    mainId := 0
-  }
   let piPureMany : Term := .pi .pure .many .u64Ty .u64Ty
   let piCapMany : Term := .pi .cap .many .u64Ty .u64Ty
   let piPureZero : Term := .pi .pure .zero .u64Ty .u64Ty
@@ -92,7 +175,6 @@ public def runTests : IO Bool := do
   ok := ok && (<- assertEq "conv capRef 0 vs capRef 1"
     (convTerms twoCapProg 0 .cap (.capRef 0) (.capRef 1)) (.ok false))
 
-  -- 3. isExposed opacity, cap prim neutrality, and fuel exhaustion
   let expProg : CProgram := {
     caps := #[trapDecl]
     defs := #[
@@ -133,6 +215,24 @@ public def runTests : IO Bool := do
     (evalQuote twoCapProg [.neu (.var 0)] 1 divZeroTerm)
     (.ok divZeroTerm))
 
+  ok := ok && (<- assertEq "NbE unitRec on unitLit reduces to body"
+    (evalQuote emptyProg [] 0 (.unitRec .u64Ty .unitLit (.u64Lit 42)))
+    (.ok (.u64Lit 42)))
+
+  let neuUnitRec : Term := .unitRec .u64Ty (.var 0) (.u64Lit 7)
+  ok := ok && (<- assertEq "NbE unitRec on neutral scrutinee stays neutral"
+    (evalQuote emptyProg [.neu (.var 0)] 1 neuUnitRec) (.ok neuUnitRec))
+
+  let trapAbortTerm : Term := .trapAbort .contractViolation (.var 0)
+  ok := ok && (<- assertEq "NbE trapAbort stays neutral"
+    (evalQuote twoCapProg [.neu (.var 0)] 1 trapAbortTerm)
+    (.ok trapAbortTerm))
+
+  let trapDivVal : Val := .neu (.trapAbort .divideByZero (.neu (.var 0)))
+  let trapCvVal : Val := .neu (.trapAbort .contractViolation (.neu (.var 0)))
+  ok := ok && (<- assertEq "convNeutral distinguishes CoreTrapReason"
+    (conv defaultFuel twoCapProg 1 .neverTy trapDivVal trapCvVal) (.ok false))
+
   let recExposedProg : CProgram := {
     caps := #[]
     defs := #[{
@@ -148,26 +248,16 @@ public def runTests : IO Bool := do
   ok := ok && (<- assertEq "self-recursive exposed defRef hits outOfFuel"
     (eval 10 recExposedProg [] (.defRef 0) |>.map (fun _ => true))
     (.error .outOfFuel))
+  return ok
 
-  -- 4. Core erasure (zero-mult let, ZST vs non-ZST cap, key error boundaries)
-  let letSandwichProg : CProgram := {
-    caps := #[trapDecl]
-    defs := #[{
-      name := "main"
-      isExposed := false
-      piKind := .cap
-      params := [{ mult := .one, ty := .capRef 0 }]
-      retTy := .u64Ty
-      body := .letIn .many .u64Ty (.u64Lit 10)
-        (.letIn .zero .u64Ty (.u64Lit 99)
-          (.letIn .one (.capRef 0) (.var 2)
-            (.letIn .many .u64Ty (.u64Lit 32)
-              (.primBin .wrappingAdd (.var 3) (.var 0) none))))
-    }]
-    mainId := 0
-  }
+private def testErase : IO Bool := do
+  let mut ok := true
   ok := ok && (<- assertEq "erased letIn preserves de Bruijn indices"
     (eraseAndRun letSandwichProg) (.ok (.ok (.u64 42))))
+  ok := ok && (<- assertEq "eraseAndRun unitRec + ann returns 42"
+    (eraseAndRun unitAnnProg) (.ok (.ok (.u64 42))))
+  ok := ok && (<- assertEq "eraseAndRun neverRec traps contractViolation"
+    (eraseAndRun neverTrapProg) (.ok (.error .contractViolation)))
 
   let fsDecl : CCapDecl := {
     name := "FileSystem"
@@ -179,40 +269,9 @@ public def runTests : IO Bool := do
   ok := ok && (<- assertEq "FileSystem with 1 field is not ZST"
     (isZeroSizeCap caps (.capRef 1)) false)
 
-  let erasedVarRefProg : CProgram := {
-    caps := #[]
-    defs := #[{
-      name := "main"
-      isExposed := false
-      piKind := .pure
-      params := []
-      retTy := .u64Ty
-      body := .letIn .zero .u64Ty (.u64Lit 1) (.var 0)
-    }]
-    mainId := 0
-  }
   ok := ok && (<- assertEq "erase rejects reference to erased var"
     (eraseProgram erasedVarRefProg |>.map (fun _ => true))
     (.error (.eraseError "reference to erased variable")))
-
-  let forwardCallProg : CProgram := {
-    caps := #[]
-    defs := #[
-      { name := "main"
-        isExposed := false
-        piKind := .pure
-        params := []
-        retTy := .u64Ty
-        body := .defRef 1 },
-      { name := "later"
-        isExposed := false
-        piKind := .pure
-        params := []
-        retTy := .u64Ty
-        body := .u64Lit 1 }
-    ]
-    mainId := 0
-  }
   ok := ok && (<- assertEq "erase rejects forward call"
     (eraseProgram forwardCallProg |>.map (fun _ => true))
     (.error (.eraseError "forward or recursive call to def 1")))
@@ -232,10 +291,16 @@ public def runTests : IO Bool := do
   ok := ok && (<- assertEq "erase rejects non-runtime term in value position"
     (eraseProgram nonRuntimeValueProg |>.map (fun _ => true))
     (.error (.eraseError "non-runtime term in erased value position")))
+  return ok
 
-  -- 5. Core kernel type checker (Core-only positive & forged-Core negative)
+private def testCheck : IO Bool := do
+  let mut ok := true
   ok := ok && (<- assertEq "checkProgram accepts zero-mult + cap letIn"
     (checkProgram defaultFuel letSandwichProg) (.ok ()))
+  ok := ok && (<- assertEq "checkProgram accepts unitRec + ann"
+    (checkProgram defaultFuel unitAnnProg) (.ok ()))
+  ok := ok && (<- assertEq "checkProgram accepts neverRec over trapAbort"
+    (checkProgram defaultFuel neverTrapProg) (.ok ()))
 
   let comptimeLetProg : CProgram := {
     caps := #[]
@@ -284,7 +349,6 @@ public def runTests : IO Bool := do
   ok := ok && (<- assertEq "checkProgram rejects type mismatch"
     (checkProgram defaultFuel typeMismatchProg)
     (.error (.typeError "type mismatch")))
-
   ok := ok && (<- assertEq "checkProgram rejects erased var at runtime"
     (isTypeError (checkProgram defaultFuel erasedVarRefProg)) true)
 
@@ -327,7 +391,6 @@ public def runTests : IO Bool := do
   }
   ok := ok && (<- assertEq "checkProgram rejects cap op inside pure def"
     (isTypeError (checkProgram defaultFuel capOpInPureProg)) true)
-
   ok := ok && (<- assertEq "checkProgram rejects forward defRef"
     (isTypeError (checkProgram defaultFuel forwardCallProg)) true)
 
@@ -370,6 +433,74 @@ public def runTests : IO Bool := do
   ok := ok && (<- assertEq "checkProgram rejects pi.cap in comptime param"
     (isTypeError (checkProgram defaultFuel piCapComptimeProg)) true)
 
+  let trapInPureProg : CProgram := {
+    caps := #[trapDecl]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .neverRec .u64Ty (.trapAbort .contractViolation (.u64Lit 0))
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects trapAbort in pure def"
+    (isTypeError (checkProgram defaultFuel trapInPureProg)) true)
+
+  let trapInErasedProg : CProgram := {
+    caps := #[trapDecl]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .cap
+      params := [{ mult := .one, ty := .capRef 0 }]
+      retTy := .u64Ty
+      body := .letIn .zero .neverTy
+        (.trapAbort .contractViolation (.var 0)) (.u64Lit 0)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects trapAbort in erased position"
+    (isTypeError (checkProgram defaultFuel trapInErasedProg)) true)
+
+  let badMotiveProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .unitRec (.space 0) .unitLit .u64Ty
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects Space 1 runtime unitRec motive"
+    (isTypeError (checkProgram defaultFuel badMotiveProg)) true)
+
+  let capAnnInPureProg : CProgram := {
+    caps := #[trapDecl]
+    defs := #[{
+      name := "main"
+      isExposed := false
+      piKind := .pure
+      params := []
+      retTy := .u64Ty
+      body := .letIn .many .u64Ty
+        (.ann (.u64Lit 0) (.capRef 0)) (.u64Lit 0)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "checkProgram rejects cap ann in pure def"
+    (isTypeError (checkProgram defaultFuel capAnnInPureProg)) true)
+  return ok
+
+public def runTests : IO Bool := do
+  let ok1 <- testNbE
+  let ok2 <- testErase
+  let ok3 <- testCheck
+  let ok := ok1 && ok2 && ok3
   if ok then
     IO.println "[Core] tests passed."
   return ok

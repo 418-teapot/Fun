@@ -112,8 +112,39 @@ public def runTests : IO Bool := do
   ok := ok && (<- assertEq "bin right overflow trap bubbles"
     (eval prog9) (.error .overflow))
 
+  ok := ok && (<- assertEq "unit evaluates to Value.unit"
+    (eval { funcs := #[{ arity := 0, body := .unit }], mainId := 0 })
+    (.ok .unit))
+
+  let prog10 : RProgram := {
+    funcs := #[{ arity := 0, body := .seq .unit (.num 42) }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "seq evaluates unit then returns 42"
+    (eval prog10) (.ok (.u64 42)))
+
+  let prog11 : RProgram := {
+    funcs := #[{
+      arity := 0
+      body := .seq (.bin .checkedDiv (.num 1) (.num 0)) (.num 9)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "seq left trap bubbles before right"
+    (eval prog11) (.error .divideByZero))
+
+  let prog12 : RProgram := {
+    funcs := #[{
+      arity := 0
+      body := .letIn (.seq .unit (.trap .contractViolation)) (.num 7)
+    }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "trap contractViolation bubbles through seq/letIn"
+    (eval prog12) (.error .contractViolation))
+
   if ok then
-    IO.println "[Runtime] 9 tests passed."
+    IO.println "[Runtime] 13 tests passed."
   return ok
 
 end FunTest.Runtime

@@ -8,21 +8,27 @@ mutual
   /-- NbE semantic domain using de Bruijn levels (`0` is the outermost
       binder) to avoid shifting during `quote` and `conv`. -/
   public inductive Val where
-    | space  (lvl : Nat)
+    | space   (lvl : Nat)
     | cap
     | u64Ty
-    | capRef (capId : Nat)
-    | pi     (kind : PiKind) (mult : Mult) (dom : Val) (cod : Closure)
-    | lam    (body : Closure)
-    | u64Lit (value : BitVec 64)
-    | neu    (n : Neutral)
+    | unitTy
+    | unitLit
+    | neverTy
+    | capRef  (capId : Nat)
+    | pi      (kind : PiKind) (mult : Mult) (dom : Val) (cod : Closure)
+    | lam     (body : Closure)
+    | u64Lit  (value : BitVec 64)
+    | neu     (n : Neutral)
     deriving Repr
 
   public inductive Neutral where
-    | var     (lvl : Nat)
-    | defRef  (id : Nat)
-    | app     (fn : Neutral) (arg : Val)
-    | primBin (op : CoreBinOp) (left right : Val) (capArg : Option Val)
+    | var       (lvl : Nat)
+    | defRef    (id : Nat)
+    | app       (fn : Neutral) (arg : Val)
+    | primBin   (op : CoreBinOp) (left right : Val) (capArg : Option Val)
+    | unitRec   (motive : Closure) (scrutinee : Neutral) (body : Val)
+    | neverRec  (motive : Closure) (scrutinee : Neutral)
+    | trapAbort (reason : CoreTrapReason) (capArg : Val)
     deriving Repr
 
   public structure Closure where
@@ -64,6 +70,25 @@ mutual
       | .space lvl => .ok (.space lvl)
       | .cap => .ok .cap
       | .u64Ty => .ok .u64Ty
+      | .unitTy => .ok .unitTy
+      | .unitLit => .ok .unitLit
+      | .unitRec motive scrut body => do
+        let sv <- eval fuel prog env scrut
+        let bv <- eval fuel prog env body
+        match sv with
+        | .unitLit => .ok bv
+        | .neu n => .ok (.neu (.unitRec { env := env, body := motive } n bv))
+        | _ => .error (.typeError "expected unit in unitRec")
+      | .neverTy => .ok .neverTy
+      | .neverRec motive scrut => do
+        let sv <- eval fuel prog env scrut
+        match sv with
+        | .neu n => .ok (.neu (.neverRec { env := env, body := motive } n))
+        | _ => .error (.typeError "expected neutral in neverRec")
+      | .trapAbort reason capArg => do
+        let cv <- eval fuel prog env capArg
+        .ok (.neu (.trapAbort reason cv))
+      | .ann term _ => eval fuel prog env term
       | .capRef capId =>
         if capId < prog.caps.size then .ok (.capRef capId)
         else .error (.invalidCap capId)
@@ -118,6 +143,9 @@ mutual
       | .space n => .ok (.space n)
       | .cap => .ok .cap
       | .u64Ty => .ok .u64Ty
+      | .unitTy => .ok .unitTy
+      | .unitLit => .ok .unitLit
+      | .neverTy => .ok .neverTy
       | .capRef capId => .ok (.capRef capId)
       | .pi kind mult dom cod => do
         let qDom <- quote fuel prog lvl dom
@@ -155,6 +183,20 @@ mutual
             let qc <- quote fuel prog lvl c
             .ok (some qc)
         .ok (.primBin op qL qR qC)
+      | .unitRec motive scrut body => do
+        let mVal <- applyClosure fuel prog motive (.neu (.var lvl))
+        let qMotive <- quote fuel prog (lvl + 1) mVal
+        let qScrut <- quoteNeutral fuel prog lvl scrut
+        let qBody <- quote fuel prog lvl body
+        .ok (.unitRec qMotive qScrut qBody)
+      | .neverRec motive scrut => do
+        let mVal <- applyClosure fuel prog motive (.neu (.var lvl))
+        let qMotive <- quote fuel prog (lvl + 1) mVal
+        let qScrut <- quoteNeutral fuel prog lvl scrut
+        .ok (.neverRec qMotive qScrut)
+      | .trapAbort reason capArg => do
+        let qCap <- quote fuel prog lvl capArg
+        .ok (.trapAbort reason qCap)
   termination_by fuel
 end
 
@@ -179,6 +221,9 @@ mutual
         | .space l1, .space l2 => .ok (l1 == l2)
         | .cap, .cap => .ok true
         | .u64Ty, .u64Ty => .ok true
+        | .unitTy, .unitTy => .ok true
+        | .unitLit, .unitLit => .ok true
+        | .neverTy, .neverTy => .ok true
         | .capRef id1, .capRef id2 => .ok (id1 == id2)
         | .u64Lit a, .u64Lit b => .ok (a == b)
         | .pi k1 m1 d1 c1, .pi k2 m2 d2 c2 =>
@@ -230,6 +275,29 @@ mutual
               | none, none => .ok true
               | some v1, some v2 => conv fuel prog lvl (.space 0) v1 v2
               | _, _ => .ok false
+      | .unitRec m1 s1 b1, .unitRec m2 s2 b2 => do
+        let sOk <- convNeutral fuel prog lvl s1 s2
+        if !sOk then
+          .ok false
+        else do
+          let fresh := Val.neu (.var lvl)
+          let mv1 <- applyClosure fuel prog m1 fresh
+          let mv2 <- applyClosure fuel prog m2 fresh
+          let mOk <- conv fuel prog (lvl + 1) (.space 0) mv1 mv2
+          if !mOk then .ok false
+          else conv fuel prog lvl (.space 0) b1 b2
+      | .neverRec m1 s1, .neverRec m2 s2 => do
+        let sOk <- convNeutral fuel prog lvl s1 s2
+        if !sOk then
+          .ok false
+        else do
+          let fresh := Val.neu (.var lvl)
+          let mv1 <- applyClosure fuel prog m1 fresh
+          let mv2 <- applyClosure fuel prog m2 fresh
+          conv fuel prog (lvl + 1) (.space 0) mv1 mv2
+      | .trapAbort r1 c1, .trapAbort r2 c2 =>
+        if r1 != r2 then .ok false
+        else conv fuel prog lvl (.space 0) c1 c2
       | _, _ => .ok false
   termination_by fuel
 end

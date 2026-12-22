@@ -17,13 +17,37 @@ namespace RBinOp
 
 end RBinOp
 
+public inductive Trap where
+  | divideByZero
+  | overflow
+  | contractViolation
+  deriving Repr, BEq, DecidableEq
+
+namespace Trap
+
+@[expose] public def dump : Trap -> String
+  | .divideByZero      => "divide_by_zero"
+  | .overflow          => "overflow"
+  | .contractViolation => "contract_violation"
+
+public instance : ToString Trap where
+  toString
+    | .divideByZero      => "Trap.divideByZero"
+    | .overflow          => "Trap.overflow"
+    | .contractViolation => "Trap.contractViolation"
+
+end Trap
+
 /-- Untyped Runtime IR expressions (0-multiplicity terms erased,
     de Bruijn indexed). -/
 public inductive RExpr where
   | num   (value : BitVec 64)
   | bool  (value : Bool)
+  | unit
+  | trap  (reason : Trap)
   | var   (index : Nat)
   | letIn (value body : RExpr)
+  | seq   (first second : RExpr)
   | bin   (op : RBinOp) (left right : RExpr)
   | call  (funcId : Nat) (args : List RExpr)
   deriving Repr, BEq
@@ -34,8 +58,11 @@ mutual
   public def dump : RExpr -> String
     | .num v => s!"(num {v.toNat})"
     | .bool b => s!"(bool {b})"
+    | .unit => "(unit)"
+    | .trap reason => s!"(trap {reason.dump})"
     | .var idx => s!"(var {idx})"
     | .letIn val body => s!"(let {val.dump} {body.dump})"
+    | .seq first second => s!"(seq {first.dump} {second.dump})"
     | .bin op l r => s!"({op.dump} {l.dump} {r.dump})"
     | .call funcId args =>
       let argsStr := String.intercalate " " (dumpList args)
@@ -81,6 +108,7 @@ end RProgram
 public inductive Value where
   | u64  (v : BitVec 64)
   | bool (v : Bool)
+  | unit
   deriving Repr, BEq, DecidableEq
 
 namespace Value
@@ -89,21 +117,8 @@ public instance : ToString Value where
   toString
     | .u64 v => s!"Value.u64 {v.toNat}"
     | .bool b => s!"Value.bool {b}"
+    | .unit => "Value.unit"
 
 end Value
-
-public inductive Trap where
-  | divideByZero
-  | overflow
-  deriving Repr, BEq, DecidableEq
-
-namespace Trap
-
-public instance : ToString Trap where
-  toString
-    | .divideByZero => "Trap.divideByZero"
-    | .overflow     => "Trap.overflow"
-
-end Trap
 
 end Fun.Runtime

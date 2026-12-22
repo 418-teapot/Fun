@@ -13,6 +13,8 @@ mutual
     match expr with
     | .num v => .ok (.u64 v)
     | .bool b => .ok (.bool b)
+    | .unit => .ok .unit
+    | .trap reason => .error reason
     | .var idx =>
       match env[idx]? with
       | some v => .ok v
@@ -20,6 +22,9 @@ mutual
     | .letIn valExpr bodyExpr => do
       let v <- evalExpr prog bound env valExpr
       evalExpr prog bound (v :: env) bodyExpr
+    | .seq first second => do
+      let _ <- evalExpr prog bound env first
+      evalExpr prog bound env second
     | .bin op l r => do
       let lv <- evalExpr prog bound env l
       let rv <- evalExpr prog bound env r

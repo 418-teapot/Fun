@@ -17,7 +17,7 @@ Fun 契约系统围绕以下六项原则设计：
 
 ### 2.1 四段参数顺序、统一项列表与 `where`
 
-Fun 将函数与结构体头部参数统一按四段顺序组织：`comptime` -> 普通参数 -> `using` -> `where`；具名/多值返回类型、精化类型与结构体字段则统一表示为逗号分隔的项列表（`EntryList`）。每条约束以 `where` 引导，默认匿名，支持可选具名 `where name: Expr`。
+Fun 将函数与结构体头部参数统一按四段顺序组织：`comptime` -> 普通参数 -> `using` -> `where`；函数返回列表使用 `RetList`（至少包含一个显式值类型，无需引用返回值名时可省略名称），精化类型与结构体字段使用 `EntryList`（值项均具名）。每条约束以 `where` 引导，默认匿名，支持可选具名 `where name: Expr`。
 
 ```ebnf
 ParamList     ::= [ ComptimeList ] [ ValueList ] [ UsingList ] [ WhereList ]
@@ -29,10 +29,14 @@ WhereClause   ::= [ "check" ] "where" [ IDENT ":" ] Expr
 EntryList     ::= Entry { "," Entry } [ "," ]
 Entry         ::= IDENT ":" TypeExpr
                 | "where" [ IDENT ":" ] Expr
+RetList       ::= RetVal { "," RetVal }
+                  [ "," RetWhere { "," RetWhere } ] [ "," ]
+RetVal        ::= [ IDENT ":" ] TypeExpr
+RetWhere      ::= "where" [ IDENT ":" ] Expr
 
 Function      ::= [ "expose" ] [ "comptime" ] "fun" IDENT
                   "(" [ ParamList ] ")" "->" RetType Block
-RetType       ::= "(" EntryList ")"
+RetType       ::= "(" RetList ")"
                 | TypeExpr
 
 Struct        ::= [ "cap" ] "struct" IDENT [ "(" ParamList ")" ] "{" [ EntryList ] "}"
@@ -49,7 +53,7 @@ TypeAlias     ::= "type" IDENT [ "(" ParamList ")" ] "=" TypeExpr
 - **类型不变式**：结构体体内的 `where I` 表示该结构体所有合法实例恒成立的跨字段不变式。
 - **循环不变式与局部捕获**：在函数式尾递归写法中，循环不变式直接表示为尾递归辅助函数的输入 `where` 约束。函数体内定义的局部嵌套 `fun` 自动捕获外层参数、局部变量以及当前分支已确立的静态 `where` 前提，循环辅助函数只需声明迭代变化的状态变量与循环不变式。
 - **匿名与具名约束**：`where P` 与 `where name: P` 语义等价，默认均由编译器自动消解（例如构造结构体时无需手动填写具名 `where` 约束）。具名形式用于自文档化、精准诊断定位（如 `Ord.trans`）或在需要时显式引用对应证明项。为保证文法无歧义，表达式中不支持裸 `expr: Type` 类型标注（需要类型标注时须使用括号或 `let` 绑定）。
-- **返回括号消歧与纯证明返回**：解析 `-> (...)` 后向前看 1 个记号，若紧跟 `->` 则解析为返回函数类型（如 `-> (x: u64) -> R`），否则解析为返回 `EntryList`。仅包含 `where` 项、不含值绑定的返回列表（如纯引理的 `-> (where P)`）其值分量为 `Unit`。
+- **返回括号消歧与显式值类型**：解析 `-> (...)` 后向前看 1 个记号，若紧跟 `->` 则解析为返回函数类型（如 `-> (x: u64) -> R`），否则解析为返回列表 `RetList`。返回列表必须显式包含至少一个值类型（不隐式补 `Unit`）；无需在 `where` 中引用返回值名时可省略绑定名，如纯引理写作 `-> (Unit, where P)`。
 - **或与分支**：多条 `, where` 仅表示“且”；“或”与分情况约束直接写在单条 `where` 内部，使用普通 `||`、`if` 或 `match`。
 
 ### 2.2 `fun` 与 `comptime` 分层
@@ -226,7 +230,7 @@ Fun 的目标类型内核基于直谓笛卡尔立方类型论（Cubical HoTT / c
 | 返回/精化中的 `(x: T, where P)` | 依赖对 `Sigma (x: T), 0 (P x)`，要求 `P : hProp` | 仅保留值分量 `x` |
 | 结构体中的 `where I` | 带 `0`-multiplicity 证明字段的依赖记录 | 仅保留运行时字段 |
 | `comptime fun` | `0`-multiplicity 纯总函数 | 完全擦除 |
-| 语句位置的 `Prop` / `(where P)` 调用与 `comptime { ... }` 块 | `0`-multiplicity 局部证明项（其结论注入后续词法上下文） | 完全擦除 |
+| 语句位置的 `Prop` / `(Unit, where P)` 调用与 `comptime { ... }` 块 | `0`-multiplicity 局部证明项（其结论注入后续词法上下文） | 完全擦除 |
 | `where` 中的值级 `==` | `hSet` 值上的 Cubical `Path` 相等（自动为 `hProp`） | 完全擦除 |
 | `where` 中的一般 `P \|\| Q` | 命题截断析取（`hProp` HIT） | 完全擦除 |
 | `some(A)` | 命题截断（`hProp` HIT） | 完全擦除 |
@@ -240,7 +244,7 @@ Fun 的目标类型内核基于直谓笛卡尔立方类型论（Cubical HoTT / c
 Fun 采用“自动消解为主、局部提示与引理兜底、小内核终审”的验证架构：
 
 1. **自动消解层（默认）**：编译器内置面向线性算术、相等性闭合、上下文假设匹配以及 `all_of`/`any_of` 性质的决策过程，自动构造内核可核查的证明项。日常代码只需编写 `where` 契约，无需手写证明。
-2. **局部提示与定律调用层**：当复杂算法无法一步自动证过时，允许在函数体语句位置直接调用具名约束定律（如 `ord.anti(cur, target);`）或标准库局部断言 `assert(P);`（定义为普通 `comptime fun assert(comptime P: Prop, where P) -> (where P)`）。编译器从当前分支上下文自动消解其前提，将结论注入后续词法作用域，并在降级时完全擦除；需要多步辅助推理或局部证明变量时，使用 `comptime { ... }` 块与可执行代码隔离。
+2. **局部提示与定律调用层**：当复杂算法无法一步自动证过时，允许在函数体语句位置直接调用具名约束定律（如 `ord.anti(cur, target);`）或标准库局部断言 `assert(P);`（定义为普通 `comptime fun assert(comptime P: Prop, where P) -> (Unit, where P)`）。编译器从当前分支上下文自动消解其前提，将结论注入后续词法作用域，并在降级时完全擦除；需要多步辅助推理或局部证明变量时，使用 `comptime { ... }` 块与可执行代码隔离。
 3. **可复用引理层**：对于需要归纳法或商类型路径构造的基础定律（如排序排列不变性、标准库数据结构定律），编写默认不透明的 `comptime fun` 引理沉淀至标准库。在函数体语句位置调用引理时，与具名定律遵循同一 `0`-multiplicity 擦除规则，其输入 `where` 前提由当前上下文自动匹配消解，输出 `where` 结论注入后续上下文。
 
 无论证明项由编译器自动合成还是由引理构造，最终均须通过 Fun 的极小类型内核完成独立核查。

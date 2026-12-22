@@ -64,6 +64,69 @@ mutual
         .error (.typeError "u64 type not allowed at runtime")
       else
         .ok (.space 0)
+    | .unitTy =>
+      if stage != .erased then
+        .error (.typeError "Unit type not allowed at runtime")
+      else
+        .ok (.space 0)
+    | .unitLit => .ok .unitTy
+    | .unitRec motive scrut body => do
+      let mSort <- inferTerm fuel prog bound .erased false
+        (ctx.pushFresh .many .unitTy false) motive
+      match mSort with
+      | .space n =>
+        if stage == .runtime && n != 0 then
+          .error (.typeError "runtime unitRec motive must live in Type 0")
+        else do
+          checkTerm fuel prog bound stage allowCap ctx scrut .unitTy
+          let bodyTy <- eval fuel prog (.unitLit :: ctx.env) motive
+          checkTerm fuel prog bound stage allowCap ctx body bodyTy
+          let scrutVal <- eval fuel prog ctx.env scrut
+          eval fuel prog (scrutVal :: ctx.env) motive
+      | _ => .error (.typeError "unitRec motive must be a type")
+    | .neverTy =>
+      if stage != .erased then
+        .error (.typeError "Never type not allowed at runtime")
+      else
+        .ok (.space 0)
+    | .neverRec motive scrut => do
+      let mSort <- inferTerm fuel prog bound .erased false
+        (ctx.pushFresh .many .neverTy false) motive
+      match mSort with
+      | .space n =>
+        if stage == .runtime && n != 0 then
+          .error (.typeError "runtime neverRec motive must live in Type 0")
+        else do
+          checkTerm fuel prog bound stage allowCap ctx scrut .neverTy
+          let scrutVal <- eval fuel prog ctx.env scrut
+          eval fuel prog (scrutVal :: ctx.env) motive
+      | _ => .error (.typeError "neverRec motive must be a type")
+    | .trapAbort _ capArg =>
+      if stage != .runtime || !allowCap then
+        .error (.typeError "trapAbort not allowed in pure or erased position")
+      else if !(0 < prog.caps.size) then
+        .error (.invalidCap 0)
+      else do
+        checkTerm fuel prog bound .runtime true ctx capArg (.capRef 0)
+        .ok .neverTy
+    | .ann term ty => do
+      let tySort <- inferTerm fuel prog bound .erased false ctx ty
+      match tySort with
+      | .space n =>
+        if stage == .runtime && n != 0 then
+          .error (.typeError "runtime annotation must have type in Type 0")
+        else do
+          let tyVal <- eval fuel prog ctx.env ty
+          checkTerm fuel prog bound stage allowCap ctx term tyVal
+          .ok tyVal
+      | .cap =>
+        if stage != .runtime || !allowCap then
+          .error (.typeError "capability annotation not allowed here")
+        else do
+          let tyVal <- eval fuel prog ctx.env ty
+          checkTerm fuel prog bound .runtime true ctx term tyVal
+          .ok tyVal
+      | _ => .error (.typeError "annotation type must be a type or capability")
     | .capRef capId =>
       if stage != .erased then
         .error (.typeError "capability type not allowed at runtime")

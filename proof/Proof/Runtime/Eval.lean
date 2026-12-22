@@ -10,6 +10,7 @@ open Fun.Runtime
 public inductive RTy where
   | u64
   | bool
+  | unit
   deriving Repr, BEq, DecidableEq
 
 public structure FuncSig where
@@ -20,6 +21,7 @@ public structure FuncSig where
 public inductive ValHasType : Value → RTy → Prop where
   | u64 (v : BitVec 64) : ValHasType (.u64 v) .u64
   | bool (b : Bool) : ValHasType (.bool b) .bool
+  | unit : ValHasType .unit .unit
 
 public inductive EnvHasType : List Value → List RTy → Prop where
   | nil : EnvHasType [] []
@@ -69,6 +71,10 @@ mutual
       ExprHasType sigs bound ctx (.num v) .u64
     | bool {ctx : List RTy} (b : Bool) :
       ExprHasType sigs bound ctx (.bool b) .bool
+    | unit {ctx : List RTy} :
+      ExprHasType sigs bound ctx .unit .unit
+    | trap {ctx : List RTy} (t : Trap) (ty : RTy) :
+      ExprHasType sigs bound ctx (.trap t) ty
     | var {ctx : List RTy} {idx : Nat} {ty : RTy} :
       ctx[idx]? = some ty →
       ExprHasType sigs bound ctx (.var idx) ty
@@ -76,6 +82,10 @@ mutual
       ExprHasType sigs bound ctx val t1 →
       ExprHasType sigs bound (t1 :: ctx) body t2 →
       ExprHasType sigs bound ctx (.letIn val body) t2
+    | seq {ctx : List RTy} {first second : RExpr} {t1 t2 : RTy} :
+      ExprHasType sigs bound ctx first t1 →
+      ExprHasType sigs bound ctx second t2 →
+      ExprHasType sigs bound ctx (.seq first second) t2
     | bin {ctx : List RTy} {op : RBinOp} {l r : RExpr} :
       ExprHasType sigs bound ctx l .u64 →
       ExprHasType sigs bound ctx r .u64 →
@@ -145,6 +155,12 @@ mutual
       simp [evalExpr] at hEval
       subst hEval
       exact .bool _
+    | unit =>
+      simp [evalExpr] at hEval
+      subst hEval
+      exact .unit
+    | trap _ _ =>
+      simp [evalExpr] at hEval
     | var hGet =>
       obtain ⟨w, hw, hTy⟩ := hEnv.lookup hGet
       simp [evalExpr, hw] at hEval
@@ -159,6 +175,14 @@ mutual
         simp [hValEval, Bind.bind, Except.bind] at hEval
         have hwTy := evalExpr_preserves_type hProg hEnv hVal hValEval
         exact evalExpr_preserves_type hProg (.cons hwTy hEnv) hBody hEval
+    | @seq _ first second _ _ hFirst hSecond =>
+      unfold evalExpr at hEval
+      cases hFirstEval : evalExpr prog bound env first with
+      | error t =>
+        simp [hFirstEval, Bind.bind, Except.bind] at hEval
+      | ok _ =>
+        simp [hFirstEval, Bind.bind, Except.bind] at hEval
+        exact evalExpr_preserves_type hProg hEnv hSecond hEval
     | @bin _ op l r hL hR =>
       unfold evalExpr at hEval
       cases hLEval : evalExpr prog bound env l with
@@ -252,6 +276,12 @@ mutual
     | bool _ =>
       simp only [evalExpr]
       exact .single .bool
+    | unit =>
+      simp only [evalExpr]
+      exact .single .unit
+    | trap _ _ =>
+      simp only [evalExpr]
+      exact .single .trap
     | var hGet =>
       obtain ⟨w, hw, _⟩ := hEnv.lookup hGet
       simp only [evalExpr, hw]
@@ -276,6 +306,25 @@ mutual
         | ok res =>
           simp only [hBodyEval] at ihBody
           exact .step .letIn (ihVal.trans (.step .retLetBody ihBody))
+    | @seq _ first second _ _ hFirst hSecond =>
+      have ihFirst := evalExpr_sound hProg hEnv hFirst (.seqR env second :: k)
+      unfold evalExpr
+      cases hFirstEval : evalExpr prog bound env first with
+      | error t =>
+        simp only [hFirstEval] at ihFirst
+        simp only [Bind.bind, Except.bind]
+        exact .step .seq (ihFirst.trans (.single .trapBubble))
+      | ok _ =>
+        simp only [hFirstEval] at ihFirst
+        have ihSecond := evalExpr_sound hProg hEnv hSecond k
+        simp only [Bind.bind, Except.bind]
+        cases hSecondEval : evalExpr prog bound env second with
+        | error t =>
+          simp only [hSecondEval] at ihSecond
+          exact .step .seq (ihFirst.trans (.step .retSeq ihSecond))
+        | ok _ =>
+          simp only [hSecondEval] at ihSecond
+          exact .step .seq (ihFirst.trans (.step .retSeq ihSecond))
     | @bin _ op l r hL hR =>
       have ihL := evalExpr_sound hProg hEnv hL (.binLeft op env r :: k)
       unfold evalExpr

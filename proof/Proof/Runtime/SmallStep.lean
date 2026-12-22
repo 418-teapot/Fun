@@ -8,6 +8,7 @@ open Fun.Runtime
 
 public inductive Frame where
   | letBody (env : List Value) (body : RExpr)
+  | seqR (env : List Value) (second : RExpr)
   | binLeft (op : RBinOp) (env : List Value) (right : RExpr)
   | binRight (op : RBinOp) (lv : Value)
   | callArg (targetId : Nat) (env : List Value)
@@ -27,6 +28,10 @@ public inductive Step (prog : RProgram) : State → State → Prop where
     Step prog (.eval env (.num v) k) (.ret (.u64 v) k)
   | bool {env : List Value} {b : Bool} {k : List Frame} :
     Step prog (.eval env (.bool b) k) (.ret (.bool b) k)
+  | unit {env : List Value} {k : List Frame} :
+    Step prog (.eval env .unit k) (.ret .unit k)
+  | trap {env : List Value} {t : Trap} {k : List Frame} :
+    Step prog (.eval env (.trap t) k) (.trap t k)
   | var {env : List Value} {idx : Nat} {v : Value} {k : List Frame} :
     env[idx]? = some v →
     Step prog (.eval env (.var idx) k) (.ret v k)
@@ -36,6 +41,11 @@ public inductive Step (prog : RProgram) : State → State → Prop where
   | retLetBody {v : Value} {env : List Value} {body : RExpr}
       {k : List Frame} :
     Step prog (.ret v (.letBody env body :: k)) (.eval (v :: env) body k)
+  | seq {env : List Value} {first second : RExpr} {k : List Frame} :
+    Step prog (.eval env (.seq first second) k)
+      (.eval env first (.seqR env second :: k))
+  | retSeq {v : Value} {env : List Value} {second : RExpr} {k : List Frame} :
+    Step prog (.ret v (.seqR env second :: k)) (.eval env second k)
   | bin {env : List Value} {op : RBinOp} {l r : RExpr} {k : List Frame} :
     Step prog (.eval env (.bin op l r) k)
       (.eval env l (.binLeft op env r :: k))

@@ -40,6 +40,11 @@ open Fun.Runtime
     (params : List CParam) : Except CoreError (List Bool) :=
   buildParamMaskAux caps params []
 
+@[expose] public def eraseTrapReason : CoreTrapReason -> Trap
+  | .divideByZero => .divideByZero
+  | .overflow => .overflow
+  | .contractViolation => .contractViolation
+
 @[expose] public def erasePrimBinOp : CoreBinOp -> Option Term -> Option RBinOp
   | .wrappingAdd, none => some .wrappingAdd
   | .checkedAdd, some _ => some .checkedAdd
@@ -67,6 +72,13 @@ mutual
     | .space _ => 1
     | .cap => 1
     | .u64Ty => 1
+    | .unitTy => 1
+    | .unitLit => 1
+    | .unitRec m s b => 1 + termSize m + termSize s + termSize b
+    | .neverTy => 1
+    | .neverRec m s => 1 + termSize m + termSize s
+    | .trapAbort _ c => 1 + termSize c
+    | .ann t ty => 1 + termSize t + termSize ty
     | .capRef _ => 1
     | .pi _ _ d c => 1 + termSize d + termSize c
     | .lam b => 1 + termSize b
@@ -93,6 +105,7 @@ public theorem termSize_pos (t : Term) : 0 < termSize t := by
     Prod Term (List Term) :=
   match t with
   | .app f a => collectAppSpine f (a :: acc)
+  | .ann f _ => collectAppSpine f acc
   | _ => (t, acc)
 
 /-- Bounds collected spine argument sizes so `eraseExpr` terminates
@@ -105,8 +118,15 @@ public theorem collectAppSpine_bound (t : Term) (acc : List Term) :
     simp only [collectAppSpine]
     simp only [sumTermSize, termSize] at h |-
     omega
-  | .space _ | .cap | .u64Ty | .capRef _ | .pi _ _ _ _ | .lam _
-  | .var _ | .defRef _ | .letIn _ _ _ _ | .u64Lit _ | .primBin _ _ _ _ => by
+  | .ann f ty => by
+    have h := collectAppSpine_bound f acc
+    have _hTy : 0 < termSize ty := termSize_pos ty
+    simp only [collectAppSpine]
+    simp only [termSize] at h |-
+    omega
+  | .space _ | .cap | .u64Ty | .unitTy | .unitLit | .neverTy | .capRef _
+  | .pi _ _ _ _ | .lam _ | .var _ | .defRef _ | .letIn _ _ _ _ | .u64Lit _
+  | .primBin _ _ _ _ | .unitRec _ _ _ | .neverRec _ _ | .trapAbort _ _ => by
     simp [collectAppSpine]
 
 mutual
@@ -125,6 +145,14 @@ mutual
         let rBody <- eraseExpr prog bound (true :: mask) body
         .ok (.letIn rVal rBody)
     | .u64Lit v => .ok (.num v)
+    | .unitLit => .ok .unit
+    | .unitRec _ scrut body => do
+      let rs <- eraseExpr prog bound mask scrut
+      let rb <- eraseExpr prog bound mask body
+      .ok (.seq rs rb)
+    | .neverRec _ scrut => eraseExpr prog bound mask scrut
+    | .trapAbort reason _ => .ok (.trap (eraseTrapReason reason))
+    | .ann t _ => eraseExpr prog bound mask t
     | .primBin op l r capArg =>
       match erasePrimBinOp op capArg with
       | none => .error (.eraseError "malformed primitive binary op")
@@ -165,7 +193,8 @@ mutual
             .error (.eraseError s!"missing arguments calling {d.name}")
         else
           .error (.eraseError s!"forward or recursive call to def {id}")
-    | .space _ | .cap | .u64Ty | .capRef _ | .pi _ _ _ _ | .lam _ =>
+    | .space _ | .cap | .u64Ty | .unitTy | .neverTy | .capRef _
+    | .pi _ _ _ _ | .lam _ =>
       .error (.eraseError "non-runtime term in erased value position")
   termination_by 2 * termSize t
   decreasing_by

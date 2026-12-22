@@ -175,6 +175,19 @@ mutual
       | 0 => opName
       | fuel + 1 =>
         s!"({opName} {formatValAux fuel ctx l} {formatValAux fuel ctx r})"
+    | .unitRec _ scrut body =>
+      match fuel with
+      | 0 => "unit_rec"
+      | fuel + 1 =>
+        let sStr := formatNeutral fuel ctx scrut
+        let bStr := formatValAux fuel ctx body
+        s!"(unit_rec {sStr} {bStr})"
+    | .neverRec _ scrut =>
+      match fuel with
+      | 0 => "never_rec"
+      | fuel + 1 =>
+        s!"(never_rec {formatNeutral fuel ctx scrut})"
+    | .trapAbort reason _ => s!"(trap {reason.dump})"
   termination_by fuel
 
   private def formatValAux (fuel : Nat) (ctx : ElabCtx) : Val -> String
@@ -182,6 +195,9 @@ mutual
     | .space n => s!"Space {n}"
     | .cap => "Cap"
     | .u64Ty => "u64"
+    | .unitTy => "Unit"
+    | .unitLit => "()"
+    | .neverTy => "Never"
     | .capRef id =>
       match ctx.prog.caps[id]? with
       | some c => c.name

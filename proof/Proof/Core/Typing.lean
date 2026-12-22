@@ -20,6 +20,52 @@ public inductive HasType (fuel : Nat) (prog : CProgram) (bound : Nat) :
       (.space lvl) (.space (lvl + 1))
   | u64Ty {allowCap : Bool} {ctx : CheckCtx} :
     HasType fuel prog bound .erased allowCap ctx .u64Ty (.space 0)
+  | unitTy {allowCap : Bool} {ctx : CheckCtx} :
+    HasType fuel prog bound .erased allowCap ctx .unitTy (.space 0)
+  | unitLit {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx} :
+    HasType fuel prog bound stage allowCap ctx .unitLit .unitTy
+  | unitRec {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
+      {motive scrut body : Term} {n : Nat}
+      {bodyTy scrutVal resTy : Val} :
+    HasType fuel prog bound .erased false
+      (ctx.pushFresh .many .unitTy false) motive (.space n) →
+    (stage = .runtime → n = 0) →
+    HasType fuel prog bound stage allowCap ctx scrut .unitTy →
+    eval fuel prog (.unitLit :: ctx.env) motive = .ok bodyTy →
+    HasType fuel prog bound stage allowCap ctx body bodyTy →
+    eval fuel prog ctx.env scrut = .ok scrutVal →
+    eval fuel prog (scrutVal :: ctx.env) motive = .ok resTy →
+    HasType fuel prog bound stage allowCap ctx
+      (.unitRec motive scrut body) resTy
+  | neverTy {allowCap : Bool} {ctx : CheckCtx} :
+    HasType fuel prog bound .erased allowCap ctx .neverTy (.space 0)
+  | neverRec {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
+      {motive scrut : Term} {n : Nat} {scrutVal resTy : Val} :
+    HasType fuel prog bound .erased false
+      (ctx.pushFresh .many .neverTy false) motive (.space n) →
+    (stage = .runtime → n = 0) →
+    HasType fuel prog bound stage allowCap ctx scrut .neverTy →
+    eval fuel prog ctx.env scrut = .ok scrutVal →
+    eval fuel prog (scrutVal :: ctx.env) motive = .ok resTy →
+    HasType fuel prog bound stage allowCap ctx
+      (.neverRec motive scrut) resTy
+  | trapAbort {ctx : CheckCtx} (reason : CoreTrapReason) {capArg : Term} :
+    0 < prog.caps.size →
+    HasType fuel prog bound .runtime true ctx capArg (.capRef 0) →
+    HasType fuel prog bound .runtime true ctx
+      (.trapAbort reason capArg) .neverTy
+  | annSpace {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
+      {term ty : Term} {n : Nat} {tyVal : Val} :
+    HasType fuel prog bound .erased false ctx ty (.space n) →
+    (stage = .runtime → n = 0) →
+    eval fuel prog ctx.env ty = .ok tyVal →
+    HasType fuel prog bound stage allowCap ctx term tyVal →
+    HasType fuel prog bound stage allowCap ctx (.ann term ty) tyVal
+  | annCap {ctx : CheckCtx} {term ty : Term} {tyVal : Val} :
+    HasType fuel prog bound .erased false ctx ty .cap →
+    eval fuel prog ctx.env ty = .ok tyVal →
+    HasType fuel prog bound .runtime true ctx term tyVal →
+    HasType fuel prog bound .runtime true ctx (.ann term ty) tyVal
   | capRef {allowCap : Bool} {ctx : CheckCtx} {capId : Nat} :
     capId < prog.caps.size →
     HasType fuel prog bound .erased allowCap ctx (.capRef capId) .cap
@@ -193,6 +239,21 @@ public structure WellTypedProgram (fuel : Nat) (prog : CProgram) : Prop where
   defs_wt : ∀ (fid : Nat) (h : fid < prog.defs.size),
     WellTypedDef fuel prog fid prog.defs[fid]
 
+private theorem checkTerm_other_eq {fuel : Nat} {prog : CProgram}
+    {bound : Nat} {stage : CheckStage} {allowCap : Bool}
+    {ctx : CheckCtx} {t : Term} {expected : Val}
+    (hNotLam : ∀ b, t ≠ .lam b)
+    (hNotLet : ∀ m ty v b, t ≠ .letIn m ty v b) :
+    checkTerm fuel prog bound stage allowCap ctx t expected =
+      (do
+        let actual <- inferTerm fuel prog bound stage allowCap ctx t
+        let ok <- conv fuel prog ctx.lvl (.space 0) expected actual
+        if ok then .ok () else .error (.typeError "type mismatch")) := by
+  cases t <;> first
+    | exact absurd rfl (hNotLam _)
+    | exact absurd rfl (hNotLet _ _ _ _)
+    | simp [checkTerm]
+
 mutual
   /-- Soundness of bidirectional type inference against `HasType`. -/
   public theorem inferTerm_sound {fuel : Nat} {prog : CProgram}
@@ -220,6 +281,204 @@ mutual
         simp [inferTerm, bne, BEq.beq] at hOk
         subst hOk
         exact .u64Ty
+    | .unitTy =>
+      subst hTerm
+      cases stage with
+      | runtime => simp [inferTerm, bne, BEq.beq] at hOk
+      | erased =>
+        simp [inferTerm, bne, BEq.beq] at hOk
+        subst hOk
+        exact .unitTy
+    | .unitLit =>
+      subst hTerm
+      simp only [inferTerm, Except.ok.injEq] at hOk
+      subst hOk
+      exact .unitLit
+    | .unitRec motive scrut body =>
+      subst hTerm
+      unfold inferTerm at hOk
+      simp only [Bind.bind, Except.bind] at hOk
+      cases hM : inferTerm fuel prog bound .erased false
+          (ctx.pushFresh .many .unitTy false) motive with
+      | error e => simp [hM] at hOk
+      | ok mSort =>
+        simp only [hM] at hOk
+        cases mSort with
+        | space n =>
+          simp only at hOk
+          by_cases hGuard : (stage == .runtime && n != 0) = true
+          · simp [hGuard] at hOk
+          · have hMultOk : stage = .runtime → n = 0 := by
+              intro hSt
+              subst hSt
+              by_cases hn : n = 0
+              · exact hn
+              · exfalso
+                apply hGuard
+                simp [bne, BEq.beq, hn]
+            simp only [hGuard, Bool.false_eq_true, ↓reduceIte] at hOk
+            cases hScrut : checkTerm fuel prog bound stage allowCap
+                ctx scrut .unitTy with
+            | error e =>
+              simp only [hScrut] at hOk
+              simp at hOk
+            | ok _ =>
+              simp only [hScrut] at hOk
+              cases hBodyTy : eval fuel prog (.unitLit :: ctx.env) motive with
+              | error e => simp [hBodyTy] at hOk
+              | ok bodyTy =>
+                simp only [hBodyTy] at hOk
+                cases hBody : checkTerm fuel prog bound stage allowCap
+                    ctx body bodyTy with
+                | error e =>
+                  simp only [hBody] at hOk
+                  simp at hOk
+                | ok _ =>
+                  simp only [hBody] at hOk
+                  cases hScrutVal : eval fuel prog ctx.env scrut with
+                  | error e => simp [hScrutVal] at hOk
+                  | ok scrutVal =>
+                    simp only [hScrutVal] at hOk
+                    exact .unitRec (inferTerm_sound hM) hMultOk
+                      (checkTerm_sound hScrut) hBodyTy
+                      (checkTerm_sound hBody) hScrutVal hOk
+        | cap | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _
+        | lam _ | u64Lit _ | neu _ =>
+          simp at hOk
+    | .neverTy =>
+      subst hTerm
+      cases stage with
+      | runtime => simp [inferTerm, bne, BEq.beq] at hOk
+      | erased =>
+        simp [inferTerm, bne, BEq.beq] at hOk
+        subst hOk
+        exact .neverTy
+    | .neverRec motive scrut =>
+      subst hTerm
+      unfold inferTerm at hOk
+      simp only [Bind.bind, Except.bind] at hOk
+      cases hM : inferTerm fuel prog bound .erased false
+          (ctx.pushFresh .many .neverTy false) motive with
+      | error e => simp [hM] at hOk
+      | ok mSort =>
+        simp only [hM] at hOk
+        cases mSort with
+        | space n =>
+          simp only at hOk
+          by_cases hGuard : (stage == .runtime && n != 0) = true
+          · simp [hGuard] at hOk
+          · have hMultOk : stage = .runtime → n = 0 := by
+              intro hSt
+              subst hSt
+              by_cases hn : n = 0
+              · exact hn
+              · exfalso
+                apply hGuard
+                simp [bne, BEq.beq, hn]
+            simp only [hGuard, Bool.false_eq_true, ↓reduceIte] at hOk
+            cases hScrut : checkTerm fuel prog bound stage allowCap
+                ctx scrut .neverTy with
+            | error e =>
+              simp only [hScrut] at hOk
+              simp at hOk
+            | ok _ =>
+              simp only [hScrut] at hOk
+              cases hScrutVal : eval fuel prog ctx.env scrut with
+              | error e => simp [hScrutVal] at hOk
+              | ok scrutVal =>
+                simp only [hScrutVal] at hOk
+                exact .neverRec (inferTerm_sound hM) hMultOk
+                  (checkTerm_sound hScrut) hScrutVal hOk
+        | cap | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _
+        | lam _ | u64Lit _ | neu _ =>
+          simp at hOk
+    | .trapAbort reason capArg =>
+      subst hTerm
+      unfold inferTerm at hOk
+      by_cases hGuard : (stage != .runtime || !allowCap) = true
+      · simp [hGuard] at hOk
+      · have hSt : stage = .runtime := by
+          cases stage <;> simp [bne, BEq.beq] at hGuard ⊢
+        have hCap : allowCap = true := by
+          cases allowCap <;> simp at hGuard ⊢
+        subst hSt hCap
+        simp only [hGuard, Bool.false_eq_true, ↓reduceIte] at hOk
+        by_cases hCaps : 0 < prog.caps.size
+        · simp only [hCaps, decide_true, Bool.not_true, Bool.false_eq_true,
+            ↓reduceIte, Bind.bind, Except.bind] at hOk
+          cases hC : checkTerm fuel prog bound .runtime true ctx capArg
+              (.capRef 0) with
+          | error e =>
+            simp only [hC] at hOk
+            simp at hOk
+          | ok _ =>
+            simp only [hC, Except.ok.injEq] at hOk
+            subst hOk
+            exact .trapAbort reason hCaps (checkTerm_sound hC)
+        · simp [hCaps] at hOk
+    | .ann term ty =>
+      subst hTerm
+      unfold inferTerm at hOk
+      simp only [Bind.bind, Except.bind] at hOk
+      cases hTySort : inferTerm fuel prog bound .erased false ctx ty with
+      | error e => simp [hTySort] at hOk
+      | ok tySort =>
+        simp only [hTySort] at hOk
+        cases tySort with
+        | space n =>
+          simp only at hOk
+          by_cases hGuard : (stage == .runtime && n != 0) = true
+          · simp [hGuard] at hOk
+          · have hMultOk : stage = .runtime → n = 0 := by
+              intro hSt
+              subst hSt
+              by_cases hn : n = 0
+              · exact hn
+              · exfalso
+                apply hGuard
+                simp [bne, BEq.beq, hn]
+            simp only [hGuard, Bool.false_eq_true, ↓reduceIte] at hOk
+            cases hTyEv : eval fuel prog ctx.env ty with
+            | error e => simp [hTyEv] at hOk
+            | ok tyVal =>
+              simp only [hTyEv] at hOk
+              cases hTermChk : checkTerm fuel prog bound stage allowCap
+                  ctx term tyVal with
+              | error e =>
+                simp only [hTermChk] at hOk
+                simp at hOk
+              | ok _ =>
+                simp only [hTermChk, Except.ok.injEq] at hOk
+                subst hOk
+                exact .annSpace (inferTerm_sound hTySort) hMultOk hTyEv
+                  (checkTerm_sound hTermChk)
+        | cap =>
+          simp only at hOk
+          by_cases hGuard : (stage != .runtime || !allowCap) = true
+          · simp [hGuard] at hOk
+          · have hSt : stage = .runtime := by
+              cases stage <;> simp [bne, BEq.beq] at hGuard ⊢
+            have hCap : allowCap = true := by
+              cases allowCap <;> simp at hGuard ⊢
+            subst hSt hCap
+            simp only [hGuard, Bool.false_eq_true, ↓reduceIte] at hOk
+            cases hTyEv : eval fuel prog ctx.env ty with
+            | error e => simp [hTyEv] at hOk
+            | ok tyVal =>
+              simp only [hTyEv] at hOk
+              cases hTermChk : checkTerm fuel prog bound .runtime true
+                  ctx term tyVal with
+              | error e =>
+                simp only [hTermChk] at hOk
+                simp at hOk
+              | ok _ =>
+                simp only [hTermChk, Except.ok.injEq] at hOk
+                subst hOk
+                exact .annCap (inferTerm_sound hTySort) hTyEv
+                  (checkTerm_sound hTermChk)
+        | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _ | lam _
+        | u64Lit _ | neu _ =>
+          simp at hOk
     | .capRef capId =>
       subst hTerm
       cases stage with
@@ -264,8 +523,8 @@ mutual
                     subst hOk
                     exact .piPure (inferTerm_sound hDom) hDomVal
                       (inferTerm_sound hCod)
-                  | cap | u64Ty | capRef _ | pi _ _ _ _ | lam _ | u64Lit _
-                  | neu _ =>
+                  | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
+                  | pi _ _ _ _ | lam _ | u64Lit _ | neu _ =>
                     simp at hOk
                 | cap =>
                   cases codSort with
@@ -279,8 +538,8 @@ mutual
                     subst hOk
                     exact .piCapSpace (inferTerm_sound hDom) hDomVal
                       (inferTerm_sound hCod) (Or.inr rfl)
-                  | u64Ty | capRef _ | pi _ _ _ _ | lam _ | u64Lit _
-                  | neu _ =>
+                  | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _
+                  | lam _ | u64Lit _ | neu _ =>
                     simp at hOk
           | cap =>
             simp only at hOk
@@ -312,8 +571,8 @@ mutual
                       subst hOk
                       exact .piCapCap (by decide) (inferTerm_sound hDom) hDomVal
                         (inferTerm_sound hCod) (Or.inr rfl)
-                    | u64Ty | capRef _ | pi _ _ _ _ | lam _ | u64Lit _
-                    | neu _ =>
+                    | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _
+                    | lam _ | u64Lit _ | neu _ =>
                       simp at hOk
               | many =>
                 simp only [Bool.not_true, Bool.false_or,
@@ -338,10 +597,11 @@ mutual
                       subst hOk
                       exact .piCapCap (by decide) (inferTerm_sound hDom) hDomVal
                         (inferTerm_sound hCod) (Or.inr rfl)
-                    | u64Ty | capRef _ | pi _ _ _ _ | lam _ | u64Lit _
-                    | neu _ =>
+                    | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _
+                    | lam _ | u64Lit _ | neu _ =>
                       simp at hOk
-          | u64Ty | capRef _ | pi _ _ _ _ | lam _ | u64Lit _ | neu _ =>
+          | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _ | lam _
+          | u64Lit _ | neu _ =>
             simp at hOk
     | .lam _ =>
       subst hTerm
@@ -382,7 +642,8 @@ mutual
                 simp only [hArgVal] at hOk
                 exact .app (inferTerm_sound hFn) hCapOk
                   (checkTerm_sound hArg) hArgVal hOk
-        | space _ | cap | u64Ty | capRef _ | lam _ | u64Lit _ | neu _ =>
+        | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
+        | lam _ | u64Lit _ | neu _ =>
           simp at hOk
     | .var ix =>
       subst hTerm
@@ -684,7 +945,8 @@ mutual
                 exact Or.inr ⟨tyVal, valSem, hSt, hCap, hMult,
                   inferTerm_sound hTy, rfl, checkTerm_sound hVal,
                   rfl, hOk.symm⟩
-      | u64Ty | capRef _ | pi _ _ _ _ | lam _ | u64Lit _ | neu _ =>
+      | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _ | lam _
+      | u64Lit _ | neu _ =>
         simp at hOk
   termination_by (termSize ty + termSize val, (2 : Nat))
   decreasing_by
@@ -700,8 +962,11 @@ mutual
       (hOk : checkTerm fuel prog bound stage allowCap ctx t expected =
         .ok ()) :
       HasType fuel prog bound stage allowCap ctx t expected := by
-    match _hTerm : t with
-    | .lam body =>
+    by_cases hLam : ∃ body, t = .lam body
+    · obtain ⟨body, hEq⟩ := hLam
+      have _hBodySz : termSize body < termSize t := by
+        rw [hEq]; dsimp [termSize]; omega
+      subst hEq
       unfold checkTerm at hOk
       dsimp only at hOk
       cases expected with
@@ -727,55 +992,62 @@ mutual
           | ok codTy =>
             simp only [hCodTy] at hOk
             exact .lam hCapOk hCodTy (checkTerm_sound hOk)
-      | space _ | cap | u64Ty | capRef _ | lam _ | u64Lit _ | neu _ =>
+      | space _ | cap | u64Ty | unitTy | unitLit | neverTy | capRef _
+      | lam _ | u64Lit _ | neu _ =>
         simp at hOk
-    | .letIn mult ty val body =>
-      unfold checkTerm at hOk
-      simp only [Bind.bind, Except.bind] at hOk
-      cases hHdr : checkLetHeader fuel prog bound stage allowCap
-          ctx mult ty val with
-      | error e =>
-        simp only [hHdr] at hOk
-        simp at hOk
-      | ok ctx' =>
-        simp only [hHdr] at hOk
-        rcases checkLetHeader_sound hHdr with
-          ⟨n, tyVal, valSem, hTy, hMult, hTyEv, hVal, hValEv, hEq⟩ |
-          ⟨tyVal, valSem, hSt, hCap, hMult, hTy, hTyEv, hVal, hValEv, hEq⟩
-        · subst hEq
-          exact .letSpace hTy hMult hTyEv hVal hValEv (checkTerm_sound hOk)
-        · subst hSt hCap hEq
-          exact .letCap hMult hTy hTyEv hVal hValEv (checkTerm_sound hOk)
-    | .space _ | .cap | .u64Ty | .capRef _ | .pi _ _ _ _ | .app _ _
-    | .var _ | .defRef _ | .u64Lit _ | .primBin _ _ _ _ =>
-      unfold checkTerm at hOk
-      rw [← _hTerm] at hOk ⊢
-      simp only [Bind.bind, Except.bind] at hOk
-      cases hInf : inferTerm fuel prog bound stage allowCap ctx t with
-      | error e =>
-        simp only [hInf] at hOk
-        simp at hOk
-      | ok actual =>
-        simp only [hInf] at hOk
-        cases hConv : conv fuel prog ctx.lvl (.space 0) expected actual with
+    · by_cases hLet : ∃ m ty val body, t = .letIn m ty val body
+      · obtain ⟨mult, ty, val, body, hEq⟩ := hLet
+        have _hHdrSz : termSize ty + termSize val < termSize t := by
+          rw [hEq]; dsimp [termSize]; omega
+        have _hBodySz : termSize body < termSize t := by
+          rw [hEq]; dsimp [termSize]; omega
+        subst hEq
+        unfold checkTerm at hOk
+        simp only [Bind.bind, Except.bind] at hOk
+        cases hHdr : checkLetHeader fuel prog bound stage allowCap
+            ctx mult ty val with
         | error e =>
-          simp only [hConv] at hOk
+          simp only [hHdr] at hOk
           simp at hOk
-        | ok isEq =>
-          simp only [hConv] at hOk
-          cases isEq with
-          | false =>
-            simp only [Bool.false_eq_true, ↓reduceIte] at hOk
+        | ok ctx' =>
+          simp only [hHdr] at hOk
+          rcases checkLetHeader_sound hHdr with
+            ⟨n, tyVal, valSem, hTy, hMult, hTyEv, hVal, hValEv, hEq⟩ |
+            ⟨tyVal, valSem, hSt, hCap, hMult, hTy, hTyEv, hVal, hValEv, hEq⟩
+          · subst hEq
+            exact .letSpace hTy hMult hTyEv hVal hValEv (checkTerm_sound hOk)
+          · subst hSt hCap hEq
+            exact .letCap hMult hTy hTyEv hVal hValEv (checkTerm_sound hOk)
+      · have hEq := checkTerm_other_eq (fuel := fuel) (prog := prog)
+          (bound := bound) (stage := stage) (allowCap := allowCap)
+          (ctx := ctx) (t := t) (expected := expected)
+          (fun b h => hLam ⟨b, h⟩)
+          (fun m ty v b h => hLet ⟨m, ty, v, b, h⟩)
+        rw [hEq] at hOk
+        simp only [Bind.bind, Except.bind] at hOk
+        cases hInf : inferTerm fuel prog bound stage allowCap ctx t with
+        | error e =>
+          simp only [hInf] at hOk
+          simp at hOk
+        | ok actual =>
+          simp only [hInf] at hOk
+          cases hConv : conv fuel prog ctx.lvl (.space 0) expected actual with
+          | error e =>
+            simp only [hConv] at hOk
             simp at hOk
-          | true => exact .conv (inferTerm_sound hInf) hConv
+          | ok isEq =>
+            simp only [hConv] at hOk
+            cases isEq with
+            | false =>
+              simp only [Bool.false_eq_true, ↓reduceIte] at hOk
+              simp at hOk
+            | true => exact .conv (inferTerm_sound hInf) hConv
   termination_by (termSize t, (1 : Nat))
   decreasing_by
     all_goals
-      (try rw [_hTerm])
-      (try dsimp [termSize])
       first
         | exact Prod.Lex.right _ (by omega)
-        | exact Prod.Lex.left _ _ (by omega)
+        | ((try dsimp [termSize]); exact Prod.Lex.left _ _ (by omega))
 end
 
 /-- Soundness of parameter telescope checking. -/
@@ -833,7 +1105,8 @@ public theorem checkParams_sound {fuel : Nat} {prog : CProgram}
           | ok tyVal =>
             simp only [hEv] at hOk
             exact .consCap hKind hMult (inferTerm_sound hSort) hEv (ih hOk)
-      | u64Ty | capRef _ | pi _ _ _ _ | lam _ | u64Lit _ | neu _ =>
+      | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _ | lam _
+      | u64Lit _ | neu _ =>
         simp at hOk
 
 /-- Soundness of top-level definition checking. -/
@@ -897,8 +1170,8 @@ public theorem checkDef_sound {fuel : Nat} {prog : CProgram}
                       inferTerm_sound hRetSort, hRetEv,
                       fun hEq => absurd hEq hMain, checkTerm_sound hOk⟩ }
           | succ _ => simp at hOk
-        | cap | u64Ty | capRef _ | pi _ _ _ _ | lam _ | u64Lit _
-        | neu _ =>
+        | cap | u64Ty | unitTy | unitLit | neverTy | capRef _ | pi _ _ _ _
+        | lam _ | u64Lit _ | neu _ =>
           simp at hOk
 
 private theorem checkDefsAux_sound {fuel : Nat} {prog : CProgram} :
@@ -975,6 +1248,16 @@ private theorem hasType_pure_aux {fuel : Nat} {prog : CProgram} {bound : Nat}
   induction h with
   | space lvl => exact .space lvl
   | u64Ty => exact .u64Ty
+  | unitTy => exact .unitTy
+  | unitLit => exact .unitLit
+  | unitRec _ _ _ _ _ _ _ ihMotive ihScrut ihBody =>
+    exact .unitRec (ihMotive rfl) (ihScrut hPure) (ihBody hPure)
+  | neverTy => exact .neverTy
+  | neverRec _ _ _ _ _ ihMotive ihScrut =>
+    exact .neverRec (ihMotive rfl) (ihScrut hPure)
+  | trapAbort => cases hPure
+  | annSpace _ _ _ _ ihTy ihTerm => exact .ann (ihTerm hPure) (ihTy rfl)
+  | annCap => cases hPure
   | @capRef _ _ capId _ => exact .capRef capId
   | piPure _ _ _ ihDom ihCod => exact .pi (ihDom rfl) (ihCod rfl)
   | piCapSpace _ _ _ _ ihDom ihCod => exact .pi (ihDom rfl) (ihCod rfl)
@@ -1056,6 +1339,20 @@ public theorem hasType_fuel_mono {f1 f2 : Nat} {prog : CProgram}
   induction h with
   | space lvl => exact .space lvl
   | u64Ty => exact .u64Ty
+  | unitTy => exact .unitTy
+  | unitLit => exact .unitLit
+  | unitRec _ hN _ hBodyEv _ hScrutEv hResEv ihMotive ihScrut ihBody =>
+    exact .unitRec ihMotive hN ihScrut (eval_fuel_mono hle hBodyEv) ihBody
+      (eval_fuel_mono hle hScrutEv) (eval_fuel_mono hle hResEv)
+  | neverTy => exact .neverTy
+  | neverRec _ hN _ hScrutEv hResEv ihMotive ihScrut =>
+    exact .neverRec ihMotive hN ihScrut (eval_fuel_mono hle hScrutEv)
+      (eval_fuel_mono hle hResEv)
+  | trapAbort reason hCaps _ ihCap => exact .trapAbort reason hCaps ihCap
+  | annSpace _ hN hTyEv _ ihTy ihTerm =>
+    exact .annSpace ihTy hN (eval_fuel_mono hle hTyEv) ihTerm
+  | annCap _ hTyEv _ ihTy ihTerm =>
+    exact .annCap ihTy (eval_fuel_mono hle hTyEv) ihTerm
   | capRef hCap => exact .capRef hCap
   | piPure _ hEv _ ihDom ihCod =>
     exact .piPure ihDom (eval_fuel_mono hle hEv) ihCod

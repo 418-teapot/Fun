@@ -59,21 +59,50 @@ public inductive CoreBinOp where
   | checkedDiv
   deriving Repr, BEq, DecidableEq
 
+public inductive CoreTrapReason where
+  | divideByZero
+  | overflow
+  | contractViolation
+  deriving Repr, DecidableEq
+
+public instance : BEq CoreTrapReason where
+  beq
+    | .divideByZero, .divideByZero => true
+    | .overflow, .overflow => true
+    | .contractViolation, .contractViolation => true
+    | _, _ => false
+
+namespace CoreTrapReason
+
+@[expose] public def dump : CoreTrapReason -> String
+  | .divideByZero => "divide_by_zero"
+  | .overflow => "overflow"
+  | .contractViolation => "contract_violation"
+
+end CoreTrapReason
+
 /-- Core TT terms (de Bruijn indexed; values, types, and universes share
     one syntax tree). -/
 public inductive Term where
-  | space   (lvl : Nat)
+  | space     (lvl : Nat)
   | cap
   | u64Ty
-  | capRef  (capId : Nat)
-  | pi      (kind : PiKind) (mult : Mult) (dom cod : Term)
-  | lam     (body : Term)
-  | app     (fn arg : Term)
-  | var     (ix : Nat)
-  | defRef  (id : Nat)
-  | letIn   (mult : Mult) (ty val body : Term)
-  | u64Lit  (value : BitVec 64)
-  | primBin (op : CoreBinOp) (left right : Term) (capArg : Option Term)
+  | unitTy
+  | unitLit
+  | unitRec   (motive scrutinee body : Term)
+  | neverTy
+  | neverRec  (motive scrutinee : Term)
+  | trapAbort (reason : CoreTrapReason) (capArg : Term)
+  | ann       (term ty : Term)
+  | capRef    (capId : Nat)
+  | pi        (kind : PiKind) (mult : Mult) (dom cod : Term)
+  | lam       (body : Term)
+  | app       (fn arg : Term)
+  | var       (ix : Nat)
+  | defRef    (id : Nat)
+  | letIn     (mult : Mult) (ty val body : Term)
+  | u64Lit    (value : BitVec 64)
+  | primBin   (op : CoreBinOp) (left right : Term) (capArg : Option Term)
   deriving Repr, BEq
 
 public structure CCapField where
