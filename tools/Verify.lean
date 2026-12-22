@@ -15,61 +15,63 @@ public structure ExpectedDiag where
   msg  : String
   deriving Repr, BEq
 
+private structure ScanRes (A : Type) where
+  val  : A
+  rest : List Char
+
+private structure MatchState where
+  remaining : List FunError
+  unmatched : List ExpectedDiag
+
 private def skipSpaces : List Char -> List Char
   | c :: rest =>
     if c == ' ' || c == '\t' || c == '\r' then skipSpaces rest else c :: rest
   | [] => []
 
 private def parseDigits :
-    List Char -> Nat -> Bool -> Option (Prod Nat (List Char))
+    List Char -> Nat -> Bool -> Option (ScanRes Nat)
   | c :: rest, acc, hasDigit =>
     if '0' <= c && c <= '9' then
       parseDigits rest (acc * 10 + (c.toNat - '0'.toNat)) true
     else if hasDigit then
-      some (acc, c :: rest)
+      some { val := acc, rest := c :: rest }
     else
       none
-  | [], acc, true => some (acc, [])
+  | [], acc, true => some { val := acc, rest := [] }
   | [], _, false => none
 
 private def takeUntilClose (acc : List Char) :
-    List Char -> Option (Prod String (List Char))
-  | '}' :: '}' :: rest => some (String.ofList acc.reverse, rest)
+    List Char -> Option (ScanRes String)
+  | '}' :: '}' :: rest => some { val := String.ofList acc.reverse, rest }
   | c :: rest => takeUntilClose (c :: acc) rest
   | [] => none
 
+private def applyOffset (lineNum : Nat) (isAdd : Bool) (rest : List Char) :
+    Except String (ScanRes Nat) :=
+  match parseDigits rest 0 false with
+  | none =>
+    .error s!"line {lineNum}: invalid offset in expected-error"
+  | some { val := n, rest := afterNum } =>
+    if n == 0 then
+      .error s!"line {lineNum}: expected-error offset must be positive"
+    else if isAdd then
+      .ok { val := lineNum + n, rest := afterNum }
+    else if lineNum <= n then
+      .error s!"line {lineNum}: expected-error@-{n} refers before line 1"
+    else
+      .ok { val := lineNum - n, rest := afterNum }
+
 private def parseOffset (lineNum : Nat) :
-    List Char -> Except String (Prod Nat (List Char))
-  | '@' :: sign :: rest =>
-    match sign with
-    | '+' =>
-      match parseDigits rest 0 false with
-      | some (n, afterNum) =>
-        if n == 0 then
-          .error s!"line {lineNum}: expected-error offset must be positive"
-        else
-          .ok (lineNum + n, afterNum)
-      | none =>
-        .error s!"line {lineNum}: invalid offset in expected-error"
-    | '-' =>
-      match parseDigits rest 0 false with
-      | some (n, afterNum) =>
-        if n == 0 then
-          .error s!"line {lineNum}: expected-error offset must be positive"
-        else if lineNum <= n then
-          .error
-            s!"line {lineNum}: expected-error@-{n} refers before line 1"
-        else
-          .ok (lineNum - n, afterNum)
-      | none =>
-        .error s!"line {lineNum}: invalid offset in expected-error"
-    | _ =>
-      .error s!"line {lineNum}: expected '+' or '-' after '@' in expected-error"
+    List Char -> Except String (ScanRes Nat)
+  | '@' :: '+' :: rest => applyOffset lineNum true rest
+  | '@' :: '-' :: rest => applyOffset lineNum false rest
+  | '@' :: _ :: _ =>
+    .error s!"line {lineNum}: expected '+' or '-' after '@' in expected-error"
   | '@' :: [] =>
     .error s!"line {lineNum}: invalid offset in expected-error"
   | cs@(c :: _) =>
     if c == ' ' || c == '\t' || c == '\r' || c == '{' then
-      .ok (lineNum, cs)
+      .ok { val := lineNum, rest := cs }
     else
       .error s!"line {lineNum}: malformed expected-error directive"
   | [] =>
@@ -81,7 +83,7 @@ private def parseMessage (lineNum : Nat) (cs : List Char) :
   match skipSpaces cs with
   | '{' :: '{' :: body =>
     match takeUntilClose [] body with
-    | some (msg, tail) =>
+    | some { val := msg, rest := tail } =>
       if !(skipSpaces tail).isEmpty then
         .error s!"line {lineNum}: unexpected trailing text in expected-error"
       else if msg.trimAscii.isEmpty then
@@ -109,9 +111,9 @@ private def parseLine (lineNum : Nat) (line : String) :
   | [] | [_] => return none
   | _ :: rest =>
     let after := String.intercalate "expected-error" rest
-    let (targetLine, rem) <- parseOffset lineNum after.toList
-    let msg <- parseMessage lineNum rem
-    return some { line := targetLine, msg }
+    let offset <- parseOffset lineNum after.toList
+    let msg <- parseMessage lineNum offset.rest
+    return some { line := offset.val, msg }
 
 private def parseLines (lineNum : Nat) (acc : List ExpectedDiag) :
     List String -> Except String (List ExpectedDiag)
@@ -138,24 +140,21 @@ private def takeFirstMatch (exp : ExpectedDiag) :
       | some rest' => some (err :: rest')
       | none => none
 
-private def matchStep (state : Prod (List FunError) (List ExpectedDiag))
-    (exp : ExpectedDiag) : Prod (List FunError) (List ExpectedDiag) :=
-  let (rem, unmatched) := state
-  match takeFirstMatch exp rem with
-  | some rem' => (rem', unmatched)
-  | none => (rem, exp :: unmatched)
+private def matchStep (state : MatchState) (exp : ExpectedDiag) : MatchState :=
+  match takeFirstMatch exp state.remaining with
+  | some rem' => { state with remaining := rem' }
+  | none => { state with unmatched := exp :: state.unmatched }
 
 public def matchDiagnostics (actual : List FunError)
     (expected : List ExpectedDiag) : Except String Unit :=
-  let (unexpectedActual, revUnmatched) :=
-    expected.foldl matchStep (actual, [])
-  let unmatchedExpected := revUnmatched.reverse
-  if unmatchedExpected.isEmpty && unexpectedActual.isEmpty then
+  let final := expected.foldl matchStep { remaining := actual, unmatched := [] }
+  let unmatchedExpected := final.unmatched.reverse
+  if unmatchedExpected.isEmpty && final.remaining.isEmpty then
     .ok ()
   else
     let expMsgs := unmatchedExpected.map fun exp =>
       s!"error: expected error at line {exp.line} not seen: {exp.msg}"
-    let actMsgs := unexpectedActual.map fun err =>
+    let actMsgs := final.remaining.map fun err =>
       s!"error: unexpected error: {toString err}"
     .error (String.intercalate "\n" (expMsgs ++ actMsgs))
 

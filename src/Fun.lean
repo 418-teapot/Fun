@@ -5,12 +5,14 @@ public import Fun.Common.Error
 public import Fun.Syntax.Surface
 public import Fun.Syntax.Lexer
 public import Fun.Syntax.Parser
+public import Fun.Elab.Builtin
 public import Fun.Elab.Context
-public import Fun.Elab.Elab
+public import Fun.Elab.Format
+public import Fun.Elab.Elaborator
 public import Fun.Runtime.IR
 public import Fun.Runtime.Eval
 public import Fun.Core.Syntax
 public import Fun.Core.NbE
 public import Fun.Core.Check
-public import Fun.Core.Erase
+public import Fun.Lower.Erase
 public import Fun.Pipeline

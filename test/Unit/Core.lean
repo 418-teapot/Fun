@@ -1,11 +1,15 @@
 module
 
+import Fun.Common.Error
 import Fun.Core.Check
+import Fun.Lower.Erase
 import Fun.Runtime.Eval
 
 namespace FunTest.Core
 
+open Fun.Common
 open Fun.Core
+open Fun.Lower
 open Fun.Runtime
 
 private instance {E A : Type} [BEq E] [BEq A] : BEq (Except E A) where
@@ -654,11 +658,26 @@ private def testCheck : IO Bool := do
     (isTypeError (checkProgram defaultFuel eqWithCapProg)) true)
   return ok
 
+private def testErrors : IO Bool := do
+  let mut ok := true
+  ok := ok && (<- assertEq "ErrorKind.core label"
+    ErrorKind.core.label "core")
+  ok := ok && (<- assertEq "ErrorKind.lower label"
+    ErrorKind.lower.label "lower")
+  ok := ok && (<- assertEq "FunError.core format"
+    (toString (FunError.core Loc.start "check failed"))
+    "1:1: core error: check failed")
+  ok := ok && (<- assertEq "FunError.lower format"
+    (toString (FunError.lower Loc.start "erase failed"))
+    "1:1: lower error: erase failed")
+  return ok
+
 public def runTests : IO Bool := do
   let ok1 <- testNbE
   let ok2 <- testErase
   let ok3 <- testCheck
-  let ok := ok1 && ok2 && ok3
+  let ok4 <- testErrors
+  let ok := ok1 && ok2 && ok3 && ok4
   if ok then
     IO.println "[Core] tests passed."
   return ok

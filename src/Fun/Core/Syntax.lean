@@ -188,4 +188,78 @@ public instance : ToString CoreError where
 
 end CoreError
 
+@[expose] public def isZeroSizeCap (caps : Array CCapDecl) : Term -> Bool
+  | .capRef id =>
+    match caps[id]? with
+    | some decl => decl.fields.isEmpty
+    | none => false
+  | _ => false
+
+/-- Erases 0-multiplicity terms and zero-size capability tokens
+    (declarations with empty `fields`). -/
+@[expose] public def isErased (caps : Array CCapDecl) (mult : Mult)
+    (ty : Term) : Bool :=
+  mult == .zero || isZeroSizeCap caps ty
+
+@[expose] public def checkErased (caps : Array CCapDecl) (mult : Mult)
+    (ty : Term) : Except CoreError Bool :=
+  match ty with
+  | .capRef id =>
+    match caps[id]? with
+    | some _ => .ok (isErased caps mult ty)
+    | none => .error (.invalidCap id)
+  | _ => .ok (isErased caps mult ty)
+
+@[expose] public def buildParamMaskAux (caps : Array CCapDecl) :
+    List CParam -> List Bool -> Except CoreError (List Bool)
+  | [], acc => .ok acc
+  | p :: ps, acc => do
+    let er <- checkErased caps p.mult p.ty
+    buildParamMaskAux caps ps ((!er) :: acc)
+
+@[expose] public def buildParamMask (caps : Array CCapDecl)
+    (params : List CParam) : Except CoreError (List Bool) :=
+  buildParamMaskAux caps params []
+
+mutual
+  @[expose] public def termSize : Term -> Nat
+    | .space _ => 1
+    | .cap => 1
+    | .u64Ty => 1
+    | .unitTy => 1
+    | .unitLit => 1
+    | .unitRec m s b => 1 + termSize m + termSize s + termSize b
+    | .boolTy => 1
+    | .boolLit _ => 1
+    | .boolRec m s t e =>
+      1 + termSize m + termSize s + termSize t + termSize e
+    | .neverTy => 1
+    | .neverRec m s => 1 + termSize m + termSize s
+    | .trapAbort _ c => 1 + termSize c
+    | .ann t ty => 1 + termSize t + termSize ty
+    | .capRef _ => 1
+    | .pi _ _ d c => 1 + termSize d + termSize c
+    | .lam b => 1 + termSize b
+    | .app f a => 1 + termSize f + termSize a
+    | .var _ => 1
+    | .defRef _ => 1
+    | .letIn _ ty v b => 1 + termSize ty + termSize v + termSize b
+    | .u64Lit _ => 1
+    | .primBin _ l r c => 1 + termSize l + termSize r + optTermSize c
+    | .sigma _ _ f s => 1 + termSize f + termSize s
+    | .pair _ _ f s => 1 + termSize f + termSize s
+    | .fst _ _ p => 1 + termSize p
+    | .snd _ _ p => 1 + termSize p
+    | .liftTy _ ty => 1 + termSize ty
+    | .lift v => 1 + termSize v
+    | .lower v => 1 + termSize v
+
+  @[expose] public def optTermSize : Option Term -> Nat
+    | none => 0
+    | some x => termSize x
+end
+
+public theorem termSize_pos (t : Term) : 0 < termSize t := by
+  cases t <;> simp [termSize] <;> omega
+
 end Fun.Core

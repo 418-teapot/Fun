@@ -15,6 +15,46 @@ private structure Res (A : Type) (tokens : Array Token) (start : Nat) where
   hLe  : start <= next
   hBnd : next <= tokens.size
 
+private structure Adv (A : Type) (tokens : Array Token) (start : Nat) where
+  val  : A
+  next : Nat
+  hLt  : start < next
+  hBnd : next <= tokens.size
+
+private structure TokVal (A : Type) where
+  loc : Loc
+  val : A
+
+private def Res.pure {A : Type} {tokens : Array Token} (val : A) (pos : Nat)
+    (hBnd : pos <= tokens.size) : Res A tokens pos :=
+  { val, next := pos, hLe := Nat.le_refl pos, hBnd }
+
+private def Res.map {A B : Type} {tokens : Array Token} {pos : Nat}
+    (r : Res A tokens pos) (f : A -> B) : Res B tokens pos :=
+  { val := f r.val, next := r.next, hLe := r.hLe, hBnd := r.hBnd }
+
+private def Res.lift {A : Type} {tokens : Array Token} {p0 p1 : Nat}
+    (h : p0 <= p1) (r : Res A tokens p1) : Res A tokens p0 :=
+  { val := r.val, next := r.next, hLe := Nat.le_trans h r.hLe, hBnd := r.hBnd }
+
+private def Adv.toRes {A : Type} {tokens : Array Token} {pos : Nat}
+    (r : Adv A tokens pos) : Res A tokens pos :=
+  { val := r.val, next := r.next, hLe := Nat.le_of_lt r.hLt, hBnd := r.hBnd }
+
+private def Adv.map {A B : Type} {tokens : Array Token} {pos : Nat}
+    (r : Adv A tokens pos) (f : A -> B) : Adv B tokens pos :=
+  { val := f r.val, next := r.next, hLt := r.hLt, hBnd := r.hBnd }
+
+private def Adv.lift {A : Type} {tokens : Array Token} {p0 p1 : Nat}
+    (h : p0 < p1) (r : Res A tokens p1) : Adv A tokens p0 :=
+  { val := r.val, next := r.next,
+    hLt := Nat.lt_of_lt_of_le h r.hLe, hBnd := r.hBnd }
+
+private def Adv.liftAdv {A : Type} {tokens : Array Token} {p0 p1 : Nat}
+    (h : p0 <= p1) (r : Adv A tokens p1) : Adv A tokens p0 :=
+  { val := r.val, next := r.next,
+    hLt := Nat.lt_of_le_of_lt h r.hLt, hBnd := r.hBnd }
+
 private def peekAt (tokens : Array Token) (pos : Nat) : Token :=
   if h : pos < tokens.size then
     tokens[pos]
@@ -23,35 +63,56 @@ private def peekAt (tokens : Array Token) (pos : Nat) : Token :=
       if h0 : 0 < tokens.size then tokens[tokens.size - 1].loc else Loc.start
     { kind := .eof, loc }
 
-private def expectKind (tokens : Array Token) (pos : Nat)
-    (expected : TokenKind) (what : String) :
-    Except FunError
-      (Prod Loc { p : Nat // And (pos < p) (p <= tokens.size) }) :=
+private def consumeMap? {A : Type} (tokens : Array Token) (pos : Nat)
+    (f : TokenKind -> Option A) : Option (Adv (TokVal A) tokens pos) :=
   if h : pos < tokens.size then
     let tok := tokens[pos]
-    if tok.kind == expected then
-      .ok (tok.loc, Subtype.mk (pos + 1) (by omega))
-    else
+    match f tok.kind with
+    | some v =>
+      some {
+        val := { loc := tok.loc, val := v }
+        next := pos + 1
+        hLt := by omega
+        hBnd := by omega
+      }
+    | none => none
+  else
+    none
+
+private def consumeKind? (tokens : Array Token) (pos : Nat)
+    (expected : TokenKind) : Option (Adv Loc tokens pos) :=
+  (consumeMap? tokens pos fun k =>
+    if k == expected then some () else none).map (fun r =>
+      r.map (fun t => t.loc))
+
+private def expectMap {A : Type} (tokens : Array Token) (pos : Nat)
+    (what : String) (f : TokenKind -> Option A) :
+    Except FunError (Adv (TokVal A) tokens pos) :=
+  if h : pos < tokens.size then
+    let tok := tokens[pos]
+    match f tok.kind with
+    | some v =>
+      .ok { val := { loc := tok.loc, val := v }, next := pos + 1,
+            hLt := by omega, hBnd := by omega }
+    | none =>
       let msg := s!"expected {what}, found {tok.kind.describe}"
       .error (FunError.parse tok.loc msg)
   else
     let loc := (peekAt tokens pos).loc
     .error (FunError.parse loc s!"expected {what}, found end of file")
 
+private def expectKind (tokens : Array Token) (pos : Nat)
+    (expected : TokenKind) (what : String) :
+    Except FunError (Adv Loc tokens pos) :=
+  (expectMap tokens pos what fun k =>
+    if k == expected then some () else none).map (fun r =>
+      r.map (fun t => t.loc))
+
 private def expectIdent (tokens : Array Token) (pos : Nat) (what : String) :
-    Except FunError
-      (Prod Loc
-        (Prod String { p : Nat // And (pos < p) (p <= tokens.size) })) :=
-  if h : pos < tokens.size then
-    let tok := tokens[pos]
-    match tok.kind with
-    | .ident name => .ok (tok.loc, name, Subtype.mk (pos + 1) (by omega))
-    | _ =>
-      let msg := s!"expected {what}, found {tok.kind.describe}"
-      .error (FunError.parse tok.loc msg)
-  else
-    let loc := (peekAt tokens pos).loc
-    .error (FunError.parse loc s!"expected {what}, found end of file")
+    Except FunError (Adv (TokVal String) tokens pos) :=
+  expectMap tokens pos what fun
+    | .ident name => some name
+    | _           => none
 
 private def cmpOpOfKind : TokenKind -> Option BinOp
   | .eqeq   => some .eq
@@ -62,578 +123,78 @@ private def cmpOpOfKind : TokenKind -> Option BinOp
   | .ge     => some .ge
   | _       => none
 
--- Precedence-ranked mutual recursion over `(tokens.size - pos, rank)`,
--- without fuel.
-mutual
-  private def parseExpr (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) : Except FunError (Res SExpr tokens pos) := do
-    let r <- parseOr tokens pos hPos
-    .ok { val := r.val, next := r.next, hLe := r.hLe, hBnd := r.hBnd }
-  termination_by (tokens.size - pos) * 20 + 13
+private inductive Prec where
+  | unary
+  | div
+  | add
+  | cmp
+  | and
+  | or
+  deriving DecidableEq
 
-  private def parseOr (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) : Except FunError (Res SExpr tokens pos) := do
-    let first <- parseAnd tokens pos hPos
-    have _h1 : tokens.size - first.next <= tokens.size - pos := by
-      have := first.hLe; omega
-    let tail <- parseOrTail tokens first.next first.hBnd first.val
-    .ok {
-      val := tail.val
-      next := tail.next
-      hLe := Nat.le_trans first.hLe tail.hLe
-      hBnd := tail.hBnd
-    }
-  termination_by (tokens.size - pos) * 20 + 12
+private def Prec.rank : Prec -> Nat
+  | .unary => 0
+  | .div   => 1
+  | .add   => 2
+  | .cmp   => 3
+  | .and   => 4
+  | .or    => 5
 
-  private def parseOrTail (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) (lhs : SExpr) :
-      Except FunError (Res SExpr tokens pos) := do
-    if h : pos < tokens.size then
-      let tok := tokens[pos]
-      if tok.kind == .orOr then
-        let pos1 := pos + 1
-        have h1 : pos1 <= tokens.size := by omega
-        let rhs <- parseAnd tokens pos1 h1
-        let combined := SExpr.bin lhs.loc .or lhs rhs.val
-        have _hTerm : tokens.size - rhs.next < tokens.size - pos := by
-          have := rhs.hLe; omega
-        let rest <- parseOrTail tokens rhs.next rhs.hBnd combined
-        .ok {
-          val := rest.val
-          next := rest.next
-          hLe := by have := rhs.hLe; have := rest.hLe; omega
-          hBnd := rest.hBnd
-        }
-      else
-        .ok { val := lhs, next := pos, hLe := Nat.le_refl pos, hBnd := hPos }
+private def Prec.next : Prec -> Prec
+  | .or    => .and
+  | .and   => .cmp
+  | .cmp   => .add
+  | .add   => .div
+  | .div   => .unary
+  | .unary => .unary
+
+private theorem Prec.next_rank_lt {lvl : Prec}
+    (h1 : Not ((lvl == .unary) = true)) (h2 : Not ((lvl == .cmp) = true)) :
+    lvl.next.rank < lvl.rank := by
+  cases lvl <;> simp_all [Prec.next, Prec.rank]
+
+private def binOpForLevel (lvl : Prec) (k : TokenKind) : Option BinOp :=
+  match lvl, k with
+  | .or,  .orOr   => some .or
+  | .and, .andAnd => some .and
+  | .add, .plus   => some .add
+  | .div, .slash  => some .div
+  | _,    _       => none
+
+private def parseCommaListTail {A : Type} (tokens : Array Token) (start : Nat)
+    (pos : Nat) (hStart : start <= pos) (hPos : pos <= tokens.size)
+    (elem : (p : Nat) -> start < p -> p <= tokens.size ->
+      Except FunError (Res A tokens p)) :
+    Except FunError (Res (List A) tokens pos) := do
+  match consumeKind? tokens pos .comma with
+  | some c =>
+    if c.next == tokens.size || (peekAt tokens c.next).kind == .rparen then
+      .ok { val := [], next := c.next,
+            hLe := Nat.le_of_lt c.hLt, hBnd := c.hBnd }
     else
-      .ok { val := lhs, next := pos, hLe := Nat.le_refl pos, hBnd := hPos }
-  termination_by (tokens.size - pos) * 20 + 11
-
-  private def parseAnd (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) : Except FunError (Res SExpr tokens pos) := do
-    let first <- parseCmp tokens pos hPos
-    have _h1 : tokens.size - first.next <= tokens.size - pos := by
-      have := first.hLe; omega
-    let tail <- parseAndTail tokens first.next first.hBnd first.val
-    .ok {
-      val := tail.val
-      next := tail.next
-      hLe := Nat.le_trans first.hLe tail.hLe
-      hBnd := tail.hBnd
-    }
-  termination_by (tokens.size - pos) * 20 + 10
-
-  private def parseAndTail (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) (lhs : SExpr) :
-      Except FunError (Res SExpr tokens pos) := do
-    if h : pos < tokens.size then
-      let tok := tokens[pos]
-      if tok.kind == .andAnd then
-        let pos1 := pos + 1
-        have h1 : pos1 <= tokens.size := by omega
-        let rhs <- parseCmp tokens pos1 h1
-        let combined := SExpr.bin lhs.loc .and lhs rhs.val
-        have _hTerm : tokens.size - rhs.next < tokens.size - pos := by
-          have := rhs.hLe; omega
-        let rest <- parseAndTail tokens rhs.next rhs.hBnd combined
-        .ok {
-          val := rest.val
-          next := rest.next
-          hLe := by have := rhs.hLe; have := rest.hLe; omega
-          hBnd := rest.hBnd
-        }
-      else
-        .ok { val := lhs, next := pos, hLe := Nat.le_refl pos, hBnd := hPos }
-    else
-      .ok { val := lhs, next := pos, hLe := Nat.le_refl pos, hBnd := hPos }
-  termination_by (tokens.size - pos) * 20 + 9
-
-  private def parseCmp (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) : Except FunError (Res SExpr tokens pos) := do
-    let first <- parseAdd tokens pos hPos
-    if h : first.next < tokens.size then
-      let tok := tokens[first.next]
-      match cmpOpOfKind tok.kind with
-      | some op =>
-        let pos1 := first.next + 1
-        have h1 : pos1 <= tokens.size := by omega
-        have _hRhs : tokens.size - pos1 < tokens.size - pos := by
-          have := first.hLe; omega
-        let rhs <- parseAdd tokens pos1 h1
-        if h2 : rhs.next < tokens.size then
-          let nextTok := tokens[rhs.next]
-          if (cmpOpOfKind nextTok.kind).isSome then
-            let msg := "comparison operators cannot be chained"
-            .error (FunError.parse nextTok.loc msg)
-          else
-            .ok {
-              val := .bin first.val.loc op first.val rhs.val
-              next := rhs.next
-              hLe := by have := first.hLe; have := rhs.hLe; omega
-              hBnd := rhs.hBnd
-            }
-        else
-          .ok {
-            val := .bin first.val.loc op first.val rhs.val
-            next := rhs.next
-            hLe := by have := first.hLe; have := rhs.hLe; omega
-            hBnd := rhs.hBnd
-          }
-      | none =>
-        .ok first
-    else
-      .ok first
-  termination_by (tokens.size - pos) * 20 + 8
-
-  private def parseAdd (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) : Except FunError (Res SExpr tokens pos) := do
-    let first <- parseDiv tokens pos hPos
-    have _h1 : tokens.size - first.next <= tokens.size - pos := by
-      have := first.hLe; omega
-    let tail <- parseAddTail tokens first.next first.hBnd first.val
-    .ok {
-      val := tail.val
-      next := tail.next
-      hLe := Nat.le_trans first.hLe tail.hLe
-      hBnd := tail.hBnd
-    }
-  termination_by (tokens.size - pos) * 20 + 7
-
-  private def parseAddTail (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) (lhs : SExpr) :
-      Except FunError (Res SExpr tokens pos) := do
-    if h : pos < tokens.size then
-      let tok := tokens[pos]
-      if tok.kind == .plus then
-        let pos1 := pos + 1
-        have h1 : pos1 <= tokens.size := by omega
-        let rhs <- parseDiv tokens pos1 h1
-        let combined := SExpr.bin lhs.loc .add lhs rhs.val
-        have _hTerm : tokens.size - rhs.next < tokens.size - pos := by
-          have := rhs.hLe; omega
-        let rest <- parseAddTail tokens rhs.next rhs.hBnd combined
-        .ok {
-          val := rest.val
-          next := rest.next
-          hLe := by have := rhs.hLe; have := rest.hLe; omega
-          hBnd := rest.hBnd
-        }
-      else
-        .ok { val := lhs, next := pos, hLe := Nat.le_refl pos, hBnd := hPos }
-    else
-      .ok { val := lhs, next := pos, hLe := Nat.le_refl pos, hBnd := hPos }
-  termination_by (tokens.size - pos) * 20 + 6
-
-  private def parseDiv (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) : Except FunError (Res SExpr tokens pos) := do
-    let first <- parseUnary tokens pos hPos
-    have _h1 : tokens.size - first.next <= tokens.size - pos := by
-      have := first.hLe; omega
-    let tail <- parseDivTail tokens first.next first.hBnd first.val
-    .ok {
-      val := tail.val
-      next := tail.next
-      hLe := Nat.le_trans first.hLe tail.hLe
-      hBnd := tail.hBnd
-    }
-  termination_by (tokens.size - pos) * 20 + 5
-
-  private def parseDivTail (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) (lhs : SExpr) :
-      Except FunError (Res SExpr tokens pos) := do
-    if h : pos < tokens.size then
-      let tok := tokens[pos]
-      if tok.kind == .slash then
-        let pos1 := pos + 1
-        have h1 : pos1 <= tokens.size := by omega
-        let rhs <- parseUnary tokens pos1 h1
-        let combined := SExpr.bin lhs.loc .div lhs rhs.val
-        have _hTerm : tokens.size - rhs.next < tokens.size - pos := by
-          have := rhs.hLe; omega
-        let rest <- parseDivTail tokens rhs.next rhs.hBnd combined
-        .ok {
-          val := rest.val
-          next := rest.next
-          hLe := by have := rhs.hLe; have := rest.hLe; omega
-          hBnd := rest.hBnd
-        }
-      else
-        .ok { val := lhs, next := pos, hLe := Nat.le_refl pos, hBnd := hPos }
-    else
-      .ok { val := lhs, next := pos, hLe := Nat.le_refl pos, hBnd := hPos }
-  termination_by (tokens.size - pos) * 20 + 4
-
-  private def parseUnary (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) : Except FunError (Res SExpr tokens pos) := do
-    if h : pos < tokens.size then
-      let tok := tokens[pos]
-      if tok.kind == .bang then
-        let pos1 := pos + 1
-        have h1 : pos1 <= tokens.size := by omega
-        let inner <- parseUnary tokens pos1 h1
-        .ok {
-          val := .not tok.loc inner.val
-          next := inner.next
-          hLe := by have := inner.hLe; omega
-          hBnd := inner.hBnd
-        }
-      else
-        parseAtom tokens pos hPos
-    else
-      parseAtom tokens pos hPos
-  termination_by (tokens.size - pos) * 20 + 3
-
-  private def parseAtom (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) :
-      Except FunError (Res SExpr tokens pos) := do
-    if h : pos < tokens.size then
-      let tok := tokens[pos]
-      match tok.kind with
-      | .intLit n =>
-        .ok {
-          val := .num tok.loc n
-          next := pos + 1
-          hLe := by omega
-          hBnd := by omega
-        }
-      | .kwTrue =>
-        .ok {
-          val := .boolLit tok.loc true
-          next := pos + 1
-          hLe := by omega
-          hBnd := by omega
-        }
-      | .kwFalse =>
-        .ok {
-          val := .boolLit tok.loc false
-          next := pos + 1
-          hLe := by omega
-          hBnd := by omega
-        }
-      | .kwIf =>
-        parseIf tokens pos hPos
-      | .lparen =>
-        let pos1 := pos + 1
-        have h1 : pos1 <= tokens.size := by omega
-        let inner <- parseExpr tokens pos1 h1
-        let (_, rp) <- expectKind tokens inner.next .rparen "`)`"
-        .ok {
-          val := inner.val
-          next := rp.val
-          hLe := by have := inner.hLe; have := rp.property.1; omega
-          hBnd := rp.property.2
-        }
-      | .ident name =>
-        if h1 : pos + 1 < tokens.size then
-          let tokNext := tokens[pos + 1]
-          if tokNext.kind == .lparen then
-            let posArgs := pos + 2
-            have hArgs : posArgs <= tokens.size := by omega
-            if hClose : posArgs < tokens.size then
-              if tokens[posArgs].kind == .rparen then
-                .ok {
-                  val := .call tok.loc name []
-                  next := posArgs + 1
-                  hLe := by omega
-                  hBnd := by omega
-                }
-              else
-                let argsRes <- parseCallParams tokens posArgs hArgs
-                let (_, rp) <- expectKind tokens argsRes.next .rparen "`)`"
-                .ok {
-                  val := .call tok.loc name argsRes.val
-                  next := rp.val
-                  hLe := by have := argsRes.hLe; have := rp.property.1; omega
-                  hBnd := rp.property.2
-                }
-            else
-              let msg := "expected argument or `)`"
-              .error (FunError.parse (peekAt tokens posArgs).loc msg)
-          else
-            .ok {
-              val := .var tok.loc name
-              next := pos + 1
-              hLe := by omega
-              hBnd := by omega
-            }
-        else
-          .ok {
-            val := .var tok.loc name
-            next := pos + 1
-            hLe := by omega
-            hBnd := by omega
-          }
-      | _ =>
-        let msg := s!"expected expression, found {tok.kind.describe}"
-        .error (FunError.parse tok.loc msg)
-    else
-      let msg := "expected expression, found end of file"
-      .error (FunError.parse (peekAt tokens pos).loc msg)
-  termination_by (tokens.size - pos) * 20 + 2
-
-  private def parseIf (tokens : Array Token) (pos : Nat)
-      (_hPos : pos <= tokens.size) :
-      Except FunError (Res SExpr tokens pos) := do
-    let (ifLoc, pIf) <- expectKind tokens pos .kwIf "`if`"
-    have _hCond : tokens.size - pIf.val < tokens.size - pos := by
-      have := pIf.property.1; omega
-    let cond <- parseExpr tokens pIf.val pIf.property.2
-    have _hThen : tokens.size - cond.next < tokens.size - pos := by
-      have := pIf.property.1; have := cond.hLe; omega
-    let thenBranch <- parseBlock tokens cond.next cond.hBnd
-    let (_, pElse) <- expectKind tokens thenBranch.next .kwElse "`else`"
-    have _hElse : tokens.size - pElse.val < tokens.size - pos := by
-      have := pIf.property.1
-      have := cond.hLe
-      have := thenBranch.hLe
-      have := pElse.property.1
-      omega
-    let elseBranch <-
-      if h : pElse.val < tokens.size then
-        if tokens[pElse.val].kind == .kwIf then
-          parseIf tokens pElse.val pElse.property.2
-        else
-          parseBlock tokens pElse.val pElse.property.2
-      else
-        parseBlock tokens pElse.val pElse.property.2
-    .ok {
-      val := .ifExpr ifLoc cond.val thenBranch.val elseBranch.val
-      next := elseBranch.next
-      hLe := by
-        have := pIf.property.1
-        have := cond.hLe
-        have := thenBranch.hLe
-        have := pElse.property.1
-        have := elseBranch.hLe
-        omega
-      hBnd := elseBranch.hBnd
-    }
-  termination_by (tokens.size - pos) * 20 + 1
-
-  private def parseCallArg (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) :
-      Except FunError (Res SCallArg tokens pos) := do
-    if h : pos < tokens.size then
-      let tok := tokens[pos]
-      if h2 : pos + 1 < tokens.size then
-        match tok.kind, tokens[pos + 1].kind with
-        | .ident name, .colon =>
-          let pos2 := pos + 2
-          have h2le : pos2 <= tokens.size := by omega
-          let e <- parseExpr tokens pos2 h2le
-          .ok {
-            val := { loc := tok.loc, name := some name, expr := e.val }
-            next := e.next
-            hLe := by have := e.hLe; omega
-            hBnd := e.hBnd
-          }
-        | _, _ =>
-          let e <- parseExpr tokens pos hPos
-          .ok {
-            val := { loc := e.val.loc, name := none, expr := e.val }
-            next := e.next
-            hLe := e.hLe
-            hBnd := e.hBnd
-          }
-      else
-        let e <- parseExpr tokens pos hPos
-        .ok {
-          val := { loc := e.val.loc, name := none, expr := e.val }
-          next := e.next
-          hLe := e.hLe
-          hBnd := e.hBnd
-        }
-    else
-      let msg := "expected argument, found end of file"
-      .error (FunError.parse (peekAt tokens pos).loc msg)
-  termination_by (tokens.size - pos) * 20 + 14
-
-  private def parseCallParams (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) :
-      Except FunError (Res (List SCallArg) tokens pos) := do
-    let first <- parseCallArg tokens pos hPos
-    have _h1 : tokens.size - first.next <= tokens.size - pos := by
-      have := first.hLe; omega
-    let tail <- parseCallParamsTail tokens first.next first.hBnd
-    .ok {
-      val := first.val :: tail.val
-      next := tail.next
-      hLe := Nat.le_trans first.hLe tail.hLe
-      hBnd := tail.hBnd
-    }
-  termination_by (tokens.size - pos) * 20 + 16
-
-  private def parseCallParamsTail (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) :
-      Except FunError (Res (List SCallArg) tokens pos) := do
-    if h : pos < tokens.size then
-      if tokens[pos].kind == .comma then
-        let pos1 := pos + 1
-        have h1 : pos1 <= tokens.size := by omega
-        if hClose : pos1 < tokens.size then
-          if tokens[pos1].kind == .rparen then
-            .ok { val := [], next := pos1, hLe := by omega, hBnd := h1 }
-          else
-            let nextArg <- parseCallArg tokens pos1 h1
-            have _hTerm : tokens.size - nextArg.next < tokens.size - pos := by
-              have := nextArg.hLe; omega
-            let rest <- parseCallParamsTail tokens nextArg.next nextArg.hBnd
-            .ok {
-              val := nextArg.val :: rest.val
-              next := rest.next
-              hLe := by have := nextArg.hLe; have := rest.hLe; omega
-              hBnd := rest.hBnd
-            }
-        else
-          .ok { val := [], next := pos1, hLe := by omega, hBnd := h1 }
-      else
-        .ok { val := [], next := pos, hLe := Nat.le_refl pos, hBnd := hPos }
-    else
-      .ok { val := [], next := pos, hLe := Nat.le_refl pos, hBnd := hPos }
-  termination_by (tokens.size - pos) * 20 + 15
-
-  private def parseBlockBody (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) :
-      Except FunError (Res SExpr tokens pos) := do
-    if h : pos < tokens.size then
-      let tok := tokens[pos]
-      if tok.kind == .kwLet then
-        let pos1 := pos + 1
-        let (_, name, pName) <- expectIdent tokens pos1 "variable name"
-        let (_, pColon) <- expectKind tokens pName.val .colon "`:`"
-        have _hTy : tokens.size - pColon.val < tokens.size - pos := by
-          have := pName.property.1
-          have := pColon.property.1
-          omega
-        let ty <- parseExpr tokens pColon.val pColon.property.2
-        let (_, pEq) <- expectKind tokens ty.next .eq "`=`"
-        have _hVal : tokens.size - pEq.val < tokens.size - pos := by
-          have := pName.property.1
-          have := pColon.property.1
-          have := ty.hLe
-          have := pEq.property.1
-          omega
-        let val <- parseExpr tokens pEq.val pEq.property.2
-        let (_, pSemi) <- expectKind tokens val.next .semi "`;`"
-        have _hTerm : tokens.size - pSemi.val < tokens.size - pos := by
-          have := pName.property.1
-          have := pColon.property.1
-          have := ty.hLe
-          have := pEq.property.1
-          have := val.hLe
-          have := pSemi.property.1
-          omega
-        let body <- parseBlockBody tokens pSemi.val pSemi.property.2
-        .ok {
-          val := .letIn tok.loc name ty.val val.val body.val
-          next := body.next
-          hLe := by
-            have := pName.property.1
-            have := pColon.property.1
-            have := ty.hLe
-            have := pEq.property.1
-            have := val.hLe
-            have := pSemi.property.1
-            have := body.hLe
-            omega
-          hBnd := body.hBnd
-        }
-      else
-        parseExpr tokens pos hPos
-    else
-      let msg := "expected block body expression"
-      .error (FunError.parse (peekAt tokens pos).loc msg)
-  termination_by (tokens.size - pos) * 20 + 17
-
-  private def parseBlock (tokens : Array Token) (pos : Nat)
-      (_hPos : pos <= tokens.size) :
-      Except FunError (Res SExpr tokens pos) := do
-    let (_, pOpen) <- expectKind tokens pos .lbrace "`{`"
-    have _hBody : tokens.size - pOpen.val < tokens.size - pos := by
-      have := pOpen.property.1; omega
-    let body <- parseBlockBody tokens pOpen.val pOpen.property.2
-    let (_, pClose) <- expectKind tokens body.next .rbrace "`}`"
-    .ok {
-      val := body.val
-      next := pClose.val
-      hLe := by
-        have := pOpen.property.1
-        have := body.hLe
-        have := pClose.property.1
-        omega
-      hBnd := pClose.property.2
-    }
-  termination_by (tokens.size - pos) * 20 + 18
-end
-
-private def parseParam (tokens : Array Token) (pos : Nat)
-    (_hPos : pos <= tokens.size) : Except FunError (Res SParam tokens pos) := do
-  let (loc, kind, posName) :
-      Prod Loc (Prod ParamKind { p : Nat // pos <= p }) :=
-    if h : pos < tokens.size then
-      let tok := tokens[pos]
-      match tok.kind with
-      | .kwComptime =>
-        (tok.loc, ParamKind.comptime, Subtype.mk (pos + 1) (by omega))
-      | .kwUsing =>
-        (tok.loc, ParamKind.using, Subtype.mk (pos + 1) (by omega))
-      | _           => (tok.loc, ParamKind.value, Subtype.mk pos (by omega))
-    else
-      ((peekAt tokens pos).loc, ParamKind.value, Subtype.mk pos (by omega))
-  let (nameLoc, name, pName) <- expectIdent tokens posName.val "parameter name"
-  let paramLoc := if kind == .value then nameLoc else loc
-  let (_, pColon) <- expectKind tokens pName.val .colon "`:`"
-  let ty <- parseExpr tokens pColon.val pColon.property.2
-  .ok {
-    val := { loc := paramLoc, kind, name, ty := ty.val }
-    next := ty.next
-    hLe := by
-      have := posName.property
-      have := pName.property.1
-      have := pColon.property.1
-      have := ty.hLe
-      omega
-    hBnd := ty.hBnd
-  }
-
-private def parseParamsTail (tokens : Array Token) (pos : Nat)
-    (hPos : pos <= tokens.size) :
-    Except FunError (Res (List SParam) tokens pos) := do
-  if h : pos < tokens.size then
-    if tokens[pos].kind == .comma then
-      let pos1 := pos + 1
-      if hClose : pos1 < tokens.size then
-        if tokens[pos1].kind == .rparen then
-          .ok { val := [], next := pos1, hLe := by omega, hBnd := by omega }
-        else
-          let p <- parseParam tokens pos1 (by omega)
-          have _hTerm : tokens.size - p.next < tokens.size - pos := by
-            have := p.hLe; omega
-          let rest <- parseParamsTail tokens p.next p.hBnd
-          .ok {
-            val := p.val :: rest.val
-            next := rest.next
-            hLe := by have := p.hLe; have := rest.hLe; omega
-            hBnd := rest.hBnd
-          }
-      else
-        .ok { val := [], next := pos1, hLe := by omega, hBnd := by omega }
-    else
-      .ok { val := [], next := pos, hLe := Nat.le_refl pos, hBnd := hPos }
-  else
-    .ok { val := [], next := pos, hLe := Nat.le_refl pos, hBnd := hPos }
+      let item <- elem c.next (by have := c.hLt; omega) c.hBnd
+      have _hTerm : tokens.size - item.next < tokens.size - pos := by
+        have := c.hLt; have := c.hBnd; have := item.hLe; omega
+      let rest <- parseCommaListTail tokens start item.next
+        (by have := c.hLt; have := item.hLe; omega) item.hBnd elem
+      .ok (rest.lift (by have := c.hLt; have := item.hLe; omega)
+        |>.map (fun xs => item.val :: xs))
+  | none =>
+    .ok (Res.pure [] pos hPos)
 termination_by tokens.size - pos
 
-private def parseParams (tokens : Array Token) (pos : Nat)
-    (hPos : pos <= tokens.size) :
-    Except FunError (Res (List SParam) tokens pos) := do
-  if h : pos < tokens.size then
-    if tokens[pos].kind == .rparen then
-      .ok { val := [], next := pos, hLe := Nat.le_refl pos, hBnd := hPos }
+private def parseCommaList {A : Type} (tokens : Array Token) (start : Nat)
+    (hStart : start <= tokens.size) (emptyErr : String)
+    (elem : (p : Nat) -> start <= p -> p <= tokens.size ->
+      Except FunError (Res A tokens p)) :
+    Except FunError (Res (List A) tokens start) := do
+  if h : start < tokens.size then
+    if tokens[start].kind == .rparen then
+      .ok (Res.pure [] start hStart)
     else
-      let first <- parseParam tokens pos hPos
-      let rest <- parseParamsTail tokens first.next first.hBnd
+      let first <- elem start (Nat.le_refl start) hStart
+      let rest <- parseCommaListTail tokens start first.next first.hLe
+        first.hBnd (fun p hGt hp => elem p (Nat.le_of_lt hGt) hp)
       .ok {
         val := first.val :: rest.val
         next := rest.next
@@ -641,51 +202,281 @@ private def parseParams (tokens : Array Token) (pos : Nat)
         hBnd := rest.hBnd
       }
   else
-    .error (FunError.parse (peekAt tokens pos).loc "expected parameter or `)`")
+    .error (FunError.parse (peekAt tokens start).loc emptyErr)
+
+-- Precedence-ranked mutual recursion over `(tokens.size - pos, rank)`,
+-- without fuel.
+mutual
+  private def parseExpr (tokens : Array Token) (pos : Nat)
+      (hPos : pos <= tokens.size) : Except FunError (Adv SExpr tokens pos) :=
+    parsePrec tokens pos hPos .or
+  termination_by (tokens.size - pos, 14)
+  decreasing_by exact Prod.Lex.right _ (by decide)
+
+  private def parsePrec (tokens : Array Token) (pos : Nat)
+      (hPos : pos <= tokens.size) (lvl : Prec) :
+      Except FunError (Adv SExpr tokens pos) := do
+    if hU : lvl == .unary then
+      parseUnary tokens pos hPos
+    else if hC : lvl == .cmp then
+      let first <- parsePrec tokens pos hPos .add
+      match consumeMap? tokens first.next cmpOpOfKind with
+      | some op =>
+        let rhs <- parsePrec tokens op.next op.hBnd .add
+        let nextTok := peekAt tokens rhs.next
+        if (cmpOpOfKind nextTok.kind).isSome then
+          .error (FunError.parse nextTok.loc
+            "comparison operators cannot be chained")
+        else
+          .ok (rhs.liftAdv (by have := first.hLt; have := op.hLt; omega)
+            |>.map (.bin first.val.loc op.val.val first.val))
+      | none =>
+        .ok first
+    else
+      let first <- parsePrec tokens pos hPos lvl.next
+      let tail <- parseBinTail tokens first.next first.hBnd lvl first.val
+      .ok (Adv.lift first.hLt tail)
+  termination_by (tokens.size - pos, lvl.rank * 2 + 3)
+  decreasing_by
+    . apply Prod.Lex.right
+      cases lvl <;> simp_all [Prec.rank]
+    . apply Prod.Lex.right
+      cases lvl <;> simp_all [Prec.rank]
+    . apply Prod.Lex.left
+      have := first.hLt; have := op.hLt; have := op.hBnd; omega
+    . apply Prod.Lex.right
+      have hLt := Prec.next_rank_lt hU hC
+      omega
+    . apply Prod.Lex.left
+      have := first.hLt; have := first.hBnd; omega
+
+  private def parseBinTail (tokens : Array Token) (pos : Nat)
+      (hPos : pos <= tokens.size) (lvl : Prec) (lhs : SExpr) :
+      Except FunError (Res SExpr tokens pos) := do
+    match consumeMap? tokens pos (binOpForLevel lvl) with
+    | some op =>
+      let rhs <- parsePrec tokens op.next op.hBnd lvl.next
+      let combined := SExpr.bin lhs.loc op.val.val lhs rhs.val
+      let rest <- parseBinTail tokens rhs.next rhs.hBnd lvl combined
+      .ok (rest.lift (by have := op.hLt; have := rhs.hLt; omega))
+    | none =>
+      .ok (Res.pure lhs pos hPos)
+  termination_by (tokens.size - pos, lvl.rank * 2 + 2)
+  decreasing_by
+    all_goals apply Prod.Lex.left
+    . have := op.hLt; have := op.hBnd; omega
+    . have := op.hLt; have := rhs.hLt; have := rhs.hBnd; omega
+
+  private def parseUnary (tokens : Array Token) (pos : Nat)
+      (hPos : pos <= tokens.size) : Except FunError (Adv SExpr tokens pos) := do
+    match consumeKind? tokens pos .bang with
+    | some bang =>
+      let inner <- parseUnary tokens bang.next bang.hBnd
+      .ok (inner.liftAdv (Nat.le_of_lt bang.hLt) |>.map (.not bang.val))
+    | none =>
+      parseAtom tokens pos hPos
+  termination_by (tokens.size - pos, 2)
+  decreasing_by
+    . apply Prod.Lex.left
+      have := bang.hLt; have := bang.hBnd; omega
+    . exact Prod.Lex.right _ (by omega)
+
+  private def parseAtom (tokens : Array Token) (pos : Nat)
+      (hPos : pos <= tokens.size) : Except FunError (Adv SExpr tokens pos) := do
+    if h : pos < tokens.size then
+      let tok := tokens[pos]
+      match tok.kind with
+      | .intLit n =>
+        .ok { val := .num tok.loc n, next := pos + 1,
+              hLt := by omega, hBnd := by omega }
+      | .kwTrue =>
+        .ok { val := .boolLit tok.loc true, next := pos + 1,
+              hLt := by omega, hBnd := by omega }
+      | .kwFalse =>
+        .ok { val := .boolLit tok.loc false, next := pos + 1,
+              hLt := by omega, hBnd := by omega }
+      | .kwIf =>
+        parseIf tokens pos hPos
+      | .lparen =>
+        let inner <- parseExpr tokens (pos + 1) (by omega)
+        let rp <- expectKind tokens inner.next .rparen "`)`"
+        .ok (rp.liftAdv (by have := inner.hLt; omega) |>.map fun _ => inner.val)
+      | .ident name =>
+        match consumeKind? tokens (pos + 1) .lparen with
+        | some lp =>
+          let args <- parseCommaList tokens lp.next lp.hBnd
+            "expected argument or `)`" fun p _hLe hp =>
+              (parseCallArg tokens p hp).map Adv.toRes
+          let rp <- expectKind tokens args.next .rparen "`)`"
+          .ok (rp.liftAdv (by have := lp.hLt; have := args.hLe; omega)
+            |>.map fun _ => .call tok.loc name args.val)
+        | none =>
+          .ok { val := .var tok.loc name, next := pos + 1,
+                hLt := by omega, hBnd := by omega }
+      | _ =>
+        let msg := s!"expected expression, found {tok.kind.describe}"
+        .error (FunError.parse tok.loc msg)
+    else
+      let msg := "expected expression, found end of file"
+      .error (FunError.parse (peekAt tokens pos).loc msg)
+  termination_by (tokens.size - pos, 1)
+  decreasing_by
+    . exact Prod.Lex.right _ (by omega)
+    . apply Prod.Lex.left; omega
+    . apply Prod.Lex.left; have := lp.hLt; omega
+
+  private def parseIf (tokens : Array Token) (pos : Nat)
+      (_hPos : pos <= tokens.size) :
+      Except FunError (Adv SExpr tokens pos) := do
+    let ifTok <- expectKind tokens pos .kwIf "`if`"
+    let cond <- parseExpr tokens ifTok.next ifTok.hBnd
+    let thenBranch <- parseBlock tokens cond.next cond.hBnd
+    let pElse <- expectKind tokens thenBranch.next .kwElse "`else`"
+    let elseBranch <-
+      if (peekAt tokens pElse.next).kind == .kwIf then
+        parseIf tokens pElse.next pElse.hBnd
+      else
+        parseBlock tokens pElse.next pElse.hBnd
+    .ok (elseBranch.liftAdv (by
+        have := ifTok.hLt; have := cond.hLt
+        have := thenBranch.hLt; have := pElse.hLt; omega)
+      |>.map (.ifExpr ifTok.val cond.val thenBranch.val))
+  termination_by (tokens.size - pos, 0)
+  decreasing_by
+    all_goals apply Prod.Lex.left
+    . have := ifTok.hLt; have := ifTok.hBnd; omega
+    . have := ifTok.hLt; have := cond.hLt; have := cond.hBnd; omega
+    . have := ifTok.hLt; have := cond.hLt
+      have := thenBranch.hLt; have := pElse.hLt; have := pElse.hBnd; omega
+    . have := ifTok.hLt; have := cond.hLt
+      have := thenBranch.hLt; have := pElse.hLt; have := pElse.hBnd; omega
+
+  private def parseCallArg (tokens : Array Token) (pos : Nat)
+      (hPos : pos <= tokens.size) :
+      Except FunError (Adv SCallArg tokens pos) := do
+    if h : pos < tokens.size then
+      let tok := tokens[pos]
+      let named? : Option (Adv String tokens (pos + 1)) :=
+        match tok.kind with
+        | .ident name =>
+          (consumeKind? tokens (pos + 1) .colon).map (fun r =>
+            r.map fun _ => name)
+        | _ => none
+      match named? with
+      | some n =>
+        let e <- parseExpr tokens n.next n.hBnd
+        .ok (e.liftAdv (by have := n.hLt; omega) |>.map fun expr =>
+          { loc := tok.loc, name := some n.val, expr })
+      | none =>
+        let e <- parseExpr tokens pos hPos
+        .ok (e.map fun expr => { loc := expr.loc, name := none, expr })
+    else
+      let msg := "expected argument, found end of file"
+      .error (FunError.parse (peekAt tokens pos).loc msg)
+  termination_by (tokens.size - pos, 15)
+  decreasing_by
+    . apply Prod.Lex.left; have := n.hLt; have := n.hBnd; omega
+    . exact Prod.Lex.right _ (by omega)
+
+  private def parseBlockBody (tokens : Array Token) (pos : Nat)
+      (hPos : pos <= tokens.size) :
+      Except FunError (Adv SExpr tokens pos) := do
+    match consumeKind? tokens pos .kwLet with
+    | some kw =>
+      let nameTok <- expectIdent tokens kw.next "variable name"
+      let pColon <- expectKind tokens nameTok.next .colon "`:`"
+      let ty <- parseExpr tokens pColon.next pColon.hBnd
+      let pEq <- expectKind tokens ty.next .eq "`=`"
+      let val <- parseExpr tokens pEq.next pEq.hBnd
+      let pSemi <- expectKind tokens val.next .semi "`;`"
+      let body <- parseBlockBody tokens pSemi.next pSemi.hBnd
+      .ok (body.liftAdv (by
+          have := kw.hLt; have := nameTok.hLt; have := pColon.hLt
+          have := ty.hLt; have := pEq.hLt; have := val.hLt
+          have := pSemi.hLt; omega)
+        |>.map (.letIn kw.val nameTok.val.val ty.val val.val))
+    | none =>
+      if h : pos < tokens.size then
+        parseExpr tokens pos hPos
+      else
+        let msg := "expected block body expression"
+        .error (FunError.parse (peekAt tokens pos).loc msg)
+  termination_by (tokens.size - pos, 16)
+  decreasing_by
+    . apply Prod.Lex.left
+      have := kw.hLt; have := nameTok.hLt
+      have := pColon.hLt; have := pColon.hBnd; omega
+    . apply Prod.Lex.left
+      have := kw.hLt; have := nameTok.hLt; have := pColon.hLt
+      have := ty.hLt; have := pEq.hLt; have := pEq.hBnd; omega
+    . apply Prod.Lex.left
+      have := kw.hLt; have := nameTok.hLt; have := pColon.hLt
+      have := ty.hLt; have := pEq.hLt; have := val.hLt
+      have := pSemi.hLt; have := pSemi.hBnd; omega
+    . exact Prod.Lex.right _ (by omega)
+
+  private def parseBlock (tokens : Array Token) (pos : Nat)
+      (_hPos : pos <= tokens.size) :
+      Except FunError (Adv SExpr tokens pos) := do
+    let pOpen <- expectKind tokens pos .lbrace "`{`"
+    let body <- parseBlockBody tokens pOpen.next pOpen.hBnd
+    let pClose <- expectKind tokens body.next .rbrace "`}`"
+    .ok (pClose.liftAdv (by have := pOpen.hLt; have := body.hLt; omega)
+      |>.map fun _ => body.val)
+  termination_by (tokens.size - pos, 17)
+  decreasing_by
+    apply Prod.Lex.left
+    have := pOpen.hLt; have := pOpen.hBnd; omega
+end
+
+private def paramKind? : TokenKind -> Option ParamKind
+  | .kwComptime => some .comptime
+  | .kwUsing    => some .using
+  | _           => none
+
+private def parseParam (tokens : Array Token) (pos : Nat)
+    (hPos : pos <= tokens.size) : Except FunError (Adv SParam tokens pos) := do
+  let modRes : Res (Option (TokVal ParamKind)) tokens pos :=
+    match consumeMap? tokens pos paramKind? with
+    | some m => m.toRes.map some
+    | none   => Res.pure none pos hPos
+  let nameTok <- expectIdent tokens modRes.next "parameter name"
+  let (paramLoc, kind) := match modRes.val with
+    | some m => (m.loc, m.val)
+    | none   => (nameTok.val.loc, ParamKind.value)
+  let pColon <- expectKind tokens nameTok.next .colon "`:`"
+  let ty <- parseExpr tokens pColon.next pColon.hBnd
+  .ok (ty.liftAdv (by
+      have := modRes.hLe; have := nameTok.hLt; have := pColon.hLt; omega)
+    |>.map fun tyExpr =>
+      { loc := paramLoc, kind, name := nameTok.val.val, ty := tyExpr })
 
 private def parseFunction (tokens : Array Token) (pos : Nat)
-    (_hPos : pos <= tokens.size) : Except FunError (Res SFunc tokens pos) := do
-  let tok := peekAt tokens pos
-  let (loc, isExposed, pFun) :
-      Prod Loc
-        (Prod Bool { p : Nat // And (pos < p) (p <= tokens.size) }) <-
-    if tok.kind == .kwExpose then
-      let (_, pf) <- expectKind tokens (pos + 1) .kwFun "`fun`"
-      .ok (tok.loc, true,
-        Subtype.mk pf.val
-          (And.intro (by have := pf.property.1; omega) pf.property.2))
-    else
-      let (fLoc, pf) <- expectKind tokens pos .kwFun "`fun`"
-      .ok (fLoc, false, pf)
-  let (_, name, pName) <- expectIdent tokens pFun.val "function name"
-  let (_, pLP) <- expectKind tokens pName.val .lparen "`(`"
-  let params <- parseParams tokens pLP.val pLP.property.2
-  let (_, pRP) <- expectKind tokens params.next .rparen "`)`"
-  let (_, pArrow) <- expectKind tokens pRP.val .arrow "`->`"
-  let retTy <- parseExpr tokens pArrow.val pArrow.property.2
+    (_hPos : pos <= tokens.size) : Except FunError (Adv SFunc tokens pos) := do
+  let exp? := consumeKind? tokens pos .kwExpose
+  let (loc, isExposed, fTok) <- match exp? with
+    | some e => do
+      let f <- expectKind tokens e.next .kwFun "`fun`"
+      .ok (e.val, true, f.liftAdv (Nat.le_of_lt e.hLt))
+    | none => do
+      let f <- expectKind tokens pos .kwFun "`fun`"
+      .ok (f.val, false, f)
+  let nameTok <- expectIdent tokens fTok.next "function name"
+  let pLP <- expectKind tokens nameTok.next .lparen "`(`"
+  let params <- parseCommaList tokens pLP.next pLP.hBnd
+    "expected parameter or `)`" fun p _hLe hp =>
+      (parseParam tokens p hp).map Adv.toRes
+  let pRP <- expectKind tokens params.next .rparen "`)`"
+  let pArrow <- expectKind tokens pRP.next .arrow "`->`"
+  let retTy <- parseExpr tokens pArrow.next pArrow.hBnd
   let body <- parseBlock tokens retTy.next retTy.hBnd
-  .ok {
-    val := {
-      loc
-      isExposed
-      name
-      params := params.val
-      retTy := retTy.val
-      body := body.val
-    }
-    next := body.next
-    hLe := by
-      have := pFun.property.1
-      have := pName.property.1
-      have := pLP.property.1
-      have := params.hLe
-      have := pRP.property.1
-      have := pArrow.property.1
-      have := retTy.hLe
-      have := body.hLe
-      omega
-    hBnd := body.hBnd
-  }
+  .ok (body.liftAdv (by
+      have := fTok.hLt; have := nameTok.hLt; have := pLP.hLt
+      have := params.hLe; have := pRP.hLt; have := pArrow.hLt
+      have := retTy.hLt; omega)
+    |>.map fun bodyExpr =>
+      { loc, isExposed, name := nameTok.val.val, params := params.val,
+        retTy := retTy.val, body := bodyExpr })
 
 private def parseFunctionsTail (tokens : Array Token) (pos : Nat)
     (hPos : pos <= tokens.size) : Except FunError (List SFunc) := do
@@ -694,13 +485,10 @@ private def parseFunctionsTail (tokens : Array Token) (pos : Nat)
   | .eof => .ok []
   | .kwFun | .kwExpose =>
     let f <- parseFunction tokens pos hPos
-    if hAdv : pos < f.next then
-      have _hTerm : tokens.size - f.next < tokens.size - pos := by
-        have := f.hBnd; omega
-      let rest <- parseFunctionsTail tokens f.next f.hBnd
-      .ok (f.val :: rest)
-    else
-      .error (FunError.parse tok.loc "internal parser error")
+    have _hTerm : tokens.size - f.next < tokens.size - pos := by
+      have := f.hLt; have := f.hBnd; omega
+    let rest <- parseFunctionsTail tokens f.next f.hBnd
+    .ok (f.val :: rest)
   | _ =>
     let msg :=
       s!"expected `fun`, `expose`, or end of file, found {tok.kind.describe}"

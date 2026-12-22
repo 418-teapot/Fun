@@ -8,6 +8,8 @@ public inductive ErrorKind where
   | lex
   | parse
   | elabErr
+  | core
+  | lower
   deriving Repr, BEq, DecidableEq, Inhabited
 
 namespace ErrorKind
@@ -16,6 +18,8 @@ namespace ErrorKind
   | .lex     => "lex"
   | .parse   => "parse"
   | .elabErr => "elab"
+  | .core    => "core"
+  | .lower   => "lower"
 
 public instance : ToString ErrorKind where
   toString := label
@@ -38,6 +42,12 @@ namespace FunError
 
 @[expose] public def elabError (loc : Loc) (message : String) : FunError :=
   { kind := .elabErr, loc, message }
+
+@[expose] public def core (loc : Loc) (message : String) : FunError :=
+  { kind := .core, loc, message }
+
+@[expose] public def lower (loc : Loc) (message : String) : FunError :=
+  { kind := .lower, loc, message }
 
 public def format (err : FunError) : String :=
   s!"{err.loc}: {err.kind} error: {err.message}"

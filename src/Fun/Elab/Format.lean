@@ -1,0 +1,124 @@
+module
+
+public import Fun.Elab.Context
+
+namespace Fun.Elab
+
+open Fun.Core
+
+private def coreBinOpName : CoreBinOp -> String
+  | .wrappingAdd => "wrapping_add"
+  | .checkedAdd  => "checked_add"
+  | .checkedDiv  => "checked_div"
+  | .eq          => "eq"
+  | .ne          => "ne"
+  | .lt          => "lt"
+  | .le          => "le"
+
+namespace ElabCtx
+
+mutual
+  private def formatNeutral (fuel : Nat) (ctx : ElabCtx) : Neutral -> String
+    | .var varLvl =>
+      if varLvl < ctx.lvl then
+        let ix := ctx.lvl - varLvl - 1
+        match ctx.locals[ix]? with
+        | some b => b.name
+        | none => s!"#{varLvl}"
+      else
+        s!"#{varLvl}"
+    | .defRef id =>
+      match ctx.prog.defs[id]? with
+      | some d => d.name
+      | none => s!"def#{id}"
+    | .app fn arg =>
+      match fuel with
+      | 0 => "<term>"
+      | fuel + 1 =>
+        s!"({formatNeutral fuel ctx fn} {formatValAux fuel ctx arg})"
+    | .primBin op l r _ =>
+      let opName := coreBinOpName op
+      match fuel with
+      | 0 => opName
+      | fuel + 1 =>
+        s!"({opName} {formatValAux fuel ctx l} {formatValAux fuel ctx r})"
+    | .unitRec _ scrut body =>
+      match fuel with
+      | 0 => "unit_rec"
+      | fuel + 1 =>
+        let sStr := formatNeutral fuel ctx scrut
+        let bStr := formatValAux fuel ctx body
+        s!"(unit_rec {sStr} {bStr})"
+    | .boolRec _ scrut thenBranch elseBranch =>
+      match fuel with
+      | 0 => "bool_rec"
+      | fuel + 1 =>
+        let sStr := formatNeutral fuel ctx scrut
+        let tStr := formatValAux fuel ctx thenBranch
+        let eStr := formatValAux fuel ctx elseBranch
+        s!"(bool_rec {sStr} {tStr} {eStr})"
+    | .neverRec _ scrut =>
+      match fuel with
+      | 0 => "never_rec"
+      | fuel + 1 =>
+        s!"(never_rec {formatNeutral fuel ctx scrut})"
+    | .trapAbort reason _ => s!"(trap {reason.dump})"
+    | .fst _ _ p =>
+      match fuel with
+      | 0 => "fst"
+      | fuel + 1 => s!"(fst {formatNeutral fuel ctx p})"
+    | .snd _ _ p =>
+      match fuel with
+      | 0 => "snd"
+      | fuel + 1 => s!"(snd {formatNeutral fuel ctx p})"
+    | .lower v =>
+      match fuel with
+      | 0 => "lower"
+      | fuel + 1 => s!"(lower {formatNeutral fuel ctx v})"
+  termination_by fuel
+
+  private def formatValAux (fuel : Nat) (ctx : ElabCtx) : Val -> String
+    | .space 0 => "Type"
+    | .space n => s!"Space {n}"
+    | .cap => "Cap"
+    | .u64Ty => "u64"
+    | .unitTy => "unit"
+    | .unitLit => "()"
+    | .boolTy => "bool"
+    | .boolLit true => "true"
+    | .boolLit false => "false"
+    | .neverTy => "never"
+    | .capRef id =>
+      match ctx.prog.caps[id]? with
+      | some c => c.name
+      | none => s!"Cap#{id}"
+    | .pi _ _ _ _ => "<pi>"
+    | .lam _ => "<lam>"
+    | .u64Lit n => s!"{n.toNat}"
+    | .sigma _ _ _ _ => "<sigma>"
+    | .pair _ _ a b =>
+      match fuel with
+      | 0 => "<pair>"
+      | fuel + 1 =>
+        s!"({formatValAux fuel ctx a}, {formatValAux fuel ctx b})"
+    | .liftTy delta ty =>
+      match fuel with
+      | 0 => "<liftTy>"
+      | fuel + 1 => s!"(Lift {delta} {formatValAux fuel ctx ty})"
+    | .lift v =>
+      match fuel with
+      | 0 => "<lift>"
+      | fuel + 1 => s!"(lift {formatValAux fuel ctx v})"
+    | .neu n =>
+      match fuel with
+      | 0 => "<term>"
+      | fuel + 1 => formatNeutral fuel ctx n
+  termination_by fuel
+end
+
+public def formatVal (ctx : ElabCtx) (v : Val) : String :=
+  formatValAux 32 ctx v
+
+end ElabCtx
+
+end Fun.Elab

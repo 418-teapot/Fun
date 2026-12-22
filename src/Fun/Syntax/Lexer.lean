@@ -104,125 +104,57 @@ private def advanceChar (c : Char) (loc : Loc) : Loc :=
   else
     { offset := loc.offset + 1, line := loc.line, col := loc.col + 1 }
 
-private def skipLineComment (chars : Array Char) (idx : Nat) (loc : Loc) :
-    Prod Nat Loc :=
+private structure Scan (A : Type) (start : Nat) where
+  val : A
+  idx : Nat
+  loc : Loc
+  hLe : start <= idx
+
+private def skipLineComment (chars : Array Char) (start : Nat) (idx : Nat)
+    (hStart : start <= idx) (loc : Loc) : Scan Unit start :=
   if h : idx < chars.size then
     let c := chars[idx]
     let loc' := advanceChar c loc
     if c == '\n' then
-      (idx + 1, loc')
+      { val := (), idx := idx + 1, loc := loc', hLe := by omega }
     else
-      skipLineComment chars (idx + 1) loc'
+      skipLineComment chars start (idx + 1) (by omega) loc'
   else
-    (idx, loc)
+    { val := (), idx, loc, hLe := hStart }
 termination_by chars.size - idx
 
-private theorem skipLineComment_ge (chars : Array Char) (idx : Nat)
-    (loc : Loc) : idx <= (skipLineComment chars idx loc).1 := by
-  unfold skipLineComment
-  split
-  . dsimp only
-    split
-    . simp
-    . have ih := skipLineComment_ge chars (idx + 1) (advanceChar chars[idx] loc)
-      omega
-  . exact Nat.le_refl idx
-termination_by chars.size - idx
-
-private def skipWsAndComments (chars : Array Char) (idx : Nat) (loc : Loc) :
-    Prod Nat Loc :=
+private def skipWsAndComments (chars : Array Char) (start : Nat) (idx : Nat)
+    (hStart : start <= idx) (loc : Loc) : Scan Unit start :=
   if h : idx < chars.size then
     let c := chars[idx]
     if isSpace c then
-      skipWsAndComments chars (idx + 1) (advanceChar c loc)
+      skipWsAndComments chars start (idx + 1) (by omega) (advanceChar c loc)
     else if hSlash : c == '/' && idx + 1 < chars.size then
       if chars[idx + 1]'(by simp_all) == '/' then
-        have hGe := skipLineComment_ge chars (idx + 2)
-          (advanceChar '/' (advanceChar '/' loc))
-        let c1 := skipLineComment chars (idx + 2)
-          (advanceChar '/' (advanceChar '/' loc))
-        skipWsAndComments chars c1.1 c1.2
-      else
-        (idx, loc)
-    else
-      (idx, loc)
-  else
-    (idx, loc)
-termination_by chars.size - idx
-
-private theorem skipWsAndComments_ge (chars : Array Char) (idx : Nat)
-    (loc : Loc) : idx <= (skipWsAndComments chars idx loc).1 := by
-  unfold skipWsAndComments
-  split
-  . dsimp only
-    split
-    . have ih :=
-        skipWsAndComments_ge chars (idx + 1) (advanceChar chars[idx] loc)
-      omega
-    . split
-      . split
-        . have hc1 := skipLineComment_ge chars (idx + 2)
+        let { idx := idx1, loc := loc1, hLe := h1, .. } :=
+          skipLineComment chars (idx + 2) (idx + 2) (Nat.le_refl _)
             (advanceChar '/' (advanceChar '/' loc))
-          have ih := skipWsAndComments_ge chars
-            (skipLineComment chars (idx + 2)
-              (advanceChar '/' (advanceChar '/' loc))).1
-            (skipLineComment chars (idx + 2)
-              (advanceChar '/' (advanceChar '/' loc))).2
-          omega
-        . exact Nat.le_refl idx
-      . exact Nat.le_refl idx
-  . exact Nat.le_refl idx
+        skipWsAndComments chars start idx1 (by omega) loc1
+      else
+        { val := (), idx, loc, hLe := hStart }
+    else
+      { val := (), idx, loc, hLe := hStart }
+  else
+    { val := (), idx, loc, hLe := hStart }
 termination_by chars.size - idx
 
-private def readDigits (chars : Array Char) (idx : Nat) (loc : Loc)
-    (acc : Nat) : Prod Nat (Prod Nat Loc) :=
+private def scanWhile {A : Type} (chars : Array Char) (start : Nat) (idx : Nat)
+    (hStart : start <= idx) (loc : Loc) (pred : Char -> Bool)
+    (step : A -> Char -> A) (acc : A) : Scan A start :=
   if h : idx < chars.size then
     let c := chars[idx]
-    if isDigit c then
-      let d := c.toNat - '0'.toNat
-      readDigits chars (idx + 1) (advanceChar c loc) (acc * 10 + d)
+    if pred c then
+      scanWhile chars start (idx + 1) (by omega) (advanceChar c loc)
+        pred step (step acc c)
     else
-      (idx, acc, loc)
+      { val := acc, idx, loc, hLe := hStart }
   else
-    (idx, acc, loc)
-termination_by chars.size - idx
-
-private theorem readDigits_ge (chars : Array Char) (idx : Nat) (loc : Loc)
-    (acc : Nat) : idx <= (readDigits chars idx loc acc).1 := by
-  unfold readDigits
-  split
-  . dsimp only
-    split
-    . have ih := readDigits_ge chars (idx + 1) (advanceChar chars[idx] loc)
-        (acc * 10 + (chars[idx].toNat - '0'.toNat))
-      omega
-    . exact Nat.le_refl idx
-  . exact Nat.le_refl idx
-termination_by chars.size - idx
-
-private def readIdent (chars : Array Char) (idx : Nat) (loc : Loc)
-    (acc : String) : Prod Nat (Prod String Loc) :=
-  if h : idx < chars.size then
-    let c := chars[idx]
-    if isIdentCont c then
-      readIdent chars (idx + 1) (advanceChar c loc) (acc.push c)
-    else
-      (idx, acc, loc)
-  else
-    (idx, acc, loc)
-termination_by chars.size - idx
-
-private theorem readIdent_ge (chars : Array Char) (idx : Nat) (loc : Loc)
-    (acc : String) : idx <= (readIdent chars idx loc acc).1 := by
-  unfold readIdent
-  split
-  . dsimp only
-    split
-    . have ih := readIdent_ge chars (idx + 1) (advanceChar chars[idx] loc)
-        (acc.push chars[idx])
-      omega
-    . exact Nat.le_refl idx
-  . exact Nat.le_refl idx
+    { val := acc, idx, loc, hLe := hStart }
 termination_by chars.size - idx
 
 private def keywordOrIdent (s : String) : TokenKind :=
@@ -238,125 +170,80 @@ private def keywordOrIdent (s : String) : TokenKind :=
   | "expose"   => .kwExpose
   | _          => .ident s
 
+private def singleCharKind? : Char -> Option TokenKind
+  | '(' => some .lparen
+  | ')' => some .rparen
+  | '{' => some .lbrace
+  | '}' => some .rbrace
+  | ',' => some .comma
+  | ';' => some .semi
+  | '+' => some .plus
+  | '/' => some .slash
+  | ':' => some .colon
+  | _   => none
+
+private def twoCharOp (chars : Array Char) (idx : Nat) (loc nextLoc : Loc)
+    (c1 c2 : Char) (k2 : TokenKind) (k1? : Option TokenKind) :
+    Except FunError (Scan Token (idx + 1)) :=
+  let next? := if h2 : idx + 1 < chars.size then some chars[idx + 1] else none
+  if next? == some c2 then
+    .ok { val := { kind := k2, loc }, idx := idx + 2,
+          loc := advanceChar c2 nextLoc, hLe := by omega }
+  else
+    match k1?, next? with
+    | some k1, _ =>
+      .ok { val := { kind := k1, loc }, idx := idx + 1,
+            loc := nextLoc, hLe := Nat.le_refl _ }
+    | none, some _ =>
+      .error (FunError.lex loc
+        s!"unexpected character `{c1}` (expected `{c1}{c2}`)")
+    | none, none =>
+      .error (FunError.lex loc
+        s!"unexpected character `{c1}` at end of input")
+
+private def lexSymbol (chars : Array Char) (idx : Nat) (loc : Loc)
+    (c : Char) : Except FunError (Scan Token (idx + 1)) :=
+  let nextLoc := advanceChar c loc
+  match singleCharKind? c with
+  | some kind =>
+    .ok { val := { kind, loc }, idx := idx + 1,
+          loc := nextLoc, hLe := Nat.le_refl _ }
+  | none =>
+    let op := fun c2 k2 k1? => twoCharOp chars idx loc nextLoc c c2 k2 k1?
+    match c with
+    | '=' => op '=' .eqeq   (some .eq)
+    | '!' => op '=' .bangEq (some .bang)
+    | '<' => op '=' .le     (some .lt)
+    | '>' => op '=' .ge     (some .gt)
+    | '&' => op '&' .andAnd none
+    | '|' => op '|' .orOr   none
+    | '-' => op '>' .arrow  none
+    | _   => .error (FunError.lex loc s!"unexpected character `{c}`")
+
 private def lexLoop (chars : Array Char) (idx0 : Nat) (loc0 : Loc)
-    (acc : Array Token) : Except FunError (Array Token) :=
-  match hEq : skipWsAndComments chars idx0 loc0 with
-  | (idx, loc) =>
-    have hS : idx0 <= idx := by
-      have hGe := skipWsAndComments_ge chars idx0 loc0
-      rw [hEq] at hGe
-      exact hGe
-    if h : idx < chars.size then
-      let c := chars[idx]
-      if isDigit c then
-        match hR : readDigits chars idx loc 0 with
-        | (idx', val, loc') =>
-          if hAdv : idx < idx' then
-            lexLoop chars idx' loc' (acc.push { kind := .intLit val, loc })
-          else
-            .error (FunError.lex loc "internal lexer error on integer literal")
-      else if isIdentStart c then
-        match hR : readIdent chars idx loc "" with
-        | (idx', name, loc') =>
-          if hAdv : idx < idx' then
-            let kind := keywordOrIdent name
-            lexLoop chars idx' loc' (acc.push { kind, loc })
-          else
-            .error (FunError.lex loc "internal lexer error on identifier")
-      else
-        let nextLoc := advanceChar c loc
-        match c with
-        | '(' =>
-          lexLoop chars (idx + 1) nextLoc (acc.push { kind := .lparen, loc })
-        | ')' =>
-          lexLoop chars (idx + 1) nextLoc (acc.push { kind := .rparen, loc })
-        | '{' =>
-          lexLoop chars (idx + 1) nextLoc (acc.push { kind := .lbrace, loc })
-        | '}' =>
-          lexLoop chars (idx + 1) nextLoc (acc.push { kind := .rbrace, loc })
-        | ',' =>
-          lexLoop chars (idx + 1) nextLoc (acc.push { kind := .comma, loc })
-        | ';' =>
-          lexLoop chars (idx + 1) nextLoc (acc.push { kind := .semi, loc })
-        | '=' =>
-          if h2 : idx + 1 < chars.size then
-            if chars[idx + 1] == '=' then
-              let loc' := advanceChar '=' nextLoc
-              lexLoop chars (idx + 2) loc' (acc.push { kind := .eqeq, loc })
-            else
-              lexLoop chars (idx + 1) nextLoc (acc.push { kind := .eq, loc })
-          else
-            lexLoop chars (idx + 1) nextLoc (acc.push { kind := .eq, loc })
-        | '!' =>
-          if h2 : idx + 1 < chars.size then
-            if chars[idx + 1] == '=' then
-              let loc' := advanceChar '=' nextLoc
-              lexLoop chars (idx + 2) loc' (acc.push { kind := .bangEq, loc })
-            else
-              lexLoop chars (idx + 1) nextLoc (acc.push { kind := .bang, loc })
-          else
-            lexLoop chars (idx + 1) nextLoc (acc.push { kind := .bang, loc })
-        | '<' =>
-          if h2 : idx + 1 < chars.size then
-            if chars[idx + 1] == '=' then
-              let loc' := advanceChar '=' nextLoc
-              lexLoop chars (idx + 2) loc' (acc.push { kind := .le, loc })
-            else
-              lexLoop chars (idx + 1) nextLoc (acc.push { kind := .lt, loc })
-          else
-            lexLoop chars (idx + 1) nextLoc (acc.push { kind := .lt, loc })
-        | '>' =>
-          if h2 : idx + 1 < chars.size then
-            if chars[idx + 1] == '=' then
-              let loc' := advanceChar '=' nextLoc
-              lexLoop chars (idx + 2) loc' (acc.push { kind := .ge, loc })
-            else
-              lexLoop chars (idx + 1) nextLoc (acc.push { kind := .gt, loc })
-          else
-            lexLoop chars (idx + 1) nextLoc (acc.push { kind := .gt, loc })
-        | '&' =>
-          if h2 : idx + 1 < chars.size then
-            if chars[idx + 1] == '&' then
-              let loc' := advanceChar '&' nextLoc
-              lexLoop chars (idx + 2) loc' (acc.push { kind := .andAnd, loc })
-            else
-              let msg := "unexpected character `&` (expected `&&`)"
-              .error (FunError.lex loc msg)
-          else
-            let msg := "unexpected character `&` at end of input"
-            .error (FunError.lex loc msg)
-        | '|' =>
-          if h2 : idx + 1 < chars.size then
-            if chars[idx + 1] == '|' then
-              let loc' := advanceChar '|' nextLoc
-              lexLoop chars (idx + 2) loc' (acc.push { kind := .orOr, loc })
-            else
-              let msg := "unexpected character `|` (expected `||`)"
-              .error (FunError.lex loc msg)
-          else
-            let msg := "unexpected character `|` at end of input"
-            .error (FunError.lex loc msg)
-        | '+' =>
-          lexLoop chars (idx + 1) nextLoc (acc.push { kind := .plus, loc })
-        | '/' =>
-          lexLoop chars (idx + 1) nextLoc (acc.push { kind := .slash, loc })
-        | ':' =>
-          lexLoop chars (idx + 1) nextLoc (acc.push { kind := .colon, loc })
-        | '-' =>
-          if h2 : idx + 1 < chars.size then
-            if chars[idx + 1] == '>' then
-              let loc' := advanceChar '>' (advanceChar '-' loc)
-              lexLoop chars (idx + 2) loc' (acc.push { kind := .arrow, loc })
-            else
-              let msg := "unexpected character `-` (expected `->`)"
-              .error (FunError.lex loc msg)
-          else
-            let msg := "unexpected character `-` at end of input"
-            .error (FunError.lex loc msg)
-        | _ =>
-          .error (FunError.lex loc s!"unexpected character `{c}`")
+    (acc : Array Token) : Except FunError (Array Token) := do
+  let { idx, loc, hLe := hWs, .. } :=
+    skipWsAndComments chars idx0 idx0 (Nat.le_refl _) loc0
+  if h : idx < chars.size then
+    let c := chars[idx]
+    if isDigit c then
+      let initVal := c.toNat - '0'.toNat
+      let { val, idx := idx', loc := loc', hLe := hAdv } :=
+        scanWhile chars (idx + 1) (idx + 1) (Nat.le_refl _) (advanceChar c loc)
+          isDigit (fun n ch => n * 10 + (ch.toNat - '0'.toNat)) initVal
+      lexLoop chars idx' loc' (acc.push { kind := .intLit val, loc })
+    else if isIdentStart c then
+      let { val := name, idx := idx', loc := loc', hLe := hAdv } :=
+        scanWhile chars (idx + 1) (idx + 1) (Nat.le_refl _) (advanceChar c loc)
+          isIdentCont String.push (String.singleton c)
+      let kind := keywordOrIdent name
+      lexLoop chars idx' loc' (acc.push { kind, loc })
     else
-      .ok (acc.push { kind := .eof, loc })
+      let { val := tok, idx := idx', loc := loc', hLe := hAdv } <-
+        lexSymbol chars idx loc c
+      lexLoop chars idx' loc' (acc.push tok)
+  else
+    .ok (acc.push { kind := .eof, loc })
 termination_by chars.size - idx0
 decreasing_by all_goals omega
 

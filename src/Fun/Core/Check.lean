@@ -1,7 +1,6 @@
 module
 
 public import Fun.Core.NbE
-public import Fun.Core.Erase
 
 namespace Fun.Core
 

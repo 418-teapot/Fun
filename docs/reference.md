@@ -117,7 +117,7 @@ CallArg   ::= [ IDENT ":" ] Expr
 所有编译错误按单行输出到标准错误：
 
 ```text
-<line>:<col>: <lex|parse|elab> error: <message>
+<line>:<col>: <lex|parse|elab|core|lower> error: <message>
 ```
 
 行号与列号均从 `1` 开始计数。

@@ -1,12 +1,14 @@
 module
 
 public import Fun.Core.Check
-public import Proof.Core.Erase
+public import Proof.Lower.Erase
 import Proof.Core.NbE
 
 namespace Proof.Core
 
 open Fun.Core
+open Fun.Lower
+open Proof.Lower
 
 /-- Valid codomain sorts for a capability Pi type (`Space m` or `Cap`). -/
 public def IsCapCodSort (v : Val) : Prop :=

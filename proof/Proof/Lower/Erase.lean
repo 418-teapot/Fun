@@ -1,11 +1,12 @@
 module
 
-public import Fun.Core.Erase
+public import Fun.Lower.Erase
 public import Proof.Runtime.Eval
 
-namespace Proof.Core
+namespace Proof.Lower
 
 open Fun.Core
+open Fun.Lower
 open Fun.Runtime
 open Proof.Runtime
 
@@ -2112,4 +2113,4 @@ public theorem eraseProgram_pure_trap_freedom {prog : CProgram}
   have hEnd := steps_preserves_trapFree hTf hInit hSteps
   cases hEnd
 
-end Proof.Core
+end Proof.Lower

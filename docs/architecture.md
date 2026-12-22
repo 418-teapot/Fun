@@ -8,21 +8,35 @@
 
 ```mermaid
 flowchart TD
-  Tools["tools/\n命令行与诊断校验\n(FunTools / fun)"] --> Src["src/Fun/\n编译器内核\n(Fun)"]
-  Proof["proof/Proof/\n形式语义与定理证明\n(Proof)"] --> Core["src/Fun/Core/\nCore TT、内核检查与擦除"]
-  Proof --> Runtime["src/Fun/Runtime/\n运行时"]
+  Tools["tools/\n命令行与诊断校验\n(FunTools / fun)"] --> Pipeline["src/Fun/Pipeline.lean\n编译与执行流水线"]
+  Pipeline --> Syntax["src/Fun/Syntax/\n词法、解析与表层 AST"]
+  Pipeline --> Elab["src/Fun/Elab/\n前端精化 (Syntax -> Core)"]
+  Pipeline --> Core["src/Fun/Core/\n纯可信类型内核 (TCB)"]
+  Pipeline --> Lower["src/Fun/Lower/\n擦除降级 (Core -> Runtime)"]
+  Pipeline --> Runtime["src/Fun/Runtime/\n独立运行时 IR 与解释器"]
+  Elab --> Syntax
+  Elab --> Core
+  Lower --> Core
+  Lower --> Runtime
+  Proof["proof/Proof/\n形式语义与定理证明\n(Proof)"] --> Core
+  Proof --> Lower
+  Proof --> Runtime
   TestUnit["test/Unit/\nLean 单元测试\n(FunTest / test)"] --> Core
+  TestUnit --> Lower
   TestUnit --> Runtime
   TestLit["test/Lit/\nlit + FileCheck 测试"] --> Tools
-  Src --> Core
-  Core --> Runtime
 ```
 
-- **`src/`（库 `Fun`）**：当前仅包含纯计算逻辑，不含文件 I/O、命令行入口或测试代码。
-- **`src/Fun/Runtime/`**：当前仅包含 `IR.lean` 与 `Eval.lean`，不导入 `Common`、`Syntax`、`Elab` 等前端模块。
-- **`proof/`（库 `Proof`）**：独立于 `src/` 存放形式语义与证明，包含 `Proof/Core/`（Core TT 语法、NbE、静态类型检查与擦除性质）与 `Proof/Runtime/`（小步语义与求值正确性）。其中 `Proof/Runtime/SmallStep.lean` 仅导入 `Fun.Runtime.IR`，不依赖 `Fun.Runtime.Eval`。
+- **`src/`（库 `Fun`）**：当前仅包含纯计算逻辑，不含文件 I/O、命令行入口或测试代码，内部按严格无环分层组织：
+  - **`Common/`**：源码位置 `Loc.lean` 与分阶段错误 `Error.lean`（区分 `lex` / `parse` / `elab` / `core` / `lower`）。
+  - **`Syntax/`**：表层语法树 `Surface.lean`、词法分析器 `Lexer.lean` 与递归下降解析器 `Parser.lean`。
+  - **`Core/`**：可信类型内核（`Syntax.lean`、`NbE.lean`、`Check.lean`），零后端依赖，不导入 `Lower` 或 `Runtime`。
+  - **`Runtime/`**：独立运行时语义（`IR.lean`、`Eval.lean`），不导入 `Common`、`Syntax`、`Elab`、`Core` 或 `Lower`。
+  - **`Elab/`**：`Syntax -> Core` 精化层，拆分为预置类型与内置算符 `Builtin.lean`、词法环境与能力解析 `Context.lean`、诊断格式化 `Format.lean` 与双向精化器 `Elaborator.lean`。
+  - **`Lower/`**：`Core -> Runtime` 降级层（`Erase.lean`），连接 `Core` 与 `Runtime`。
+- **`proof/`（库 `Proof`）**：独立于 `src/` 存放形式语义与证明，包含 `Proof/Core/`（Core TT 语法、NbE 与类型健全性）、`Proof/Lower/`（擦除语义等价与纯程序无 `Trap`）与 `Proof/Runtime/`（小步语义与求值正确性）。其中 `Proof/Runtime/SmallStep.lean` 仅导入 `Fun.Runtime.IR`，不依赖 `Fun.Runtime.Eval`。
 - **`tools/`（可执行程序 `fun`）**：负责文件读取、参数解析与 `--verify-diagnostics` 诊断校验，不导入 `Proof`。
-- **`test/`**：`test/Unit/` 直接测试内部 `Core` 与 `Runtime` 表示；`test/Lit/` 将 `fun` 作为黑盒程序执行文件测试。
+- **`test/`**：`test/Unit/` 直接测试内部 `Core`、`Lower` 与 `Runtime` 表示；`test/Lit/` 将 `fun` 作为黑盒程序执行文件测试。
 
 ## 2. 编译与执行流水线
 
@@ -32,13 +46,13 @@ flowchart TD
 flowchart LR
   S["源码文本"] --> L["Lexer\n词法单元数组"]
   L --> P["Parser\n表层语法树 (SProgram)"]
-  P --> E["Elab (Context/Elab)\nCore TT (CProgram)"]
+  P --> E["Elab\nCore TT (CProgram)"]
   E --> K["Core/Check\n内核类型校验"]
-  K --> C["Core/Erase\n运行时中间表示 (RProgram)"]
+  K --> C["Lower/Erase\n运行时中间表示 (RProgram)"]
   C --> V["Runtime/Eval\nValue 或 Trap"]
 ```
 
-- **表层语法树**：`Surface.lean` 将值表达式与类型表达式统一表示为 `SExpr`，支持条件表达式 `ifExpr`、逻辑非 `not` 以及比较与逻辑二元运算，参数按 `ParamKind`（`comptime` / `value` / `using`）区分，函数记录 `isExposed`，`letIn` 记录 `isUsing`，调用实参以 `SCallArg` 记录 `isUsing`。词法器保留 `fun`、`let`、`true`、`false`、`if`、`else`、`comptime`、`using`、`expose` 九个关键字，其余名称按普通标识符解析。
+- **表层语法树**：`Surface.lean` 将值表达式与类型表达式统一表示为 `SExpr`，支持条件表达式 `ifExpr`、逻辑非 `not` 以及比较与逻辑二元运算，参数按 `ParamKind`（`comptime` / `value` / `using`）区分，函数记录 `isExposed`，调用实参以 `SCallArg` 记录可选命名 `name : Option String`。词法器保留 `fun`、`let`、`true`、`false`、`if`、`else`、`comptime`、`using`、`expose` 九个关键字，其余名称按普通标识符解析。
 - **调试输出格式**：`fun --dump-ast` 与 `fun --dump-ir` 分别输出 `SProgram` 与 `RProgram` 的紧凑 S-expression 文本（省略源码位置偏移），用于调试与 `FileCheck` 断言。
 
 示例输出（`fun main(using trap: Trap) -> u64 { checked_div(6, 2) }`）：
@@ -58,16 +72,16 @@ flowchart LR
 ## 3. 当前关键实现机制
 
 1. **双向类型检查、依赖求值与擦除**
-  - `Elab/Context.lean` 维护增量构建的 `CProgram`（预置零大小能力 `Trap`）、函数元数据 `FuncMeta`、词法作用域 `LocalBinding`（记录重数 `Mult`、语义类型 `Val`、NbE 语义值、隐式标记与能力标记）以及 `inType` 阶段标记。
-  - `Elab/Elab.lean` 执行双向类型检查（`infer` / `check`），校验参数段顺序（`comptime` -> 普通值参数 -> `using`）、能力隔离与 `comptime` 运行期逃逸限制，并通过 `Core/NbE.lean` 对类型与 `comptime` 实参执行规范化与转换判定。
+  - `Elab/Builtin.lean` 集中定义预置类型（`Type`、`u64`、`bool`、`Trap`）与内置算符签名；`Elab/Context.lean` 维护增量构建的 `CProgram`、函数元数据 `FuncMeta`、词法作用域 `LocalBinding`、隐式能力解析与 NbE 薄封装；`Elab/Format.lean` 负责面向诊断的语义值格式化。
+  - `Elab/Elaborator.lean` 执行双向类型检查（`infer` / `check`），校验参数段顺序（`comptime` -> 普通值参数 -> `using`）、能力隔离与 `comptime` 运行期逃逸限制，并通过 `Core/NbE.lean` 对类型与 `comptime` 实参执行规范化与转换判定。
   - 隐式 `using` 解析采用单步精确匹配：仅 `using` 形参进入隐式池，恰好 1 项匹配时自动填入，0 项或多项匹配时静态报错（可通过 `<param>: <trap>` 命名实参显式覆盖）。
-  - `Core/Check.lean` 作为独立的极小内核类型检查器运行在 `Elab` 与 `Core/Erase` 之间，独立复核 `CProgram` 的类型（含 `u64`、`bool`、`unit`、`never`、`ann`、纯/能力 `Pi`、带分量重数的纯 `Sigma` 与非累积宇宙提升 `Lift`）、重数逃逸、能力隔离（禁止在纯函数与 `0`-重数上下文中使用 `trapAbort`，禁止能力进入纯 `Sigma` 与 `Lift`）与入口签名；`Proof/Core/Typing.lean` 证明了其相对于声明式类型规则的健全性、纯度隔离、燃料单调性与纯程序端到端无 `Trap` 性质。
-  - `Core/Erase.lean` 将饱和调用的 `CProgram` 擦除降级为无类型 `RProgram`：剥离全部 `Mult.zero`（`comptime` 与 `Sigma` 零重数分量）、类型标注 `ann`、宇宙提升 `lift`/`lower` 与零大小能力（`Trap`）参数和局部绑定，并将剩余变量重映射为紧凑的 de Bruijn 索引。
+  - `Core/Check.lean` 作为独立的极小内核类型检查器运行在 `Elab` 与 `Lower/Erase` 之间，独立复核 `CProgram` 的类型（含 `u64`、`bool`、`unit`、`never`、`ann`、纯/能力 `Pi`、带分量重数的纯 `Sigma` 与非累积宇宙提升 `Lift`）、重数逃逸、能力隔离（禁止在纯函数与 `0`-重数上下文中使用 `trapAbort`，禁止能力进入纯 `Sigma` 与 `Lift`）与入口签名；`Proof/Core/Typing.lean` 证明了其相对于声明式类型规则的健全性、纯度隔离、燃料单调性与纯程序端到端无 `Trap` 性质。
+  - `Lower/Erase.lean` 将饱和调用的 `CProgram` 擦除降级为无类型 `RProgram`：剥离全部 `Mult.zero`（`comptime` 与 `Sigma` 零重数分量）、类型标注 `ann`、宇宙提升 `lift`/`lower` 与零大小能力（`Trap`）参数和局部绑定，并将剩余变量重映射为紧凑的 de Bruijn 索引。
 2. **停机证明方式**
   - 当前解析器、精化器、内核类型检查器、擦除器与参考解释器都不使用 `partial def`。
-  - `Parser.lean` 按 `(tokens.size - pos) * 20 + rank` 递减证明递归下降停机。
-  - `Elab/Elab.lean` 按 `(sizeOf expr, ...)` / `(sizeOf args, ...)` 的良基字典序证明结构停机，并将 `Core.defaultFuel` 传入 `Core.NbE` 执行编译期求值与转换检查。
-  - `Core/Check.lean` 按 `(termSize t, ...)` 证明双向内核检查停机；`Elab/Elab.lean` 处理第 `fid` 个函数时，函数环境仅包含编号 `0 .. fid - 1` 的函数（`targetId < fid`），`Core/Erase.lean` 与 `Runtime/Eval.lean` 据此分别按 `2 * termSize t` 与 `(bound, sizeOf expr)` 通过 Lean 停机检查。
+  - `Parser.lean` 按 `(tokens.size - pos, rank)` 字典序递减证明递归下降停机。
+  - `Elab/Elaborator.lean` 按 `(sizeOf expr, ...)` / `(sizeOf args, ...)` 的良基字典序证明结构停机，并将 `Core.defaultFuel` 传入 `Core.NbE` 执行编译期求值与转换检查。
+  - `Core/Check.lean` 按 `(termSize t, ...)` 证明双向内核检查停机；`Elab/Elaborator.lean` 处理第 `fid` 个函数时，函数环境仅包含编号 `0 .. fid - 1` 的函数（`targetId < fid`），`Lower/Erase.lean` 与 `Runtime/Eval.lean` 据此分别按 `2 * termSize t` 与 `(bound, sizeOf expr)` 通过 Lean 停机检查。
 3. **求值顺序与中止传播**
   - `IR.lean` 定义了 `Value`（`u64`、`bool`、`unit`、`pair`）、`Trap`（`divideByZero`、`overflow`、`contractViolation`）、二元组构造与投影（`.pair`/`.fst`/`.snd`）、短路条件分支 `.ifElse`、顺序求值 `.seq`、直接中止 `.trap`，以及纯/能力二元原语：`wrappingAdd`、`eq`/`ne`/`lt`/`le`、`checkedAdd`（溢出触发 `Trap.overflow`）与 `checkedDiv`（除零触发 `Trap.divideByZero`）。
   - `Eval.lean` 通过 `Except Trap` 按从左到右顺序求值，任意子表达式触发 `Trap` 时短路返回。
@@ -76,7 +90,7 @@ flowchart LR
 ## 4. 模块封装、形式证明与代码风格
 
 - **Lean 4 `module` 组织**：当前全部 `.lean` 文件均使用 `module` 语法。仅当公开签名引用到被导入类型时使用 `public import`（例如 `Pipeline.lean` 只公开导入 `Error` 与 `IR`，其余为私有导入）。
-- **证明与公理范围**：`Core/{Syntax,NbE,Check,Erase}.lean` 与 `Runtime/Eval.lean` 将供形式化证明展开的定义标记为 `@[expose] public def`，由 `Proof/Core/` 与 `Proof/Runtime/` 分别证明 Core 静态类型健全性、纯度隔离、擦除语义等价与运行时求值正确性。全部证明不含 `sorry`、`admit` 与自定义 `axiom`。
+- **证明与公理范围**：`Core/{Syntax,NbE,Check}.lean`、`Lower/Erase.lean` 与 `Runtime/Eval.lean` 将供形式化证明展开的定义标记为 `@[expose] public def`，由 `Proof/Core/`、`Proof/Lower/` 与 `Proof/Runtime/` 分别证明 Core 静态类型健全性、纯度隔离、擦除语义等价与运行时求值正确性。全部证明不含 `sorry`、`admit` 与自定义 `axiom`。
 - **代码风格**：`src/`、`tools/`、`test/` 与 `scripts/` 使用纯 ASCII，`proof/` 使用 Unicode 数学符号；全仓按 `.editorconfig` 控制 80 字符行宽与 2 空格缩进（Makefile 使用 Tab）；`lakefile.toml` 关闭 `autoImplicit` / `relaxedAutoImplicit` 并开启核心 linter。
 
 ## 5. 构建、检查与测试组织
