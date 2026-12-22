@@ -110,7 +110,7 @@ fun with_logging(
 
 // 3. 纯类型类 Ord(T) 与能力对象 Trap 共用 using，纯度由类型定义区分
 fun binary_search(
-  comptime T: AnyType,
+  comptime T: Type,
   xs: Array(T),
   target: T,
   using ord: Ord(T),
@@ -120,7 +120,7 @@ fun binary_search(
 }
 
 fun binary_search_checked(
-  comptime T: AnyType,
+  comptime T: Type,
   xs: Array(T),
   target: T,
   using ord: Ord(T),
@@ -174,7 +174,7 @@ fun main(
 Elaborator 在类型检查阶段将全部 `using` 参数消解为显式参数：
 
 - **隐式上下文池**：仅当前词法作用域中的 `using` 形参、`let using` 局部绑定以及导入作用域的纯接口字典实例参与隐式解析；普通 `let` 绑定不进入隐式池。
-- **唯一匹配原则**：当被调函数需要 `using x: T` 且调用点未显式提供时，Elaborator 在当前隐式池中按类型匹配：
+- **单步唯一匹配原则**：当被调函数需要 `using x: T` 且调用点未显式提供时，Elaborator 仅在当前隐式池中按类型做**单步精确匹配**（不执行递归实例合成或回溯搜索，以避免搜索停机与相干性问题）：
   - 恰好存在 1 个匹配项时自动填入；
   - 存在 0 个匹配项时静态报错；
   - 存在 2 个及以上匹配项时静态报错，禁止按就近原则静默选择，要求调用方通过 `using expr` 显式指定。
@@ -207,15 +207,21 @@ if !P {
 
 ## 4. 类型内核与运行时映射
 
+类型内核采用**纯同伦宇宙与能力宇宙硬隔离**结构，以保证 `Trap.abort -> Never` 等底类型能力操作不破坏逻辑一致性：
+
+- **独立能力宇宙 `Cap`**：所有 `cap struct` 与 `cap (A) -> B` 均属于独立的 `Cap` 宇宙，与纯宇宙（`Prop` / `Type` / `Space n`）互斥，禁止进入 `where`、`comptime`、`Prop` 与 `Path`。
+- **纯函数与能力函数分离（`Π` vs `Π_cap`）**：纯函数 `Π` 仅接受纯宇宙参数并产生纯宇宙结果，可参与 `conv` 归约与静态契约；凡参数含 `Cap` 或显式标为 `cap` 的函数均映射为 `Π_cap`（位于 `Cap` 层），其能力原语在 `conv` 中永不展开求值。
+- **防逻辑爆炸规则**：在 `0`-multiplicity 证明上下文（`where`、`comptime`、`Prop`）中彻底屏蔽一切 `Cap` 项与 `Π_cap` 调用。`trap.abort(reason) : Never` 仅允许在运行期可执行死分支中消去结果类型，绝不能作为 `0`-multiplicity 证明项构造 `Empty`。
+
 Elaborator 完成纯度检查、闭包捕获检查与 `using` 参数补全后，表层能力结构按以下规则降级至类型内核、运行时 IR 与操作语义层：
 
 | 表层构造 | 类型内核与 Elaborator 表示 | 运行时 IR 表示 | 操作语义与形式证明 |
 | :--- | :--- | :--- | :--- |
-| 无 `cap` 纯函数 | 纯总 Cubical HoTT 函数 `A -> B` | 普通 `RFunc` | 纯确定终止归约；满足 `Trap-Freedom` |
+| 无 `cap` 纯函数 | 纯总 Cubical HoTT 函数 `Π`（位于 `Space n`） | 普通 `RFunc` | 纯确定终止归约；满足 `Trap-Freedom` |
 | `using` 纯字典（如 `Ord(T)`） | 补全为显式普通参数 | 普通结构体值参数 | 与普通纯函数一致 |
-| `using trap: Trap` | 受控非纯计算标记，禁止进 `where` | 零大小令牌，形参与实参完全擦除 | 映射至 `Except Trap Value` 与 CEK `trapBubble` |
-| `trap.abort(reason)` | 仅在持有 `Trap` 能力作用域内合法的底类型原语 | 原语中止指令（`.trap reason`） | 步进至 `State.trap` 并沿帧栈冒泡 |
-| 外部资源/装饰器 `cap struct` | 受控非纯结构体，能力原语在内核中不可归约 | 普通结构体/句柄值与闭包记录 | 带可观测外部事件的小步语义（LTS） |
+| `using trap: Trap` | 位于 `Cap` 宇宙的能力令牌，触发函数归为 `Π_cap` | 零大小令牌，形参与实参完全擦除 | 映射至 `Except Trap Value` 与 CEK `trapBubble` |
+| `trap.abort(reason)` | 仅在 `Π_cap` 可执行分支合法的底类型原语，禁止进 `0`-重数证明 | 原语中止指令（`.trap reason`） | 步进至 `State.trap` 并沿帧栈冒泡 |
+| 外部资源/装饰器 `cap struct` | 位于 `Cap` 宇宙的受控非纯结构体，能力原语在 `conv` 中不可归约 | 普通结构体/句柄值与闭包记录 | 带可观测外部事件的小步语义（LTS） |
 
 内核与运行时均不引入效应行多态、运行时效应处理器派发栈或多重续体。对于所有不含 `Trap` 能力的已验证程序，可在小步操作语义层面证明其绝不步进至 `State.trap`。
 

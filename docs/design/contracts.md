@@ -59,9 +59,9 @@ Fun 仅区分可执行函数与纯编译期函数：
 | 声明形式 | 运行时存在性 | 典型用途 | 允许运行时 fallback |
 | :--- | :--- | :--- | :--- |
 | `fun` | 存在（可编译执行） | 业务函数、可执行纯谓词（如 `-> Bool`） | 允许（当用于 `check where` 且返回 `Bool` 时） |
-| `comptime fun` | 不存在（`0`-multiplicity 擦除） | 类型构造器（`-> AnyType`）、不可计算逻辑谓词（`-> Prop`）、数学引理 | 禁止（编译期直接报错） |
+| `comptime fun` | 不存在（`0`-multiplicity 擦除） | 类型构造器（`-> Type`）、不可计算逻辑谓词（`-> Prop`）、数学引理 | 禁止（编译期直接报错） |
 
-函数参数同样支持 `comptime` 修饰（如 `comptime T: AnyType`），统一表达泛型类型参数与编译期常量参数。
+函数参数同样支持 `comptime` 修饰（如 `comptime T: Type`），统一表达泛型类型参数与编译期常量参数。
 
 ### 2.3 表达式与批量约束
 
@@ -129,7 +129,7 @@ fun copy_range(
 }
 
 // 5. 带定律的全序接口（具名 where）、动静两栖谓词与二分查找
-struct Ord(comptime T: AnyType) {
+struct Ord(comptime T: Type) {
   le: (a: T, b: T) -> Bool,
   where refl:  (x: T) -> le(x, x),
   where anti:  (x: T, y: T, where le(x, y), where le(y, x)) -> x == y,
@@ -138,19 +138,19 @@ struct Ord(comptime T: AnyType) {
 }
 
 expose fun is_sorted(
-  comptime T: AnyType,
+  comptime T: Type,
   xs: Array(T),
   using ord: Ord(T),
 ) -> Bool {
   all_of(0..xs.len(), |i| all_of(i + 1..xs.len(), |j| ord.le(xs[i], xs[j])))
 }
 
-expose comptime fun is_perm(comptime T: AnyType, a: Array(T), b: Array(T)) -> Prop {
+expose comptime fun is_perm(comptime T: Type, a: Array(T), b: Array(T)) -> Prop {
   to_bag(a) == to_bag(b)
 }
 
 fun sort(
-  comptime T: AnyType,
+  comptime T: Type,
   xs: Array(T),
   using ord: Ord(T),
 ) -> (r: Array(T), where is_sorted(r), where is_perm(xs, r)) {
@@ -158,7 +158,7 @@ fun sort(
 }
 
 fun binary_search(
-  comptime T: AnyType,
+  comptime T: Type,
   xs: Array(T),
   target: T,
   using ord: Ord(T),
@@ -179,13 +179,13 @@ fun binary_search(
 ### 3.1 `comptime` 与 `using` 参数隐式填充
 
 - 调用带有 `comptime` 参数的函数时，Elaborator 根据后续实参类型自动推断可唯一确定的 `comptime` 参数（例如由 `xs: Array(T)` 推断 `T`）。无法唯一推断时，调用方须显式传参。
-- 调用带有 `using` 参数的函数时，Elaborator 从当前作用域隐式上下文池中按类型唯一匹配自动填入（如纯接口字典 `ord: Ord(T)` 或能力对象 `trap: Trap`）；纯接口字典允许在 `where` 契约中使用，能力对象禁止进入 `where`（详见 `capabilities.md`）。
+- 调用带有 `using` 参数的函数时，Elaborator 从当前作用域隐式上下文池中按类型做单步唯一精确匹配并自动填入（不做递归实例合成，如纯接口字典 `ord: Ord(T)` 或能力对象 `trap: Trap`）；纯接口字典允许在 `where` 契约中使用，能力对象禁止进入 `where`（详见 `capabilities.md`）。
 
 ### 3.2 `Bool` 到 `Prop` 的单向提升与相等语义
 
 - 在期望类型为 `Prop`（即 `where` 内部）的位置，任何 `b : Bool` 表达式单向隐式提升为命题 `b == true`。
 - 不允许将一般 `Prop` 反向隐式转换为 `Bool`。
-- 在 `Prop` 语境下，`==` 统一表示类型论中的路径相等（`Path`），对任意 `T : AnyType` 的值均合法；不将类型级相等 `T1 == T2` 直接作为 `Prop` 约束（如需使用则单独做命题截断）。
+- 在 `Prop` 语境下，`==` 统一表示类型论中的路径相等（`Path`），对任意 `T : Type` 的值均合法；不将类型级相等 `T1 == T2` 直接作为 `Prop` 约束（如需使用则单独做命题截断）。
 - 禁止将未证明定律的用户自定义 `Eq` 实例自动桥接为 `Path` 相等，以保证逻辑一致性。
 
 ### 3.3 依赖逻辑与（`&&`）与区间上下文
@@ -220,7 +220,7 @@ Fun 的目标类型内核基于直谓笛卡尔立方类型论（Cubical HoTT / c
 
 | 表层构造 | 类型内核表示 | 运行时 IR 表示 |
 | :--- | :--- | :--- |
-| `AnyType` | 0-截断集合宇宙 `hSet`（前端自动合成基础类型、容器、结构体、函数、商类型与 `Prop` 的 `isSet` 证据） | 完全擦除 |
+| `Type` | 0-截断集合宇宙 `hSet`（位于同伦宇宙 `Space` 内；前端自动合成基础类型、容器、结构体、函数、商类型与 `Prop` 的 `isSet` 证据） | 完全擦除 |
 | `Prop` | `hProp`（至多只有一个路径等价证明的类型） | 完全擦除 |
 | 参数中的 `where P` | 隐式 `0`-multiplicity 证明参数 `(0 _ : P)`，要求 `P : hProp` | 完全擦除 |
 | 返回/精化中的 `(x: T, where P)` | 依赖对 `Sigma (x: T), 0 (P x)`，要求 `P : hProp` | 仅保留值分量 `x` |
@@ -231,7 +231,7 @@ Fun 的目标类型内核基于直谓笛卡尔立方类型论（Cubical HoTT / c
 | `where` 中的一般 `P \|\| Q` | 命题截断析取（`hProp` HIT） | 完全擦除 |
 | `some(A)` | 命题截断（`hProp` HIT） | 完全擦除 |
 
-说明：表层语言隐藏区间 `I`、`coe`、`hcom` 与 `hSet`/`hProp` 等立方原语，由前端在降级至中端 Cubical HoTT 内核时统一完成映射。表层 `AnyType` 降级为内核 `hSet`、契约约束限定在 `hProp` 上，确保任意 `T : AnyType` 的值级 `Path` 相等自动满足 `hProp`，并在比较精化值时可依据证明无关性忽略证明分量；由于 `hSet` 宇宙自身是 1-groupoid 而非 `hSet`，`where` 中的 `==` 仅直接作用于值级相等，类型级相等不直接作为 `hProp` 约束。
+说明：表层语言隐藏区间 `I`、`coe`、`hcom` 与 `hSet`/`hProp` 等立方原语，由前端在降级至中端 Cubical HoTT 内核时统一完成映射。表层 `Type` 降级为内核 `hSet`（完整高阶同伦宇宙为 `Space`，受控非纯能力宇宙为 `Cap` 且不参与 `Path` 相等与 `where`）、契约约束限定在 `Prop`（`hProp`）上，确保任意 `T : Type` 的值级 `Path` 相等自动满足 `hProp`，并在比较精化值时可依据证明无关性忽略证明分量；由于 `Type`（`hSet`）宇宙自身位于 `Space 1` 且是 1-groupoid 而非 `hSet`，`where` 中的 `==` 仅直接作用于值级相等，类型级相等不直接作为 `hProp` 约束。
 
 ## 5. 证明消解与诊断
 
@@ -265,7 +265,7 @@ Fun 当前阶段优先构建纯静态验证能力，并为渐进式验证预留�
 ```fun
 // 静态验证：调用方证明 is_sorted(xs)，不含 Trap 能力，属于纯函数
 fun binary_search(
-  comptime T: AnyType,
+  comptime T: Type,
   xs: Array(T),
   target: T,
   using ord: Ord(T),
@@ -276,7 +276,7 @@ fun binary_search(
 
 // 运行时 fallback：复用同一可执行 fun is_sorted，通过 Trap 能力诚实声明中止边界
 fun binary_search_checked(
-  comptime T: AnyType,
+  comptime T: Type,
   xs: Array(T),
   target: T,
   using ord: Ord(T),
