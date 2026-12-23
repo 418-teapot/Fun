@@ -147,15 +147,15 @@ public structure CParam where
   ty   : Term
   deriving Repr, BEq
 
-/-- Top-level definition; only pure definitions with `isExposed = true`
+/-- Top-level definition; only pure definitions with `unfold = true`
     unfold during NbE conversion. -/
 public structure CDef where
-  name      : String
-  isExposed : Bool
-  piKind    : PiKind
-  params    : List CParam
-  retTy     : Term
-  body      : Term
+  name   : String
+  unfold : Bool
+  piKind : PiKind
+  params : List CParam
+  retTy  : Term
+  body   : Term
   deriving Repr, BEq
 
 public structure CProgram where

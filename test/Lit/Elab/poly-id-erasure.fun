@@ -7,7 +7,8 @@
 // CHECK-NEXT: )
 // CHECK-NOT: {{.}}
 
-expose fun id(comptime T: Type, x: T) -> T {
+#[unfold]
+fun id(comptime T: Type, x: T) -> T {
   x
 }
 

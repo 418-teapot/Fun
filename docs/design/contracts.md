@@ -34,7 +34,9 @@ RetList       ::= RetVal { "," RetVal }
 RetVal        ::= [ IDENT ":" ] TypeExpr
 RetWhere      ::= "where" [ IDENT ":" ] Expr
 
-Function      ::= [ "expose" ] [ "comptime" ] "fun" IDENT
+Attr          ::= "#" "[" AttrItem { "," AttrItem } [ "," ] "]"
+AttrItem      ::= IDENT [ "(" [ ArgList ] ")" ]
+Function      ::= { Attr } [ "comptime" ] "fun" IDENT
                   "(" [ ParamList ] ")" "->" RetType Block
 RetType       ::= "(" RetList ")"
                 | TypeExpr
@@ -141,7 +143,8 @@ struct Ord(comptime T: Type) {
   where total: (x: T, y: T) -> le(x, y) || le(y, x),
 }
 
-expose fun is_sorted(
+#[unfold]
+fun is_sorted(
   comptime T: Type,
   xs: Array(T),
   using ord: Ord(T),
@@ -149,7 +152,8 @@ expose fun is_sorted(
   all_of(0..xs.len(), |i| all_of(i + 1..xs.len(), |j| ord.le(xs[i], xs[j])))
 }
 
-expose comptime fun is_perm(comptime T: Type, a: Array(T), b: Array(T)) -> Prop {
+#[unfold]
+comptime fun is_perm(comptime T: Type, a: Array(T), b: Array(T)) -> Prop {
   to_bag(a) == to_bag(b)
 }
 
@@ -213,7 +217,7 @@ Elaborator **不执行**容器类型的自动协变转换（例如不将 `Array(
 为避免大型项目中正规化器或自动求解器发生展开爆炸，并保护声明级增量缓存与模块化封装：
 
 - 函数（含普通 `fun` 与 `comptime fun`）默认跨模块不透明（opaque），外部模块仅可见其签名与 `where` 契约，不可展开其函数体实现。
-- 需要跨模块按定义体展开参与规约或契约证明的函数（如 `is_even`、`is_sorted`、`is_perm`），通过 `expose` 显式声明（如 `expose comptime fun` 或 `expose fun`）。
+- 需要跨模块按定义体展开参与规约或契约证明的函数（如 `is_even`、`is_sorted`、`is_perm`），通过 `#[unfold]` 显式声明（每组 `#[...]` 属性须独占一行，后接换行）。
 - 数学引理与一般业务实现保持默认不透明，避免调用方证明耦合私有实现细节。
 
 ### 3.6 定宽整数算术契约

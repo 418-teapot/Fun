@@ -146,7 +146,7 @@ mutual
         match prog.defs[id]? with
         | none => .error (.invalidDef id)
         | some d =>
-          if d.isExposed && d.piKind == .pure then
+          if d.unfold && d.piKind == .pure then
             eval fuel prog [] (wrapLams d.params.length d.body)
           else
             .ok (.neu (.defRef id))

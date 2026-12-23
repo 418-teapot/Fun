@@ -163,12 +163,13 @@ private def binOpForLevel (lvl : Prec) (k : TokenKind) : Option BinOp :=
 
 private def parseCommaListTail {A : Type} (tokens : Array Token) (start : Nat)
     (pos : Nat) (hStart : start <= pos) (hPos : pos <= tokens.size)
+    (closeKind : TokenKind)
     (elem : (p : Nat) -> start < p -> p <= tokens.size ->
       Except FunError (Res A tokens p)) :
     Except FunError (Res (List A) tokens pos) := do
   match consumeKind? tokens pos .comma with
   | some c =>
-    if c.next == tokens.size || (peekAt tokens c.next).kind == .rparen then
+    if c.next == tokens.size || (peekAt tokens c.next).kind == closeKind then
       .ok { val := [], next := c.next,
             hLe := Nat.le_of_lt c.hLt, hBnd := c.hBnd }
     else
@@ -176,7 +177,7 @@ private def parseCommaListTail {A : Type} (tokens : Array Token) (start : Nat)
       have _hTerm : tokens.size - item.next < tokens.size - pos := by
         have := c.hLt; have := c.hBnd; have := item.hLe; omega
       let rest <- parseCommaListTail tokens start item.next
-        (by have := c.hLt; have := item.hLe; omega) item.hBnd elem
+        (by have := c.hLt; have := item.hLe; omega) item.hBnd closeKind elem
       .ok (rest.lift (by have := c.hLt; have := item.hLe; omega)
         |>.map (fun xs => item.val :: xs))
   | none =>
@@ -184,17 +185,17 @@ private def parseCommaListTail {A : Type} (tokens : Array Token) (start : Nat)
 termination_by tokens.size - pos
 
 private def parseCommaList {A : Type} (tokens : Array Token) (start : Nat)
-    (hStart : start <= tokens.size) (emptyErr : String)
+    (hStart : start <= tokens.size) (closeKind : TokenKind) (emptyErr : String)
     (elem : (p : Nat) -> start <= p -> p <= tokens.size ->
       Except FunError (Res A tokens p)) :
     Except FunError (Res (List A) tokens start) := do
   if h : start < tokens.size then
-    if tokens[start].kind == .rparen then
+    if tokens[start].kind == closeKind then
       .ok (Res.pure [] start hStart)
     else
       let first <- elem start (Nat.le_refl start) hStart
       let rest <- parseCommaListTail tokens start first.next first.hLe
-        first.hBnd (fun p hGt hp => elem p (Nat.le_of_lt hGt) hp)
+        first.hBnd closeKind (fun p hGt hp => elem p (Nat.le_of_lt hGt) hp)
       .ok {
         val := first.val :: rest.val
         next := rest.next
@@ -304,7 +305,7 @@ mutual
       | .ident name =>
         match consumeKind? tokens (pos + 1) .lparen with
         | some lp =>
-          let args <- parseCommaList tokens lp.next lp.hBnd
+          let args <- parseCommaList tokens lp.next lp.hBnd .rparen
             "expected argument or `)`" fun p _hLe hp =>
               (parseCallArg tokens p hp).map Adv.toRes
           let rp <- expectKind tokens args.next .rparen "`)`"
@@ -451,19 +452,64 @@ private def parseParam (tokens : Array Token) (pos : Nat)
     |>.map fun tyExpr =>
       { loc := paramLoc, kind, name := nameTok.val.val, ty := tyExpr })
 
+private def parseAttrItem (tokens : Array Token) (pos : Nat)
+    (_hPos : pos <= tokens.size) : Except FunError (Adv SAttr tokens pos) := do
+  let nameTok <- expectIdent tokens pos "attribute name"
+  match consumeKind? tokens nameTok.next .lparen with
+  | some lp =>
+    let args <- parseCommaList tokens lp.next lp.hBnd .rparen
+      "expected argument or `)`" fun p _hLe hp =>
+        (parseCallArg tokens p hp).map Adv.toRes
+    let rp <- expectKind tokens args.next .rparen "`)`"
+    .ok (rp.liftAdv (by
+        have := nameTok.hLt; have := lp.hLt; have := args.hLe; omega)
+      |>.map fun _ =>
+        { loc := nameTok.val.loc, name := nameTok.val.val,
+          args := some args.val })
+  | none =>
+    .ok (nameTok.map fun tv => { loc := tv.loc, name := tv.val, args := none })
+
+private def parseAttrGroup (tokens : Array Token) (pos : Nat)
+    (_hPos : pos <= tokens.size) :
+    Except FunError (Adv (List SAttr) tokens pos) := do
+  let pHash <- expectKind tokens pos .hash "`#`"
+  let pLB <- expectKind tokens pHash.next .lbracket "`[`"
+  let first <- parseAttrItem tokens pLB.next pLB.hBnd
+  let rest <- parseCommaListTail tokens pLB.next first.next
+    (Nat.le_of_lt first.hLt) first.hBnd .rbracket fun p _hGt hp =>
+      (parseAttrItem tokens p hp).map Adv.toRes
+  let pRB <- expectKind tokens rest.next .rbracket "`]`"
+  let nextTok := peekAt tokens pRB.next
+  if nextTok.kind != .eof && nextTok.loc.line == pRB.val.line then
+    let msg := "attribute must be followed by a newline"
+    .error (FunError.parse nextTok.loc msg)
+  else
+    .ok (pRB.liftAdv (by
+        have := pHash.hLt; have := pLB.hLt; have := first.hLt
+        have := rest.hLe; omega)
+      |>.map fun _ => first.val :: rest.val)
+
+private def parseAttrs (tokens : Array Token) (pos : Nat)
+    (hPos : pos <= tokens.size) :
+    Except FunError (Res (List SAttr) tokens pos) := do
+  if (peekAt tokens pos).kind == .hash then
+    let grp <- parseAttrGroup tokens pos hPos
+    have _hTerm : tokens.size - grp.next < tokens.size - pos := by
+      have := grp.hLt; have := grp.hBnd; omega
+    let rest <- parseAttrs tokens grp.next grp.hBnd
+    .ok (rest.lift (Nat.le_of_lt grp.hLt) |>.map fun xs => grp.val ++ xs)
+  else
+    .ok (Res.pure [] pos hPos)
+termination_by tokens.size - pos
+
 private def parseFunction (tokens : Array Token) (pos : Nat)
-    (_hPos : pos <= tokens.size) : Except FunError (Adv SFunc tokens pos) := do
-  let exp? := consumeKind? tokens pos .kwExpose
-  let (loc, isExposed, fTok) <- match exp? with
-    | some e => do
-      let f <- expectKind tokens e.next .kwFun "`fun`"
-      .ok (e.val, true, f.liftAdv (Nat.le_of_lt e.hLt))
-    | none => do
-      let f <- expectKind tokens pos .kwFun "`fun`"
-      .ok (f.val, false, f)
+    (hPos : pos <= tokens.size) : Except FunError (Adv SFunc tokens pos) := do
+  let attrs <- parseAttrs tokens pos hPos
+  let fTok <- expectKind tokens attrs.next .kwFun "`fun`"
+  let loc := if attrs.val.isEmpty then fTok.val else (peekAt tokens pos).loc
   let nameTok <- expectIdent tokens fTok.next "function name"
   let pLP <- expectKind tokens nameTok.next .lparen "`(`"
-  let params <- parseCommaList tokens pLP.next pLP.hBnd
+  let params <- parseCommaList tokens pLP.next pLP.hBnd .rparen
     "expected parameter or `)`" fun p _hLe hp =>
       (parseParam tokens p hp).map Adv.toRes
   let pRP <- expectKind tokens params.next .rparen "`)`"
@@ -471,19 +517,19 @@ private def parseFunction (tokens : Array Token) (pos : Nat)
   let retTy <- parseExpr tokens pArrow.next pArrow.hBnd
   let body <- parseBlock tokens retTy.next retTy.hBnd
   .ok (body.liftAdv (by
-      have := fTok.hLt; have := nameTok.hLt; have := pLP.hLt
-      have := params.hLe; have := pRP.hLt; have := pArrow.hLt
-      have := retTy.hLt; omega)
+      have := attrs.hLe; have := fTok.hLt; have := nameTok.hLt
+      have := pLP.hLt; have := params.hLe; have := pRP.hLt
+      have := pArrow.hLt; have := retTy.hLt; omega)
     |>.map fun bodyExpr =>
-      { loc, isExposed, name := nameTok.val.val, params := params.val,
-        retTy := retTy.val, body := bodyExpr })
+      { loc, attrs := attrs.val, name := nameTok.val.val,
+        params := params.val, retTy := retTy.val, body := bodyExpr })
 
 private def parseFunctionsTail (tokens : Array Token) (pos : Nat)
     (hPos : pos <= tokens.size) : Except FunError (List SFunc) := do
   let tok := peekAt tokens pos
   match tok.kind with
   | .eof => .ok []
-  | .kwFun | .kwExpose =>
+  | .kwFun | .hash =>
     let f <- parseFunction tokens pos hPos
     have _hTerm : tokens.size - f.next < tokens.size - pos := by
       have := f.hLt; have := f.hBnd; omega
@@ -491,7 +537,7 @@ private def parseFunctionsTail (tokens : Array Token) (pos : Nat)
     .ok (f.val :: rest)
   | _ =>
     let msg :=
-      s!"expected `fun`, `expose`, or end of file, found {tok.kind.describe}"
+      s!"expected `fun`, `#`, or end of file, found {tok.kind.describe}"
     .error (FunError.parse tok.loc msg)
 termination_by tokens.size - pos
 

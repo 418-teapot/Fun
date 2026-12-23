@@ -86,12 +86,12 @@ mutual
       if argsStr.isEmpty then s!"(call {name})" else s!"(call {name} {argsStr})"
   termination_by e => sizeOf e
 
-  private def dumpArg : SCallArg -> String
+  public def dumpArg : SCallArg -> String
     | { name := some n, expr, .. } => s!"(named {n} {expr.dump})"
     | { name := none, expr, .. } => expr.dump
   termination_by arg => sizeOf arg
 
-  private def dumpList : List SCallArg -> List String
+  public def dumpList : List SCallArg -> List String
     | [] => []
     | a :: rest => dumpArg a :: dumpList rest
   termination_by args => sizeOf args
@@ -122,21 +122,43 @@ public def dump (p : SParam) : String :=
 
 end SParam
 
+public structure SAttr where
+  loc  : Loc
+  name : String
+  args : Option (List SCallArg)
+  deriving Repr, BEq
+
+namespace SAttr
+
+public def dump (a : SAttr) : String :=
+  match a.args with
+  | none => s!"({a.name})"
+  | some [] => s!"({a.name} ())"
+  | some args =>
+    let argsStr := String.intercalate " " (SExpr.dumpList args)
+    s!"({a.name} {argsStr})"
+
+end SAttr
+
 public structure SFunc where
-  loc       : Loc
-  isExposed : Bool
-  name      : String
-  params    : List SParam
-  retTy     : SExpr
-  body      : SExpr
+  loc    : Loc
+  attrs  : List SAttr
+  name   : String
+  params : List SParam
+  retTy  : SExpr
+  body   : SExpr
   deriving Repr, BEq
 
 namespace SFunc
 
 public def dump (f : SFunc) : String :=
-  let head := if f.isExposed then "expose fun" else "fun"
   let paramsStr := String.intercalate " " (f.params.map SParam.dump)
-  s!"({head} {f.name} ({paramsStr}) {f.retTy.dump} {f.body.dump})"
+  let funStr := s!"(fun {f.name} ({paramsStr}) {f.retTy.dump} {f.body.dump})"
+  if f.attrs.isEmpty then
+    funStr
+  else
+    let attrsStr := String.intercalate " " (f.attrs.map SAttr.dump)
+    s!"(attr {attrsStr} {funStr})"
 
 end SFunc
 

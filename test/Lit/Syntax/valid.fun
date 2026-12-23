@@ -2,8 +2,8 @@
 
 // CHECK-NOT: {{.}}
 // CHECK: {{^}}(program{{$}}
-// CHECK-NEXT: {{^}}  (expose fun id ((comptime-param A (var Type))
-// CHECK-SAME: (param x (var A))) (var A) (var x)){{$}}
+// CHECK-NEXT: {{^}}  (attr (unfold) (fun id ((comptime-param A (var Type))
+// CHECK-SAME: (param x (var A))) (var A) (var x))){{$}}
 // CHECK-NEXT: {{^}}  (fun helper ((param a (var u64))
 // CHECK-SAME: (using-param t (var Trap))) (var u64)
 // CHECK-SAME: (let local_trap (var Trap) (var t)
@@ -16,7 +16,8 @@
 // CHECK-NEXT: {{^}}){{$}}
 // CHECK-NOT: {{.}}
 
-expose fun id(comptime A: Type, x: A,) -> A {
+#[unfold,]
+fun id(comptime A: Type, x: A,) -> A {
   x
 }
 

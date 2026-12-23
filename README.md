@@ -32,25 +32,33 @@ fun --verify-diagnostics <file.fun>  # 校验源码中的期望错误注释
 .
 ├── src/
 │   └── Fun/
-│       ├── Common/       # 源码位置与错误定义
-│       ├── Syntax/       # 词法、语法分析与语法树
-│       ├── Elab/         # 静态检查与降级
-│       └── Runtime/      # 运行时中间表示与参考解释器
+│       ├── Common/       # 源码位置与分阶段错误定义
+│       ├── Syntax/       # 词法、语法分析与表层语法树
+│       ├── Core/         # Core TT 语法、NbE 与独立内核类型检查
+│       ├── Elab/         # 前端双向精化、内置定义与诊断格式化
+│       ├── Lower/        # 重数与零大小能力擦除降级
+│       ├── Runtime/      # 运行时中间表示与参考解释器
+│       └── Pipeline.lean # 编译与执行流水线入口
 ├── proof/
 │   └── Proof/
+│       ├── Core/         # Core TT 语法、NbE 与静态类型健全性证明
+│       ├── Lower/        # 擦除语义等价与纯程序无 Trap 证明
 │       └── Runtime/      # 小步操作语义与求值等价证明
 ├── tools/                # 命令行工具与诊断校验器
 ├── test/
 │   ├── Unit/             # 单元测试
 │   └── Lit/              # 文件测试（Syntax / Elab / E2E）
-├── scripts/              # Makefile 流程与测试配置
-└── docs/                 # 语言文档
+├── scripts/              # Makefile 流程、公理检查与测试配置
+└── docs/                 # 语言文档与设计说明
 ```
 
 ## 文档
 
 - [语言参考](docs/reference.md)：当前支持的语法、静态规则、求值规则与命令行用法
 - [架构说明](docs/architecture.md)：当前目录分区、编译流水线、关键实现机制与构建测试组织
+- [语言设计与风险分析](docs/language-design.md)：目标设计、主要取舍、风险边界与研究优先级
+- [契约系统设计](docs/design/contracts.md)：`where` 契约、精化类型与标准库 `assert` 设计
+- [能力系统设计](docs/design/capabilities.md)：`cap` 能力边界与 `using` 上下文传递设计
 
 ## 许可证
 

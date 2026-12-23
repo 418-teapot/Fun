@@ -426,8 +426,8 @@ end
 
 @[expose] public def checkDef (fuel : Nat) (prog : CProgram) (idx : Nat)
     (d : CDef) : Except CoreError Unit := do
-  if d.isExposed && d.piKind == .cap then
-    .error (.typeError "exposed definition cannot require capability")
+  if d.unfold && d.piKind == .cap then
+    .error (.typeError "unfold definition cannot require capability")
   else do
     let ctx <- checkParams fuel prog idx d.piKind CheckCtx.empty d.params
     let retSort <- inferTerm fuel prog idx .erased false ctx d.retTy

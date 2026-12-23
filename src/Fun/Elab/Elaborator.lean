@@ -523,11 +523,24 @@ private def checkMainParams (loc : Loc) (checked : CheckedParams) :
   else
     .ok ()
 
-private def checkExposeConstraint (fn : SFunc) (checked : CheckedParams) :
-    Except FunError Unit :=
-  if fn.isExposed && checked.trapParam.isSome then
-    .error (FunError.elabError fn.loc
-      "`expose` cannot be used on a function requiring `Trap`")
+private def elabFuncAttrs (attrs : List SAttr) : Except FunError Bool :=
+  attrs.foldlM (init := false) fun unfold a =>
+    if a.name == "unfold" then
+      if a.args.isSome then
+        .error (FunError.elabError a.loc
+          "attribute `unfold` takes no arguments")
+      else if unfold then
+        .error (FunError.elabError a.loc "duplicate attribute `unfold`")
+      else
+        .ok true
+    else
+      .error (FunError.elabError a.loc s!"unknown attribute `{a.name}`")
+
+private def checkUnfoldConstraint (loc : Loc) (unfold : Bool)
+    (checked : CheckedParams) : Except FunError Unit :=
+  if unfold && checked.trapParam.isSome then
+    .error (FunError.elabError loc
+      "`#[unfold]` cannot be used on a function requiring `Trap`")
   else
     .ok ()
 
@@ -547,9 +560,10 @@ private def elabSingleFunc (ctx : ElabCtx) (idx : Nat) (fn : SFunc)
     let msg := "`main` must be the last top-level function"
     .error (FunError.elabError fn.loc msg)
   else do
+    let unfold <- elabFuncAttrs fn.attrs
     let checked <- checkParams ctx fn.params
     if isMain then checkMainParams fn.loc checked
-    checkExposeConstraint fn checked
+    checkUnfoldConstraint fn.loc unfold checked
     let ret <-
       if isMain then do
         checkMainRetType checked.ctx fn.retTy
@@ -559,7 +573,7 @@ private def elabSingleFunc (ctx : ElabCtx) (idx : Nat) (fn : SFunc)
     let body <- check checked.ctx fn.body ret.val
     let cDef : CDef := {
       name := fn.name
-      isExposed := fn.isExposed
+      unfold := unfold
       piKind := if checked.trapParam.isSome then .cap else .pure
       params := checked.cParams.toList
       retTy := ret.term

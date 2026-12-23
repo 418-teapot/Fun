@@ -52,7 +52,7 @@ flowchart LR
   C --> V["Runtime/Eval\nValue 或 Trap"]
 ```
 
-- **表层语法树**：`Surface.lean` 将值表达式与类型表达式统一表示为 `SExpr`，支持条件表达式 `ifExpr`、逻辑非 `not` 以及比较与逻辑二元运算，参数按 `ParamKind`（`comptime` / `value` / `using`）区分，函数记录 `isExposed`，调用实参以 `SCallArg` 记录可选命名 `name : Option String`。词法器保留 `fun`、`let`、`true`、`false`、`if`、`else`、`comptime`、`using`、`expose` 九个关键字，其余名称按普通标识符解析。
+- **表层语法树**：`Surface.lean` 将值表达式与类型表达式统一表示为 `SExpr`，支持条件表达式 `ifExpr`、逻辑非 `not` 以及比较与逻辑二元运算，参数按 `ParamKind`（`comptime` / `value` / `using`）区分，函数以 `attrs : List SAttr` 记录声明属性（当前支持 `#[unfold]`），调用实参以 `SCallArg` 记录可选命名 `name : Option String`。词法器保留 `fun`、`let`、`true`、`false`、`if`、`else`、`comptime`、`using` 八个关键字，其余名称按普通标识符解析。
 - **调试输出格式**：`fun --dump-ast` 与 `fun --dump-ir` 分别输出 `SProgram` 与 `RProgram` 的紧凑 S-expression 文本（省略源码位置偏移），用于调试与 `FileCheck` 断言。
 
 示例输出（`fun main(using trap: Trap) -> u64 { checked_div(6, 2) }`）：

@@ -15,13 +15,15 @@ public inductive TokenKind where
   | kwElse
   | kwComptime
   | kwUsing
-  | kwExpose
   | ident (name : String)
   | intLit (value : Nat)
   | lparen
   | rparen
   | lbrace
   | rbrace
+  | lbracket
+  | rbracket
+  | hash
   | colon
   | comma
   | semi
@@ -52,13 +54,15 @@ public def describe : TokenKind -> String
   | .kwElse     => "`else`"
   | .kwComptime => "`comptime`"
   | .kwUsing    => "`using`"
-  | .kwExpose   => "`expose`"
   | .ident s    => s!"identifier `{s}`"
   | .intLit n   => s!"integer `{n}`"
   | .lparen     => "`(`"
   | .rparen     => "`)`"
   | .lbrace     => "`{`"
   | .rbrace     => "`}`"
+  | .lbracket   => "`[`"
+  | .rbracket   => "`]`"
+  | .hash       => "`#`"
   | .colon      => "`:`"
   | .comma      => "`,`"
   | .semi       => "`;`"
@@ -167,7 +171,6 @@ private def keywordOrIdent (s : String) : TokenKind :=
   | "else"     => .kwElse
   | "comptime" => .kwComptime
   | "using"    => .kwUsing
-  | "expose"   => .kwExpose
   | _          => .ident s
 
 private def singleCharKind? : Char -> Option TokenKind
@@ -175,6 +178,9 @@ private def singleCharKind? : Char -> Option TokenKind
   | ')' => some .rparen
   | '{' => some .lbrace
   | '}' => some .rbrace
+  | '[' => some .lbracket
+  | ']' => some .rbracket
+  | '#' => some .hash
   | ',' => some .comma
   | ';' => some .semi
   | '+' => some .plus
@@ -250,7 +256,7 @@ decreasing_by all_goals omega
 end Lexer
 
 /-- Reserves keywords (`fun`/`let`/`true`/`false`/`if`/`else`/`comptime`/
-    `using`/`expose`) and always appends a trailing `.eof` sentinel token. -/
+    `using`) and always appends a trailing `.eof` sentinel token. -/
 public def tokenize (src : String) : Except FunError (Array Token) :=
   let chars := src.toList.toArray
   Lexer.lexLoop chars 0 Loc.start #[]

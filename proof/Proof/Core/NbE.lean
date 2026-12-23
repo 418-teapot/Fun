@@ -1076,7 +1076,7 @@ end
 public theorem eval_opaque_def_neutral {fuel : Nat} {prog : CProgram}
     {env : List Val} {id : Nat} {d : CDef}
     (hDef : prog.defs[id]? = some d)
-    (hOpaque : d.isExposed = false) :
+    (hOpaque : d.unfold = false) :
     eval (fuel + 1) prog env (.defRef id) = .ok (.neu (.defRef id)) := by
   simp [eval, hDef, hOpaque]
 

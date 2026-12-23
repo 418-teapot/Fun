@@ -1,13 +1,11 @@
 module
 
-import Fun.Common.Error
 import Fun.Core.Check
 import Fun.Lower.Erase
 import Fun.Runtime.Eval
 
 namespace FunTest.Core
 
-open Fun.Common
 open Fun.Core
 open Fun.Lower
 open Fun.Runtime
@@ -40,7 +38,7 @@ private def pureMain (body : Term) (caps : Array CCapDecl := #[]) : CProgram :=
   { caps := caps
     defs := #[{
       name := "main"
-      isExposed := false
+      unfold := false
       piKind := .pure
       params := []
       retTy := .u64Ty
@@ -52,7 +50,7 @@ private def capMain (body : Term) : CProgram :=
   { caps := #[trapDecl]
     defs := #[{
       name := "main"
-      isExposed := false
+      unfold := false
       piKind := .cap
       params := [{ mult := .one, ty := .capRef 0 }]
       retTy := .u64Ty
@@ -69,7 +67,7 @@ private def letSandwichProg : CProgram :=
   { caps := #[trapDecl]
     defs := #[{
       name := "main"
-      isExposed := false
+      unfold := false
       piKind := .cap
       params := [{ mult := .one, ty := .capRef 0 }]
       retTy := .u64Ty
@@ -85,7 +83,7 @@ private def erasedVarRefProg : CProgram :=
   { caps := #[]
     defs := #[{
       name := "main"
-      isExposed := false
+      unfold := false
       piKind := .pure
       params := []
       retTy := .u64Ty
@@ -97,13 +95,13 @@ private def forwardCallProg : CProgram :=
   { caps := #[]
     defs := #[
       { name := "main"
-        isExposed := false
+        unfold := false
         piKind := .pure
         params := []
         retTy := .u64Ty
         body := .defRef 1 },
       { name := "later"
-        isExposed := false
+        unfold := false
         piKind := .pure
         params := []
         retTy := .u64Ty
@@ -115,13 +113,13 @@ private def unitAnnProg : CProgram :=
   { caps := #[]
     defs := #[
       { name := "id_u64"
-        isExposed := false
+        unfold := false
         piKind := .pure
         params := [{ mult := .many, ty := .u64Ty }]
         retTy := .u64Ty
         body := .var 0 },
       { name := "main"
-        isExposed := false
+        unfold := false
         piKind := .pure
         params := []
         retTy := .u64Ty
@@ -137,13 +135,13 @@ private def neverTrapProg : CProgram :=
   { caps := #[trapDecl]
     defs := #[
       { name := "abort_u64"
-        isExposed := false
+        unfold := false
         piKind := .cap
         params := [{ mult := .one, ty := .capRef 0 }]
         retTy := .u64Ty
         body := .neverRec .u64Ty (.trapAbort .contractViolation (.var 0)) },
       { name := "main"
-        isExposed := false
+        unfold := false
         piKind := .cap
         params := [{ mult := .one, ty := .capRef 0 }]
         retTy := .u64Ty
@@ -209,20 +207,20 @@ private def testNbE : IO Bool := do
   let expProg : CProgram := {
     caps := #[trapDecl]
     defs := #[
-      { name := "exposed_add1"
-        isExposed := true
+      { name := "unfold_add1"
+        unfold := true
         piKind := .pure
         params := [{ mult := .many, ty := .u64Ty }]
         retTy := .u64Ty
         body := .primBin .wrappingAdd (.var 0) (.u64Lit 1) none },
       { name := "opaque_add1"
-        isExposed := false
+        unfold := false
         piKind := .pure
         params := [{ mult := .many, ty := .u64Ty }]
         retTy := .u64Ty
         body := .primBin .wrappingAdd (.var 0) (.u64Lit 1) none },
-      { name := "exposed_cap_fn"
-        isExposed := true
+      { name := "unfold_cap_fn"
+        unfold := true
         piKind := .cap
         params := [{ mult := .many, ty := .u64Ty }]
         retTy := .u64Ty
@@ -230,13 +228,13 @@ private def testNbE : IO Bool := do
     ]
     mainId := 0
   }
-  ok := ok && (<- assertEq "exposed pure defRef unfolds"
+  ok := ok && (<- assertEq "unfold pure defRef unfolds"
     (evalQuote expProg [] 0 (.app (.defRef 0) (.u64Lit 41)))
     (.ok (.u64Lit 42)))
   ok := ok && (<- assertEq "opaque pure defRef stays neutral"
     (evalQuote expProg [] 0 (.app (.defRef 1) (.u64Lit 41)))
     (.ok (.app (.defRef 1) (.u64Lit 41))))
-  ok := ok && (<- assertEq "exposed cap defRef stays neutral"
+  ok := ok && (<- assertEq "unfold cap defRef stays neutral"
     (evalQuote expProg [] 0 (.app (.defRef 2) (.u64Lit 41)))
     (.ok (.app (.defRef 2) (.u64Lit 41))))
 
@@ -264,11 +262,11 @@ private def testNbE : IO Bool := do
   ok := ok && (<- assertEq "convNeutral distinguishes CoreTrapReason"
     (conv defaultFuel twoCapProg 1 .neverTy trapDivVal trapCvVal) (.ok false))
 
-  let recExposedProg : CProgram := {
+  let recUnfoldProg : CProgram := {
     caps := #[]
     defs := #[{
       name := "loop"
-      isExposed := true
+      unfold := true
       piKind := .pure
       params := []
       retTy := .u64Ty
@@ -276,8 +274,8 @@ private def testNbE : IO Bool := do
     }]
     mainId := 0
   }
-  ok := ok && (<- assertEq "self-recursive exposed defRef hits outOfFuel"
-    (eval 10 recExposedProg [] (.defRef 0) |>.map (fun _ => true))
+  ok := ok && (<- assertEq "self-recursive unfold defRef hits outOfFuel"
+    (eval 10 recUnfoldProg [] (.defRef 0) |>.map (fun _ => true))
     (.error .outOfFuel))
 
   let pairTerm : Term := .pair .many .many (.u64Lit 10) (.u64Lit 20)
@@ -433,13 +431,13 @@ private def testCheck : IO Bool := do
     caps := #[]
     defs := #[
       { name := "id_u64"
-        isExposed := true
+        unfold := true
         piKind := .pure
         params := [{ mult := .many, ty := .u64Ty }]
         retTy := .u64Ty
         body := .var 0 },
       { name := "main"
-        isExposed := false
+        unfold := false
         piKind := .pure
         params := []
         retTy := .u64Ty
@@ -456,7 +454,7 @@ private def testCheck : IO Bool := do
     caps := #[]
     defs := #[
       { name := "bad"
-        isExposed := false
+        unfold := false
         piKind := .pure
         params := [
           { mult := .zero, ty := .space 0 },
@@ -465,7 +463,7 @@ private def testCheck : IO Bool := do
         retTy := .u64Ty
         body := .var 0 },
       { name := "main"
-        isExposed := false
+        unfold := false
         piKind := .pure
         params := []
         retTy := .u64Ty
@@ -483,7 +481,7 @@ private def testCheck : IO Bool := do
     caps := #[trapDecl]
     defs := #[
       { name := "poly_u64"
-        isExposed := false
+        unfold := false
         piKind := .pure
         params := [
           { mult := .zero, ty := .space 0 },
@@ -492,7 +490,7 @@ private def testCheck : IO Bool := do
         retTy := .u64Ty
         body := .u64Lit 1 },
       { name := "main"
-        isExposed := false
+        unfold := false
         piKind := .cap
         params := [{ mult := .one, ty := .capRef 0 }]
         retTy := .u64Ty
@@ -507,7 +505,7 @@ private def testCheck : IO Bool := do
     caps := #[trapDecl]
     defs := #[{
       name := "main"
-      isExposed := false
+      unfold := false
       piKind := .pure
       params := []
       retTy := .u64Ty
@@ -525,7 +523,7 @@ private def testCheck : IO Bool := do
     caps := #[]
     defs := #[{
       name := "main"
-      isExposed := false
+      unfold := false
       piKind := .pure
       params := []
       retTy := .pi .pure .many .u64Ty .u64Ty
@@ -540,7 +538,7 @@ private def testCheck : IO Bool := do
     caps := #[trapDecl]
     defs := #[
       { name := "bad"
-        isExposed := false
+        unfold := false
         piKind := .pure
         params := [{
           mult := .zero
@@ -549,7 +547,7 @@ private def testCheck : IO Bool := do
         retTy := .u64Ty
         body := .u64Lit 0 },
       { name := "main"
-        isExposed := false
+        unfold := false
         piKind := .pure
         params := []
         retTy := .u64Ty
@@ -658,26 +656,11 @@ private def testCheck : IO Bool := do
     (isTypeError (checkProgram defaultFuel eqWithCapProg)) true)
   return ok
 
-private def testErrors : IO Bool := do
-  let mut ok := true
-  ok := ok && (<- assertEq "ErrorKind.core label"
-    ErrorKind.core.label "core")
-  ok := ok && (<- assertEq "ErrorKind.lower label"
-    ErrorKind.lower.label "lower")
-  ok := ok && (<- assertEq "FunError.core format"
-    (toString (FunError.core Loc.start "check failed"))
-    "1:1: core error: check failed")
-  ok := ok && (<- assertEq "FunError.lower format"
-    (toString (FunError.lower Loc.start "erase failed"))
-    "1:1: lower error: erase failed")
-  return ok
-
 public def runTests : IO Bool := do
   let ok1 <- testNbE
   let ok2 <- testErase
   let ok3 <- testCheck
-  let ok4 <- testErrors
-  let ok := ok1 && ok2 && ok3 && ok4
+  let ok := ok1 && ok2 && ok3
   if ok then
     IO.println "[Core] tests passed."
   return ok

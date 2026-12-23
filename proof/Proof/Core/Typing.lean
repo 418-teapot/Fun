@@ -301,7 +301,7 @@ public inductive WellTypedParams (fuel : Nat) (prog : CProgram)
 /-- Declarative well-typedness of a top-level definition. -/
 public structure WellTypedDef (fuel : Nat) (prog : CProgram)
     (fid : Nat) (d : CDef) : Prop where
-  exposed_pure : d.isExposed = true → d.piKind = .pure
+  unfold_pure : d.unfold = true → d.piKind = .pure
   body_typed : ∃ (ctx : CheckCtx) (retVal : Val),
     WellTypedParams fuel prog fid d.piKind CheckCtx.empty d.params ctx ∧
     HasType fuel prog fid .erased false ctx d.retTy (.space 0) ∧
@@ -1526,14 +1526,14 @@ public theorem checkDef_sound {fuel : Nat} {prog : CProgram}
     WellTypedDef fuel prog fid d := by
   unfold checkDef at hOk
   simp only [Bind.bind, Except.bind] at hOk
-  by_cases hExpCap : (d.isExposed && d.piKind == .cap) = true
-  · simp [hExpCap] at hOk
-  · have hExpPure : d.isExposed = true → d.piKind = .pure := by
-      intro hExp
+  by_cases hUnfCap : (d.unfold && d.piKind == .cap) = true
+  · simp [hUnfCap] at hOk
+  · have hUnfPure : d.unfold = true → d.piKind = .pure := by
+      intro hUnf
       cases hk : d.piKind with
       | pure => rfl
-      | cap => simp [hExp, hk, BEq.beq] at hExpCap
-    simp only [hExpCap, Bool.false_eq_true, ↓reduceIte] at hOk
+      | cap => simp [hUnf, hk, BEq.beq] at hUnfCap
+    simp only [hUnfCap, Bool.false_eq_true, ↓reduceIte] at hOk
     cases hParams : checkParams fuel prog fid d.piKind
         CheckCtx.empty d.params with
     | error e => simp [hParams] at hOk
@@ -1567,7 +1567,7 @@ public theorem checkDef_sound {fuel : Nat} {prog : CProgram}
                     simp only [Bool.not_true, Bool.false_eq_true,
                       ↓reduceIte] at hOk
                     exact
-                      { exposed_pure := hExpPure
+                      { unfold_pure := hUnfPure
                         body_typed := ⟨ctx, retVal, checkParams_sound hParams,
                           inferTerm_sound hRetSort, hRetEv, fun _ => hConv,
                           checkTerm_sound hOk⟩ }
@@ -1575,7 +1575,7 @@ public theorem checkDef_sound {fuel : Nat} {prog : CProgram}
                   beq_false_of_ne hMain
                 simp only [hBne, Bool.false_eq_true, ↓reduceIte] at hOk
                 exact
-                  { exposed_pure := hExpPure
+                  { unfold_pure := hUnfPure
                     body_typed := ⟨ctx, retVal, checkParams_sound hParams,
                       inferTerm_sound hRetSort, hRetEv,
                       fun hEq => absurd hEq hMain, checkTerm_sound hOk⟩ }
@@ -1719,13 +1719,13 @@ public theorem hasType_pure_is_corePureTerm {fuel : Nat} {prog : CProgram}
     CorePureTerm t :=
   hasType_pure_aux h rfl
 
-/-- Exposed well-typed definitions are pure and have pure bodies. -/
-public theorem wellTyped_exposed_def_pure {fuel : Nat} {prog : CProgram}
+/-- Unfoldable well-typed definitions are pure and have pure bodies. -/
+public theorem wellTyped_unfold_def_pure {fuel : Nat} {prog : CProgram}
     {fid : Nat} {d : CDef}
     (hDef : WellTypedDef fuel prog fid d)
-    (hExp : d.isExposed = true) :
+    (hUnf : d.unfold = true) :
     d.piKind = .pure ∧ CorePureTerm d.body := by
-  have hPureKind : d.piKind = .pure := hDef.exposed_pure hExp
+  have hPureKind : d.piKind = .pure := hDef.unfold_pure hUnf
   rcases hDef.body_typed with ⟨_, _, _, _, _, _, hBody⟩
   rw [hPureKind] at hBody
   have hFalse : (PiKind.pure == PiKind.cap) = false := by decide
@@ -1857,7 +1857,7 @@ public theorem wellTypedDef_fuel_mono {f1 f2 : Nat} {prog : CProgram}
   rcases h.body_typed with
     ⟨ctx, retVal, hParams, hRet, hRetEv, hMainRet, hBody⟩
   exact
-    { exposed_pure := h.exposed_pure
+    { unfold_pure := h.unfold_pure
       body_typed := ⟨ctx, retVal, wellTypedParams_fuel_mono hle hParams,
         hasType_fuel_mono hle hRet, eval_fuel_mono hle hRetEv,
         fun hEq => conv_fuel_mono hle (hMainRet hEq),
