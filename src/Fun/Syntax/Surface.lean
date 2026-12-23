@@ -35,26 +35,18 @@ namespace BinOp
 
 end BinOp
 
-mutual
-  public structure SCallArg where
-    loc  : Loc
-    name : Option String
-    expr : SExpr
-    deriving Repr, BEq
-
-  /-- Surface AST expressions (unified for expressions and type expressions,
-      no hardcoded built-in types). -/
-  public inductive SExpr where
-    | num     (loc : Loc) (value : Nat)
-    | boolLit (loc : Loc) (value : Bool)
-    | var     (loc : Loc) (name : String)
-    | letIn   (loc : Loc) (name : String) (ty : SExpr) (value body : SExpr)
-    | bin     (loc : Loc) (op : BinOp) (left right : SExpr)
-    | not     (loc : Loc) (expr : SExpr)
-    | ifExpr  (loc : Loc) (cond thenBranch elseBranch : SExpr)
-    | call    (loc : Loc) (name : String) (args : List SCallArg)
-    deriving Repr, BEq
-end
+/-- Surface AST expressions (unified for expressions and type expressions,
+    no hardcoded built-in types). -/
+public inductive SExpr where
+  | num     (loc : Loc) (value : Nat)
+  | boolLit (loc : Loc) (value : Bool)
+  | var     (loc : Loc) (name : String)
+  | letIn   (loc : Loc) (name : String) (ty : SExpr) (value body : SExpr)
+  | bin     (loc : Loc) (op : BinOp) (left right : SExpr)
+  | not     (loc : Loc) (expr : SExpr)
+  | ifExpr  (loc : Loc) (cond thenBranch elseBranch : SExpr)
+  | call    (loc : Loc) (name : String) (args : List SExpr)
+  deriving Repr, BEq
 
 namespace SExpr
 
@@ -86,14 +78,9 @@ mutual
       if argsStr.isEmpty then s!"(call {name})" else s!"(call {name} {argsStr})"
   termination_by e => sizeOf e
 
-  public def dumpArg : SCallArg -> String
-    | { name := some n, expr, .. } => s!"(named {n} {expr.dump})"
-    | { name := none, expr, .. } => expr.dump
-  termination_by arg => sizeOf arg
-
-  public def dumpList : List SCallArg -> List String
+  public def dumpList : List SExpr -> List String
     | [] => []
-    | a :: rest => dumpArg a :: dumpList rest
+    | a :: rest => dump a :: dumpList rest
   termination_by args => sizeOf args
 end
 
@@ -102,7 +89,6 @@ end SExpr
 public inductive ParamKind where
   | comptime
   | value
-  | using
   deriving Repr, BEq, DecidableEq
 
 public structure SParam where
@@ -118,14 +104,13 @@ public def dump (p : SParam) : String :=
   match p.kind with
   | .comptime => s!"(comptime-param {p.name} {p.ty.dump})"
   | .value    => s!"(param {p.name} {p.ty.dump})"
-  | .using    => s!"(using-param {p.name} {p.ty.dump})"
 
 end SParam
 
 public structure SAttr where
   loc  : Loc
   name : String
-  args : Option (List SCallArg)
+  args : Option (List SExpr)
   deriving Repr, BEq
 
 namespace SAttr

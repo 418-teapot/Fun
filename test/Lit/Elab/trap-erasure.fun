@@ -8,13 +8,13 @@
 // CHECK-NEXT: {{^}}){{$}}
 // CHECK-NOT: {{.}}
 
-fun div_val(a: u64, b: u64, using t: Trap) -> u64 {
-  checked_div(a, b)
+fun div_val(t: Trap, a: u64, b: u64) -> u64 {
+  checked_div(a, b, t)
 }
 
-fun main(using trap: Trap) -> u64 {
+fun main(trap: Trap) -> u64 {
   let x: u64 = 10;
   let alt: Trap = trap;
   let y: u64 = 2;
-  checked_add(div_val(x, y, t: alt), 3, trap: alt)
+  checked_add(div_val(alt, x, y), 3, alt)
 }

@@ -4,6 +4,6 @@
 // CHECK: Trap.overflow
 // CHECK-NOT: {{.}}
 
-fun main(using trap: Trap) -> u64 {
-  checked_add(18446744073709551615, 1)
+fun main(trap: Trap) -> u64 {
+  checked_add(18446744073709551615, 1, trap)
 }

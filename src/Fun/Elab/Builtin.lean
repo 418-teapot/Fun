@@ -21,7 +21,7 @@ public structure BuiltinType where
 
 public structure BuiltinBinOp where
   op        : CoreBinOp
-  trapParam : Option String
+  needsTrap : Bool
 
 public def preludeTypeVal : String -> Option BuiltinType
   | "Type" => some { term := .space 0, ty := .space 1 }
@@ -31,9 +31,9 @@ public def preludeTypeVal : String -> Option BuiltinType
   | _      => none
 
 public def preludeBinOp : String -> Option BuiltinBinOp
-  | "wrapping_add" => some { op := .wrappingAdd, trapParam := none }
-  | "checked_add"  => some { op := .checkedAdd, trapParam := some "trap" }
-  | "checked_div"  => some { op := .checkedDiv, trapParam := some "trap" }
+  | "wrapping_add" => some { op := .wrappingAdd, needsTrap := false }
+  | "checked_add"  => some { op := .checkedAdd, needsTrap := true }
+  | "checked_div"  => some { op := .checkedDiv, needsTrap := true }
   | _              => none
 
 public def isPreludeFunc (name : String) : Bool :=

@@ -307,7 +307,7 @@ mutual
         | some lp =>
           let args <- parseCommaList tokens lp.next lp.hBnd .rparen
             "expected argument or `)`" fun p _hLe hp =>
-              (parseCallArg tokens p hp).map Adv.toRes
+              (parseExpr tokens p hp).map Adv.toRes
           let rp <- expectKind tokens args.next .rparen "`)`"
           .ok (rp.liftAdv (by have := lp.hLt; have := args.hLe; omega)
             |>.map fun _ => .call tok.loc name args.val)
@@ -351,33 +351,6 @@ mutual
       have := thenBranch.hLt; have := pElse.hLt; have := pElse.hBnd; omega
     . have := ifTok.hLt; have := cond.hLt
       have := thenBranch.hLt; have := pElse.hLt; have := pElse.hBnd; omega
-
-  private def parseCallArg (tokens : Array Token) (pos : Nat)
-      (hPos : pos <= tokens.size) :
-      Except FunError (Adv SCallArg tokens pos) := do
-    if h : pos < tokens.size then
-      let tok := tokens[pos]
-      let named? : Option (Adv String tokens (pos + 1)) :=
-        match tok.kind with
-        | .ident name =>
-          (consumeKind? tokens (pos + 1) .colon).map (fun r =>
-            r.map fun _ => name)
-        | _ => none
-      match named? with
-      | some n =>
-        let e <- parseExpr tokens n.next n.hBnd
-        .ok (e.liftAdv (by have := n.hLt; omega) |>.map fun expr =>
-          { loc := tok.loc, name := some n.val, expr })
-      | none =>
-        let e <- parseExpr tokens pos hPos
-        .ok (e.map fun expr => { loc := expr.loc, name := none, expr })
-    else
-      let msg := "expected argument, found end of file"
-      .error (FunError.parse (peekAt tokens pos).loc msg)
-  termination_by (tokens.size - pos, 15)
-  decreasing_by
-    . apply Prod.Lex.left; have := n.hLt; have := n.hBnd; omega
-    . exact Prod.Lex.right _ (by omega)
 
   private def parseBlockBody (tokens : Array Token) (pos : Nat)
       (hPos : pos <= tokens.size) :
@@ -430,21 +403,16 @@ mutual
     have := pOpen.hLt; have := pOpen.hBnd; omega
 end
 
-private def paramKind? : TokenKind -> Option ParamKind
-  | .kwComptime => some .comptime
-  | .kwUsing    => some .using
-  | _           => none
-
 private def parseParam (tokens : Array Token) (pos : Nat)
     (hPos : pos <= tokens.size) : Except FunError (Adv SParam tokens pos) := do
-  let modRes : Res (Option (TokVal ParamKind)) tokens pos :=
-    match consumeMap? tokens pos paramKind? with
+  let modRes : Res (Option Loc) tokens pos :=
+    match consumeKind? tokens pos .kwComptime with
     | some m => m.toRes.map some
     | none   => Res.pure none pos hPos
   let nameTok <- expectIdent tokens modRes.next "parameter name"
   let (paramLoc, kind) := match modRes.val with
-    | some m => (m.loc, m.val)
-    | none   => (nameTok.val.loc, ParamKind.value)
+    | some loc => (loc, ParamKind.comptime)
+    | none     => (nameTok.val.loc, ParamKind.value)
   let pColon <- expectKind tokens nameTok.next .colon "`:`"
   let ty <- parseExpr tokens pColon.next pColon.hBnd
   .ok (ty.liftAdv (by
@@ -459,7 +427,7 @@ private def parseAttrItem (tokens : Array Token) (pos : Nat)
   | some lp =>
     let args <- parseCommaList tokens lp.next lp.hBnd .rparen
       "expected argument or `)`" fun p _hLe hp =>
-        (parseCallArg tokens p hp).map Adv.toRes
+        (parseExpr tokens p hp).map Adv.toRes
     let rp <- expectKind tokens args.next .rparen "`)`"
     .ok (rp.liftAdv (by
         have := nameTok.hLt; have := lp.hLt; have := args.hLe; omega)

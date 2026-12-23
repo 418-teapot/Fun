@@ -14,7 +14,6 @@ public inductive TokenKind where
   | kwIf
   | kwElse
   | kwComptime
-  | kwUsing
   | ident (name : String)
   | intLit (value : Nat)
   | lparen
@@ -53,7 +52,6 @@ public def describe : TokenKind -> String
   | .kwIf       => "`if`"
   | .kwElse     => "`else`"
   | .kwComptime => "`comptime`"
-  | .kwUsing    => "`using`"
   | .ident s    => s!"identifier `{s}`"
   | .intLit n   => s!"integer `{n}`"
   | .lparen     => "`(`"
@@ -170,7 +168,6 @@ private def keywordOrIdent (s : String) : TokenKind :=
   | "if"       => .kwIf
   | "else"     => .kwElse
   | "comptime" => .kwComptime
-  | "using"    => .kwUsing
   | _          => .ident s
 
 private def singleCharKind? : Char -> Option TokenKind
@@ -255,8 +252,8 @@ decreasing_by all_goals omega
 
 end Lexer
 
-/-- Reserves keywords (`fun`/`let`/`true`/`false`/`if`/`else`/`comptime`/
-    `using`) and always appends a trailing `.eof` sentinel token. -/
+/-- Reserves keywords (`fun`/`let`/`true`/`false`/`if`/`else`/`comptime`)
+    and always appends a trailing `.eof` sentinel token. -/
 public def tokenize (src : String) : Except FunError (Array Token) :=
   let chars := src.toList.toArray
   Lexer.lexLoop chars 0 Loc.start #[]

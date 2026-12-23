@@ -26,13 +26,12 @@ private def appSpine (fn : Term) : List Term -> Term
 private def paramRank : ParamKind -> Nat
   | .comptime => 0
   | .value    => 1
-  | .using    => 2
 
 private structure InferRes where
   term : Term
   ty   : Val
 
-private structure LetTypeRes where
+private structure ValueTypeRes where
   term  : Term
   ty    : Val
   isCap : Bool
@@ -49,46 +48,6 @@ private structure PureTypeRes where
 private structure CallArgsRes where
   args : List Term
   env  : List Val
-
-private structure SplitCallArgs (bound : Nat) where
-  posArgs   : List SExpr
-  namedArgs : List NamedArg
-  posSizeLe : sizeOf posArgs <= bound
-
-private def splitCallArgs (args : List SCallArg) (seenNamed : Bool) :
-    Except FunError (SplitCallArgs (sizeOf args)) :=
-  match args with
-  | [] =>
-    .ok { posArgs := [], namedArgs := [], posSizeLe := Nat.le_refl _ }
-  | { loc, name := some argName, expr } :: rest => do
-    let res <- splitCallArgs rest true
-    have hLe : sizeOf res.posArgs <=
-        sizeOf ({ loc, name := some argName, expr } :: rest) := by
-      have := res.posSizeLe
-      simp only [sizeOf, List._sizeOf_1] at *
-      omega
-    .ok {
-      posArgs := res.posArgs
-      namedArgs := { loc, name := argName, expr } :: res.namedArgs
-      posSizeLe := hLe
-    }
-  | { loc, name := none, expr } :: rest =>
-    if seenNamed then
-      let msg := "positional arguments must precede named arguments"
-      .error (FunError.elabError loc msg)
-    else do
-      let res <- splitCallArgs rest false
-      have hLe : sizeOf (expr :: res.posArgs) <=
-          sizeOf ({ loc, name := none, expr } :: rest) := by
-        have := res.posSizeLe
-        simp only [sizeOf, List._sizeOf_1, SCallArg._sizeOf_1,
-          SCallArg._sizeOf_2] at *
-        omega
-      .ok {
-        posArgs := expr :: res.posArgs
-        namedArgs := res.namedArgs
-        posSizeLe := hLe
-      }
 
 private def lookupVarType (ctx : ElabCtx) (loc : Loc) (name : String) :
     Except FunError InferRes :=
@@ -114,13 +73,6 @@ private def lookupVarType (ctx : ElabCtx) (loc : Loc) (name : String) :
         .error (FunError.elabError loc msg)
     | none =>
       .error (FunError.elabError loc s!"undefined variable `{name}`")
-
-private def bindTrapLet (ctx : ElabCtx) (name : String) (val : SExpr) :
-    Except FunError LetHeaderRes := do
-  let trapIx <- ctx.resolveTrapExpr val
-  let trapVal := ctx.lookupLocalVal trapIx
-  let ctx' := ctx.pushLocal name .many trapTyVal trapVal false true
-  .ok { ctx := ctx', tyTerm := trapTyTerm, valTerm := .var trapIx }
 
 private def rejectCapIfType (loc : Loc) : Val -> Except FunError Unit
   | .cap | .capRef _ =>
@@ -183,7 +135,7 @@ mutual
       | .gt | .ge => do
         let cl <- check ctx l .u64Ty
         let lv <- ctx.evalTerm l.loc cl
-        let ctx1 := ctx.pushLocal "" .many .u64Ty lv false false
+        let ctx1 := ctx.pushLocal "" .many .u64Ty lv false
         let cr <- check ctx1 r .u64Ty
         let coreOp := if op == .gt then CoreBinOp.lt else CoreBinOp.le
         let term := .letIn .many .u64Ty cl (.primBin coreOp cr (.var 0) none)
@@ -215,73 +167,65 @@ mutual
       }
     | .call loc name args =>
       match preludeBinOp name with
-      | some binOp => do
-        let split <- splitCallArgs args false
-        let posCount := split.posArgs.length
-        if posCount != 2 then
-          let msg :=
-            s!"function `{name}` expects 2 argument(s), got {posCount}"
-          .error (FunError.elabError loc msg)
-        else if ctx.inType && binOp.trapParam.isSome then
+      | some binOp =>
+        if ctx.inType && binOp.needsTrap then
           let msg :=
             s!"cannot call capability function `{name}` " ++
             "in type or `comptime` position"
           .error (FunError.elabError loc msg)
-        else do
-          let trapOpt <-
-            ctx.resolveCallTrap loc name binOp.trapParam split.namedArgs
-          have _hPos := split.posSizeLe
-          let cArgs <- checkPreludeArgs ctx split.posArgs
-          match cArgs with
-          | [r0, r1] =>
-            let term := .primBin binOp.op r0 r1 (trapOpt.map Term.var)
-            .ok { term, ty := .u64Ty }
-          | _ => .error (FunError.elabError loc "internal elaboration error")
+        else if binOp.needsTrap then
+          match args with
+          | [a0, a1, a2] => do
+            let r0 <- check ctx a0 .u64Ty
+            let r1 <- check ctx a1 .u64Ty
+            let rTrap <- check ctx a2 trapTyVal
+            .ok { term := .primBin binOp.op r0 r1 (some rTrap), ty := .u64Ty }
+          | _ =>
+            let msg :=
+              s!"function `{name}` expects 3 argument(s), got {args.length}"
+            .error (FunError.elabError loc msg)
+        else
+          match args with
+          | [a0, a1] => do
+            let r0 <- check ctx a0 .u64Ty
+            let r1 <- check ctx a1 .u64Ty
+            .ok { term := .primBin binOp.op r0 r1 none, ty := .u64Ty }
+          | _ =>
+            let msg :=
+              s!"function `{name}` expects 2 argument(s), got {args.length}"
+            .error (FunError.elabError loc msg)
       | none =>
         match ctx.lookupFuncMeta name with
         | none =>
           let msg := s!"unknown or forward-referenced function `{name}`"
           .error (FunError.elabError loc msg)
         | some fnMeta => do
-          if ctx.inType && fnMeta.trapParam.isSome then
+          if ctx.inType && fnMeta.hasCap then
             let msg :=
               s!"cannot call capability function `{name}` " ++
               "in type or `comptime` position"
             .error (FunError.elabError loc msg)
-          else do
-            let split <- splitCallArgs args false
-            let posCount := split.posArgs.length
-            let expectedPos := fnMeta.comptimeCount + fnMeta.valueCount
-            if posCount != expectedPos then
+          else
+            let expectedArgs := fnMeta.comptimeCount + fnMeta.valueCount
+            if args.length != expectedArgs then
               let msg :=
-                s!"function `{name}` expects {expectedPos} " ++
-                s!"argument(s), got {posCount}"
+                s!"function `{name}` expects {expectedArgs} " ++
+                s!"argument(s), got {args.length}"
               .error (FunError.elabError loc msg)
-            else do
-              let trapOpt <-
-                ctx.resolveCallTrap loc name fnMeta.trapParam split.namedArgs
+            else
               match ctx.prog.defs[fnMeta.id]? with
               | none =>
                 .error (FunError.elabError loc "internal missing function def")
               | some fnDef => do
-                let posParams := fnDef.params.take expectedPos
-                have _hPos := split.posSizeLe
                 let argsRes <-
-                  checkUserCallArgs ctx loc name split.posArgs posParams [] []
-                let finalCall : CallArgsRes :=
-                  match trapOpt with
-                  | none => argsRes
-                  | some trapIx =>
-                    let trapVal := ctx.lookupLocalVal trapIx
-                    { args := argsRes.args ++ [.var trapIx]
-                      env := trapVal :: argsRes.env }
-                let retVal <- ctx.evalInEnv loc finalCall.env fnDef.retTy
-                let term := appSpine (.defRef fnMeta.id) finalCall.args
+                  checkUserCallArgs ctx loc name args fnDef.params [] []
+                let retVal <- ctx.evalInEnv loc argsRes.env fnDef.retTy
+                let term := appSpine (.defRef fnMeta.id) argsRes.args
                 .ok { term, ty := retVal }
   termination_by (sizeOf expr, (0 : Nat))
 
-  private def elabLetType (ctx : ElabCtx) (tyExpr : SExpr) :
-      Except FunError LetTypeRes := do
+  private def elabValueType (ctx : ElabCtx) (tyExpr : SExpr) (what : String) :
+      Except FunError ValueTypeRes := do
     let res <- infer { ctx with inType := true } tyExpr
     let isSpace0 <- ctx.convVal tyExpr.loc (.space 1) res.ty (.space 0)
     if isSpace0 then do
@@ -295,7 +239,7 @@ mutual
         .ok { term := trapTyTerm, ty := trapTyVal, isCap := true }
       else
         let msg :=
-          s!"invalid `let` type annotation; expected type in `Type` or " ++
+          s!"invalid {what}; expected type in `Type` or " ++
           s!"`Trap`, got `{ctx.formatVal res.ty}`"
         .error (FunError.elabError tyExpr.loc msg)
   termination_by (sizeOf tyExpr, (1 : Nat))
@@ -304,14 +248,11 @@ mutual
       (ty val : SExpr) : Except FunError LetHeaderRes := do
     have _hTy : 0 < sizeOf ty := by cases ty <;> simp <;> omega
     have _hVal : 0 < sizeOf val := by cases val <;> simp <;> omega
-    let letTy <- elabLetType ctx ty
-    if letTy.isCap then
-      bindTrapLet ctx name val
-    else do
-      let cVal <- check ctx val letTy.ty
-      let valSem <- ctx.evalTerm val.loc cVal
-      let ctx' := ctx.pushLocal name .many letTy.ty valSem false false
-      .ok { ctx := ctx', tyTerm := letTy.term, valTerm := cVal }
+    let letTy <- elabValueType ctx ty "`let` type annotation"
+    let cVal <- check ctx val letTy.ty
+    let valSem <- ctx.evalTerm val.loc cVal
+    let ctx' := ctx.pushLocal name .many letTy.ty valSem letTy.isCap
+    .ok { ctx := ctx', tyTerm := letTy.term, valTerm := cVal }
   termination_by (sizeOf ty + sizeOf val, (0 : Nat))
 
   private def check (ctx : ElabCtx) (expr : SExpr) (expected : Val) :
@@ -340,16 +281,6 @@ mutual
           s!"got `{ctx.formatVal res.ty}`"
         .error (FunError.elabError e.loc msg)
   termination_by (sizeOf expr, (1 : Nat))
-
-  private def checkPreludeArgs (ctx : ElabCtx) (posArgs : List SExpr) :
-      Except FunError (List Term) :=
-    match posArgs with
-    | [] => .ok []
-    | expr :: rest => do
-      let rArg <- check ctx expr .u64Ty
-      let rRest <- checkPreludeArgs ctx rest
-      .ok (rArg :: rRest)
-  termination_by (sizeOf posArgs, (0 : Nat))
 
   private def checkUserCallArgs (ctx : ElabCtx) (loc : Loc) (fnName : String)
       (posArgs : List SExpr) (params : List CParam) (callEnv : List Val)
@@ -384,18 +315,6 @@ private def evalTypeInCtx (ctx : ElabCtx) (tyExpr : SExpr)
   let tyVal <- ctx.evalTerm tyExpr.loc res.term
   .ok { term := res.term, val := tyVal }
 
-private def elabTrapType (ctx : ElabCtx) (tyExpr : SExpr) :
-    Except FunError Unit := do
-  let msg := "only `Trap` type is supported for `using`"
-  let res <- match infer { ctx with inType := true } tyExpr with
-    | .ok r => .ok r
-    | .error _ => .error (FunError.elabError tyExpr.loc msg)
-  let isCap <- ctx.convVal tyExpr.loc (.space 1) res.ty .cap
-  if !isCap then
-    .error (FunError.elabError tyExpr.loc msg)
-  else
-    checkIsTrap ctx tyExpr.loc res.term msg
-
 private def elabPureType (ctx : ElabCtx) (tyExpr : SExpr) :
     Except FunError PureTypeRes :=
   evalTypeInCtx ctx tyExpr fun u => do
@@ -421,11 +340,12 @@ private def elabComptimeParamType (ctx : ElabCtx) (tyExpr : SExpr) :
         .error (FunError.elabError tyExpr.loc msg)
 
 private structure CheckedParams where
-  ctx           : ElabCtx
-  cParams       : Array CParam
-  comptimeCount : Nat
-  valueCount    : Nat
-  trapParam     : Option String
+  ctx            : ElabCtx
+  cParams        : Array CParam
+  comptimeCount  : Nat
+  valueCount     : Nat
+  pureValueCount : Nat
+  hasCap         : Bool
 
 private def checkParamsLoop (params : List SParam) (minRank : Nat)
     (seen : List String) (acc : CheckedParams) :
@@ -437,7 +357,7 @@ private def checkParamsLoop (params : List SParam) (minRank : Nat)
     if rank < minRank then
       let msg :=
         s!"parameter `{p.name}` is out of order; " ++
-        "expected `comptime` -> value -> `using`"
+        "expected `comptime` -> value"
       .error (FunError.elabError p.loc msg)
     else if seen.contains p.name then
       .error (FunError.elabError p.loc s!"duplicate parameter name `{p.name}`")
@@ -445,41 +365,29 @@ private def checkParamsLoop (params : List SParam) (minRank : Nat)
       match p.kind with
       | .comptime => do
         let tyRes <- elabComptimeParamType acc.ctx p.ty
-        let ctx' := acc.ctx.pushParam p.name .zero tyRes.val false false
+        let ctx' := acc.ctx.pushParam p.name .zero tyRes.val false
         let acc' : CheckedParams := {
           ctx := ctx'
           cParams := acc.cParams.push { mult := .zero, ty := tyRes.term }
           comptimeCount := acc.comptimeCount + 1
           valueCount := acc.valueCount
-          trapParam := acc.trapParam
+          pureValueCount := acc.pureValueCount
+          hasCap := acc.hasCap
         }
         checkParamsLoop rest rank (p.name :: seen) acc'
       | .value => do
-        let tyRes <- elabPureType acc.ctx p.ty
-        let ctx' := acc.ctx.pushParam p.name .many tyRes.val false false
+        let tyRes <- elabValueType acc.ctx p.ty "parameter type"
+        let ctx' := acc.ctx.pushParam p.name .many tyRes.ty tyRes.isCap
         let acc' : CheckedParams := {
           ctx := ctx'
           cParams := acc.cParams.push { mult := .many, ty := tyRes.term }
           comptimeCount := acc.comptimeCount
           valueCount := acc.valueCount + 1
-          trapParam := acc.trapParam
+          pureValueCount :=
+            if tyRes.isCap then acc.pureValueCount else acc.pureValueCount + 1
+          hasCap := acc.hasCap || tyRes.isCap
         }
         checkParamsLoop rest rank (p.name :: seen) acc'
-      | .using =>
-        if acc.trapParam.isSome then
-          let msg := "function may declare at most one `using` `Trap` parameter"
-          .error (FunError.elabError p.loc msg)
-        else do
-          elabTrapType acc.ctx p.ty
-          let ctx' := acc.ctx.pushParam p.name .many trapTyVal true true
-          let acc' : CheckedParams := {
-            ctx := ctx'
-            cParams := acc.cParams.push { mult := .many, ty := trapTyTerm }
-            comptimeCount := acc.comptimeCount
-            valueCount := acc.valueCount
-            trapParam := some p.name
-          }
-          checkParamsLoop rest rank (p.name :: seen) acc'
 
 private def checkParams (baseCtx : ElabCtx) (params : List SParam) :
     Except FunError CheckedParams :=
@@ -489,7 +397,8 @@ private def checkParams (baseCtx : ElabCtx) (params : List SParam) :
     cParams := #[]
     comptimeCount := 0
     valueCount := 0
-    trapParam := none
+    pureValueCount := 0
+    hasCap := false
   }
 
 private def checkMainRetType (ctx : ElabCtx) (tyExpr : SExpr) :
@@ -515,8 +424,9 @@ private def checkFuncHeader (fn : SFunc) (seenNames : List String) :
 
 private def checkMainParams (loc : Loc) (checked : CheckedParams) :
     Except FunError Unit :=
-  if checked.valueCount != 0 then
-    .error (FunError.elabError loc "`main` must take zero value parameters")
+  if checked.pureValueCount != 0 then
+    let msg := "`main` must take zero pure value parameters"
+    .error (FunError.elabError loc msg)
   else if checked.comptimeCount != 0 then
     .error (FunError.elabError loc
       "`main` must take zero `comptime` parameters")
@@ -538,7 +448,7 @@ private def elabFuncAttrs (attrs : List SAttr) : Except FunError Bool :=
 
 private def checkUnfoldConstraint (loc : Loc) (unfold : Bool)
     (checked : CheckedParams) : Except FunError Unit :=
-  if unfold && checked.trapParam.isSome then
+  if unfold && checked.hasCap then
     .error (FunError.elabError loc
       "`#[unfold]` cannot be used on a function requiring `Trap`")
   else
@@ -574,7 +484,7 @@ private def elabSingleFunc (ctx : ElabCtx) (idx : Nat) (fn : SFunc)
     let cDef : CDef := {
       name := fn.name
       unfold := unfold
-      piKind := if checked.trapParam.isSome then .cap else .pure
+      piKind := if checked.hasCap then .cap else .pure
       params := checked.cParams.toList
       retTy := ret.term
       body := body
@@ -584,7 +494,7 @@ private def elabSingleFunc (ctx : ElabCtx) (idx : Nat) (fn : SFunc)
       id := idx
       comptimeCount := checked.comptimeCount
       valueCount := checked.valueCount
-      trapParam := checked.trapParam
+      hasCap := checked.hasCap
     }
     .ok { cDef, funcMeta }
 

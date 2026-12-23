@@ -32,7 +32,7 @@ flowchart TD
   - **`Syntax/`**：表层语法树 `Surface.lean`、词法分析器 `Lexer.lean` 与递归下降解析器 `Parser.lean`。
   - **`Core/`**：可信类型内核（`Syntax.lean`、`NbE.lean`、`Check.lean`），零后端依赖，不导入 `Lower` 或 `Runtime`。
   - **`Runtime/`**：独立运行时语义（`IR.lean`、`Eval.lean`），不导入 `Common`、`Syntax`、`Elab`、`Core` 或 `Lower`。
-  - **`Elab/`**：`Syntax -> Core` 精化层，拆分为预置类型与内置算符 `Builtin.lean`、词法环境与能力解析 `Context.lean`、诊断格式化 `Format.lean` 与双向精化器 `Elaborator.lean`。
+  - **`Elab/`**：`Syntax -> Core` 精化层，拆分为预置类型与内置算符 `Builtin.lean`、词法环境与 NbE 封装 `Context.lean`、诊断格式化 `Format.lean` 与双向精化器 `Elaborator.lean`。
   - **`Lower/`**：`Core -> Runtime` 降级层（`Erase.lean`），连接 `Core` 与 `Runtime`。
 - **`proof/`（库 `Proof`）**：独立于 `src/` 存放形式语义与证明，包含 `Proof/Core/`（Core TT 语法、NbE 与类型健全性）、`Proof/Lower/`（擦除语义等价与纯程序无 `Trap`）与 `Proof/Runtime/`（小步语义与求值正确性）。其中 `Proof/Runtime/SmallStep.lean` 仅导入 `Fun.Runtime.IR`，不依赖 `Fun.Runtime.Eval`。
 - **`tools/`（可执行程序 `fun`）**：负责文件读取、参数解析与 `--verify-diagnostics` 诊断校验，不导入 `Proof`。
@@ -52,15 +52,15 @@ flowchart LR
   C --> V["Runtime/Eval\nValue 或 Trap"]
 ```
 
-- **表层语法树**：`Surface.lean` 将值表达式与类型表达式统一表示为 `SExpr`，支持条件表达式 `ifExpr`、逻辑非 `not` 以及比较与逻辑二元运算，参数按 `ParamKind`（`comptime` / `value` / `using`）区分，函数以 `attrs : List SAttr` 记录声明属性（当前支持 `#[unfold]`），调用实参以 `SCallArg` 记录可选命名 `name : Option String`。词法器保留 `fun`、`let`、`true`、`false`、`if`、`else`、`comptime`、`using` 八个关键字，其余名称按普通标识符解析。
+- **表层语法树**：`Surface.lean` 将值表达式与类型表达式统一表示为 `SExpr`，支持条件表达式 `ifExpr`、逻辑非 `not` 以及比较与逻辑二元运算，参数按 `ParamKind`（`comptime` / `value`）区分，函数以 `attrs : List SAttr` 记录声明属性（当前支持 `#[unfold]`），调用实参统一为位置 `SExpr` 列表。词法器保留 `fun`、`let`、`true`、`false`、`if`、`else`、`comptime` 七个关键字，其余名称按普通标识符解析。
 - **调试输出格式**：`fun --dump-ast` 与 `fun --dump-ir` 分别输出 `SProgram` 与 `RProgram` 的紧凑 S-expression 文本（省略源码位置偏移），用于调试与 `FileCheck` 断言。
 
-示例输出（`fun main(using trap: Trap) -> u64 { checked_div(6, 2) }`）：
+示例输出（`fun main(trap: Trap) -> u64 { checked_div(6, 2, trap) }`）：
 
 ```text
 --dump-ast:
 (program
-  (fun main ((using-param trap (var Trap))) (var u64) (call checked_div (num 6) (num 2)))
+  (fun main ((param trap (var Trap))) (var u64) (call checked_div (num 6) (num 2) (var trap)))
 )
 
 --dump-ir:
@@ -72,9 +72,8 @@ flowchart LR
 ## 3. 当前关键实现机制
 
 1. **双向类型检查、依赖求值与擦除**
-  - `Elab/Builtin.lean` 集中定义预置类型（`Type`、`u64`、`bool`、`Trap`）与内置算符签名；`Elab/Context.lean` 维护增量构建的 `CProgram`、函数元数据 `FuncMeta`、词法作用域 `LocalBinding`、隐式能力解析与 NbE 薄封装；`Elab/Format.lean` 负责面向诊断的语义值格式化。
-  - `Elab/Elaborator.lean` 执行双向类型检查（`infer` / `check`），校验参数段顺序（`comptime` -> 普通值参数 -> `using`）、能力隔离与 `comptime` 运行期逃逸限制，并通过 `Core/NbE.lean` 对类型与 `comptime` 实参执行规范化与转换判定。
-  - 隐式 `using` 解析采用单步精确匹配：仅 `using` 形参进入隐式池，恰好 1 项匹配时自动填入，0 项或多项匹配时静态报错（可通过 `<param>: <trap>` 命名实参显式覆盖）。
+  - `Elab/Builtin.lean` 集中定义预置类型（`Type`、`u64`、`bool`、`Trap`）与内置算符签名；`Elab/Context.lean` 维护增量构建的 `CProgram`、函数元数据 `FuncMeta`、词法作用域 `LocalBinding` 与 NbE 薄封装；`Elab/Format.lean` 负责面向诊断的语义值格式化。
+  - `Elab/Elaborator.lean` 执行双向类型检查（`infer` / `check`），校验参数段顺序（`comptime` -> 普通参数）、显式能力传递与隔离（`Trap`）、`comptime` 运行期逃逸限制与声明属性（`#[unfold]`），并通过 `Core/NbE.lean` 对类型与 `comptime` 实参执行规范化与转换判定。
   - `Core/Check.lean` 作为独立的极小内核类型检查器运行在 `Elab` 与 `Lower/Erase` 之间，独立复核 `CProgram` 的类型（含 `u64`、`bool`、`unit`、`never`、`ann`、纯/能力 `Pi`、带分量重数的纯 `Sigma` 与非累积宇宙提升 `Lift`）、重数逃逸、能力隔离（禁止在纯函数与 `0`-重数上下文中使用 `trapAbort`，禁止能力进入纯 `Sigma` 与 `Lift`）与入口签名；`Proof/Core/Typing.lean` 证明了其相对于声明式类型规则的健全性、纯度隔离、燃料单调性与纯程序端到端无 `Trap` 性质。
   - `Lower/Erase.lean` 将饱和调用的 `CProgram` 擦除降级为无类型 `RProgram`：剥离全部 `Mult.zero`（`comptime` 与 `Sigma` 零重数分量）、类型标注 `ann`、宇宙提升 `lift`/`lower` 与零大小能力（`Trap`）参数和局部绑定，并将剩余变量重映射为紧凑的 de Bruijn 索引。
 2. **停机证明方式**
