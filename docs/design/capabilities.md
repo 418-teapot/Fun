@@ -9,8 +9,8 @@ Fun 能力系统围绕以下五项原则设计：
 1. **权限即能力，授权即传参**：语言取消全局隐式环境权限（No Ambient Authority）与独立返回侧效应语法；外部资源访问、控制流中止与非终止边界均通过显式持有的能力对象表达。
 2. **纯度硬隔离**：不含能力的函数与数据结构属于纯且确定终止的计算世界，可安全参与静态 `where` 契约与路径相等推理；任何能力类型与能力调用严禁进入 `where`、`comptime` 与 `Prop` 语境。
 3. **统一上下文传递**：`using` 仅定义基于当前作用域唯一匹配的上下文参数自动填充规则，统一服务纯接口字典（如 `Ord(T)`）与能力对象（如 `Trap`、`FileSystem`）；纯度与安全红线由 `struct` 与 `cap struct` 的类型定义区分。
-4. **可组合与最小权限衰减**：能力对象复用结构体与函数字段语法，支持通过普通函数实现权限衰减、装饰器包装与测试替换，不引入独立效应处理器或宏改写机制。
-5. **零额外运行时开销与全栈同构**：纯权限令牌（如 `Trap`）在降级至运行时中间表示时完全擦除；外部资源能力降级为普通运行时句柄或结构体值，并与底层硬件能力、隔离域内核及跨节点密码学能力保持同构。
+4. **可组合与最小权限**：能力对象复用结构体和函数语法。普通函数可以缩小权限、包装操作或替换测试依赖，无需专用处理器。
+5. **权限令牌擦除**：纯权限令牌（如 `Trap`）在降级时擦除。外部资源保留实际的运行时句柄或结构体值。消除包装和间接调用属于编译优化目标。
 
 ## 2. 表层语法
 
@@ -40,7 +40,7 @@ ParamList     ::= [ ComptimeList ] [ ValueList ] [ UsingList ] [ WhereList ]
 ComptimeParam ::= "comptime" IDENT ":" TypeExpr
 ValueParam    ::= IDENT ":" TypeExpr
 UsingParam    ::= "using" IDENT ":" TypeExpr
-WhereClause   ::= [ "check" ] "where" [ IDENT ":" ] Expr
+WhereClause   ::= "where" [ IDENT ":" ] Expr
 
 LetStmt       ::= "let" IDENT [ ":" TypeExpr ] "=" Expr ";"
 CallArg       ::= [ IDENT ":" ] Expr
@@ -51,14 +51,14 @@ CallArg       ::= [ IDENT ":" ] Expr
 - **`comptime` 段（第 1 段）**：声明泛型类型与编译期常量参数，作用域覆盖后续全部参数段与返回类型。
 - **普通参数段（第 2 段）**：连续排列全部显式数据输入，使调用点位置实参与形参保持一对一连续对齐。
 - **`using` 段（第 3 段）**：声明由当前作用域自动填充的上下文参数，可引用前两段的 `comptime` 参数与普通值参数（例如 `root: Path, using dir: ReadOnlyDir(root)`）。
-- **`where` 段（第 4 段）**：声明静态前置契约与显式运行时检查 `check where`，作用域覆盖前三段参数，并校验 `check where` 所需的 `Trap` 能力。
+- **`where` 段（第 4 段）**：声明静态前置契约。可以引用前三段中的纯参数，禁止引用能力对象或调用依赖能力的函数。
 - **显式覆盖与命名实参**：普通 `let x = expr;` 不进入隐式上下文池；调用点按 `形参名: 实参`（位置实参在前、命名实参在后）显式传入或覆盖 `using` 参数，未提及的 `using` 参数仍由当前作用域自动填充。
 
 ### 2.3 核心能力模型
 
-语言核心仅定义极少数基础控制流与停机边界能力，业务级可恢复错误一律通过普通代数数据类型 `Result(T, E)` 表达：
+语言核心定义基础控制流和停机边界能力。标准库使用 `Result(T, E)` 表达可恢复错误，使用 `Option(T)` 表达值可能缺失。通用效应处理器主要面向并发与挂起，错误处理库也可以复用其机制。
 
-- **`Trap`（不可恢复中止）**：用于表达运行时契约检查失败（`check where`）与不可恢复故障中止。
+- **`Trap`（不可恢复中止）**：用于标准库断言失败及其他不可恢复故障。普通错误处理器不能捕获 `Trap`。
 
 ```fun
 cap struct Trap {
@@ -66,7 +66,7 @@ cap struct Trap {
 }
 ```
 
-- **`Div`（非终止计算）**：用于标识允许包含无停机证明的通用递归或常驻事件循环的计算；不持有 `Div` 能力的函数必须满足总停机要求。
+- **`Div`（非终止计算）**：用于标识允许包含无停机证明的通用递归或常驻事件循环的计算。终止性检查还需考虑被调用能力内部的行为。
 - **外部资源能力**：文件系统、网络、时钟、日志、硬件队列等均定义为具体粒度的 `cap struct`，并可通过普通函数衰减为更窄权限的子能力。
 
 ### 2.4 典型示例
@@ -108,13 +108,13 @@ fun with_logging(
   }
 }
 
-// 3. 纯类型类 Ord(T) 与能力对象 Trap 共用 using，纯度由类型定义区分
+// 3. 用同一个排序字典检查输入和执行查找
 fun binary_search(
   comptime T: Type,
   xs: Array(T),
   target: T,
   using ord: Ord(T),
-  where is_sorted(xs),
+  where is_sorted(xs, ord: ord),
 ) -> Option(u64) {
   ...
 }
@@ -123,11 +123,11 @@ fun binary_search_checked(
   comptime T: Type,
   xs: Array(T),
   target: T,
+  trap: Trap,
   using ord: Ord(T),
-  using trap: Trap,
-  check where is_sorted(xs),
 ) -> Option(u64) {
-  binary_search(xs, target)
+  assert(is_sorted(xs, ord: ord), trap);
+  binary_search(xs, target, ord: ord)
 }
 
 // 4. 入口注入、权限衰减与命名实参覆盖
@@ -181,21 +181,11 @@ Elaborator 在类型检查阶段将全部 `using` 参数消解为显式参数：
 - **签名显式性**：`using` 仅允许省略调用点实参，绝不向未声明对应 `using` 参数的外层函数静默透传。
 - **类型类与能力的一致性**：纯接口字典（如 `struct Ord(T)`）与能力对象（如 `cap struct Trap`）共用同一 `using` 解析机制。区别仅在于：纯接口字典允许作为顶层纯常量导入，且允许在 `where` 中使用；`cap struct` 禁止全局声明且禁止进入 `where`。
 
-### 3.3 `check where` 与 `Trap` 能力绑定
+### 3.3 标准库断言与 `Trap`
 
-`check where` 直接建立在 `Trap` 能力之上，不再依赖单独的返回侧 `Comp(Trap, ...)` 类型：
+`assert(cond, trap)` 在调用点接收一个 `bool` 和一个显式传递的 `Trap` 能力。条件为假时，函数调用 `trap.abort(ContractViolation)`。条件为真时，调用方可以在正常返回后的路径上使用 `cond == true`。
 
-- 含 `check where P` 的函数签名中必须持有 `Trap` 能力参数（通常位于 `using` 段），否则编译器静态拒绝。
-- `check where P` 仅接受可执行 `bool` 表达式或具备经证明一致的 `Decidable` 判定实例的命题。
-- 多条 `check where` 在函数体入口按声明顺序脱糖为：
-
-```fun
-if !P {
-  trap.abort(ContractViolation)
-};
-```
-
-- 每通过一条 `check where P`，`P` 立即注入后续 `check where`、输出 `where` 与函数体的静态已知上下文。
+返回契约 `(unit, where cond)` 只引用纯参数 `cond`。能力调用不能进入编译期证明。擦除 `trap` 令牌与证明分量时，仍须保留运行时检查的行为。函数定义和示例见[标准库断言与静态契约](contracts.md#6-标准库断言与静态契约)。
 
 ### 3.4 能力与重数的正交组合
 
@@ -219,11 +209,11 @@ Elaborator 完成纯度检查、闭包捕获检查与 `using` 参数补全后，
 | :--- | :--- | :--- | :--- |
 | 无 `cap` 纯函数 | 纯总 Cubical HoTT 函数 `Π`（位于 `Space n`） | 普通 `RFunc` | 纯确定终止归约；满足 `Trap-Freedom` |
 | `using` 纯字典（如 `Ord(T)`） | 补全为显式普通参数 | 普通结构体值参数 | 与普通纯函数一致 |
-| `using trap: Trap` | 位于 `Cap` 宇宙的能力令牌，触发函数归为 `Π_cap` | 零大小令牌，形参与实参完全擦除 | 映射至 `Except Trap Value` 与 CEK `trapBubble` |
+| `trap: Trap` 或 `using trap: Trap` | 位于 `Cap` 宇宙的能力令牌，触发函数归为 `Π_cap` | 零大小令牌，形参与实参完全擦除 | 映射至 `Except Trap Value` 与 CEK `trapBubble` |
 | `trap.abort(reason)` | 仅在 `Π_cap` 可执行分支合法的底类型原语，禁止进 `0`-重数证明 | 原语中止指令（`.trap reason`） | 步进至 `State.trap` 并沿帧栈冒泡 |
 | 外部资源/装饰器 `cap struct` | 位于 `Cap` 宇宙的受控非纯结构体，能力原语在 `conv` 中不可归约 | 普通结构体/句柄值与闭包记录 | 带可观测外部事件的小步语义（LTS） |
 
-内核与运行时均不引入效应行多态、运行时效应处理器派发栈或多重续体。对于所有不含 `Trap` 能力的已验证程序，可在小步操作语义层面证明其绝不步进至 `State.trap`。
+上述映射覆盖普通能力调用。若允许能力闭包封装其他能力，仅检查签名中是否直接声明 `Trap` 无法证明无中止。间接效应与可挂起调用的验证边界见[语言设计与风险分析](../language-design.md#14-根本性风险与验证条件)。
 
 ## 5. 故障边界与系统层衔接
 
@@ -244,4 +234,4 @@ Elaborator 完成纯度检查、闭包捕获检查与 `using` 参数补全后，
   - 以局部词法处理器（`handle`）构造可挂起能力对象，不另起返回侧效应行多态；
   - 仅支持与线性所有权兼容的 One-shot（`1`-multiplicity）定界续体，排除破坏线性资源的 Multi-shot 续体，并明确续体未恢复丢弃时的线性资源安全规则；
   - 区分长期能力与局部短命能力的存活区域，防止局部定界能力逃逸出所属处理器作用域；
-  - 操作语义层沿 CEK 显式帧栈扩展定界提示帧（`prompt`），尾恢复型普通能力保持零续体开销。
+  - 操作语义层沿 CEK 显式帧栈扩展定界提示帧（`prompt`），尽可能消除普通能力调用的续体开销。

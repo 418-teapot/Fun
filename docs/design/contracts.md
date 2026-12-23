@@ -9,7 +9,7 @@ Fun 契约系统围绕以下六项原则设计：
 1. **单一语言世界**：契约、可执行代码与逻辑引理使用同一套纯 ASCII 语法、表达式与运算符，不引入外部规范语言或专用逻辑符号表。
 2. **纯度与总停机边界**：参与静态契约判断的表达式必须是纯且确定终止的，禁止包含任何 `cap` 能力类型、依赖能力的函数调用或未证明停机的递归。
 3. **零运行时污染**：编译期已确立的契约与证明属于擦除世界（`0`-multiplicity），在降级至运行时中间表示时完全移除，不改变计算结果，不引入运行开销。
-4. **诚实的能力边界**：不含 `Trap` 能力的纯函数绝不因契约检查失败而触发 `Trap`；任何显式降级为运行时断言的契约（`check where`）必须要求函数持有 `Trap` 能力参数（详见 `capabilities.md`）。
+4. **能力边界**：编译器必须静态核查 `where`。标准库函数 `assert` 通过显式的 `Trap` 参数执行运行时断言。
 5. **可组合与封装隔离**：契约可像普通类型与函数一样抽象并组合到高阶接口与数据结构中；函数默认跨模块不透明，修改私有实现不破坏调用方的既有证明。
 6. **默认自动证明**：常见契约义务由编译器自动生成证明项；遇到自动推导覆盖不了的复杂性质时，允许通过局部提示或可复用引理补充，并由极小类型内核独立核查。
 
@@ -24,7 +24,7 @@ ParamList     ::= [ ComptimeList ] [ ValueList ] [ UsingList ] [ WhereList ]
 ComptimeParam ::= "comptime" IDENT ":" TypeExpr
 ValueParam    ::= IDENT ":" TypeExpr
 UsingParam    ::= "using" IDENT ":" TypeExpr
-WhereClause   ::= [ "check" ] "where" [ IDENT ":" ] Expr
+WhereClause   ::= "where" [ IDENT ":" ] Expr
 
 EntryList     ::= Entry { "," Entry } [ "," ]
 Entry         ::= IDENT ":" TypeExpr
@@ -45,7 +45,7 @@ TypeAlias     ::= "type" IDENT [ "(" ParamList ")" ] "=" TypeExpr
 
 语义映射规则：
 
-- **四段参数顺序**：函数与结构体头部参数按 `comptime`（编译期参数）、普通值参数、`using`（隐式上下文参数，含纯接口字典与能力对象）、`where`（前置契约与 `check where`）四段依次排列，使调用点位置实参与普通参数段保持一对一连续对齐，同时允许后段引用前段参数。
+- **四段参数顺序**：函数与结构体头部参数按 `comptime`（编译期参数）、普通值参数、`using`（隐式上下文参数，含纯接口字典与能力对象）、`where`（静态前置契约）四段依次排列，使调用点位置实参与普通参数段保持一对一连续对齐，同时允许后段引用前段参数。
 - **输入前置条件**：参数括号内 `where` 段的 `where P` 表示调用方必须满足的前提。多条 `, where` 表示逻辑与（且）。
 - **输出后置条件**：返回括号 `-> (r: R, where Q)` 中的 `where Q` 表示函数正常返回时的承诺，作用域覆盖全部输入参数与返回值名；单值无约束返回仍写作 `-> R`。
 - **多返回值关系**：返回括号可声明多个具名返回值及其跨值约束，如 `-> (q: u64, r: u64, where r < b, where q * b + r == a)`。
@@ -60,10 +60,10 @@ TypeAlias     ::= "type" IDENT [ "(" ParamList ")" ] "=" TypeExpr
 
 Fun 仅区分可执行函数与纯编译期函数：
 
-| 声明形式 | 运行时存在性 | 典型用途 | 允许运行时 fallback |
-| :--- | :--- | :--- | :--- |
-| `fun` | 存在（可编译执行） | 业务函数、可执行纯谓词（如 `-> bool`） | 允许（当用于 `check where` 且返回 `bool` 时） |
-| `comptime fun` | 不存在（`0`-multiplicity 擦除） | 类型构造器（`-> Type`）、不可计算逻辑谓词（`-> Prop`）、数学引理 | 禁止（编译期直接报错） |
+| 声明形式 | 运行时存在性 | 典型用途 |
+| :--- | :--- | :--- |
+| `fun` | 可执行 | 业务函数、返回 `bool` 的可执行谓词 |
+| `comptime fun` | 完全擦除 | 类型构造器、逻辑谓词、数学引理 |
 
 函数参数同样支持 `comptime` 修饰（如 `comptime T: Type`），统一表达泛型类型参数与编译期常量参数。
 
@@ -72,7 +72,7 @@ Fun 仅区分可执行函数与纯编译期函数：
 契约完全复用普通 Fun 表达式与标准库高阶函数，不新增专用逻辑运算符：
 
 - **常规运算**：`&&`（与）、`||`（或）、`!`（非）、`==`、`!=`、`<`、`<=`、`>`、`>=`、`if`、`match`。
-- **有限序列批量约束**：使用标准库函数 `all_of` 与 `any_of`，统一接受容器（直接传入元素值，如 `all_of(xs, |x| x != target)`）或区间（需要索引对齐时传入 `0..len`，如 `all_of(0..len, |i| ...)`）。它们既是普通可执行函数（可无缝用于 `check where` 运行时检查），也具备编译期自动证明规约。
+- **有限序列批量约束**：使用标准库函数 `all_of` 与 `any_of`，统一接受容器（直接传入元素值，如 `all_of(xs, |x| x != target)`）或区间（需要索引对齐时传入 `0..len`，如 `all_of(0..len, |i| ...)`）。它们可以参与静态证明，也可以在运行时求值并将布尔结果传给 `assert`。
 - **无限域与泛型定律**：无法枚举遍历的通用定律直接在 `where` 中以函数类型或精化类型表达：
   - 通用条件定律写作 `where (x: T, where P) -> Q`（或具名 `where law: (x: T, where P) -> Q`）；
   - 存在性约束在需要暴露具体见证或见证唯一时写作精化类型 `(k: T, where P)`；当存在多个可能见证且需作为 `Prop` 放进 `where` 时，使用标准库命题截断函数 `some((x: T, where P))`。
@@ -157,7 +157,7 @@ fun sort(
   comptime T: Type,
   xs: Array(T),
   using ord: Ord(T),
-) -> (r: Array(T), where is_sorted(r), where is_perm(xs, r)) {
+) -> (r: Array(T), where is_sorted(r, ord: ord), where is_perm(xs, r)) {
   ...
 }
 
@@ -166,7 +166,7 @@ fun binary_search(
   xs: Array(T),
   target: T,
   using ord: Ord(T),
-  where is_sorted(xs),
+  where is_sorted(xs, ord: ord),
 ) -> (
   r: Option(u64),
   where match r {
@@ -204,6 +204,8 @@ fun binary_search(
 1. **隐式拆包（消除）**：当表达式 `e` 具有类型 `(x: T, where P)` 而期望类型为 `T` 时，Elaborator 自动投影其值分量 `e.val`，并将 `e.proof : P[e.val/x]` 注入当前上下文供后续契约证明使用。
 2. **隐式打包（引入）**：当表达式 `e` 具有类型 `T` 而期望类型为 `(x: T, where P)` 时，Elaborator 自动构造依赖对 `(e, ?goal)`，并生成 `0`-multiplicity 证明义务 `?goal : P[e/x]`。
 
+若 `f()` 的返回类型为 `(x: u64, y: u64, where x != y)`，则 `let p = f();` 中的 `p` 保留完整的返回类型，字段投影 `p.x` 和 `p.y` 的类型均为 `u64`，后续证明可使用约束 `p.x != p.y`。
+
 Elaborator **不执行**容器类型的自动协变转换（例如不将 `Array(NonZero)` 自动视为 `Array(u64)`），以保持类型推断的可预测性与内核简洁性。
 
 ### 3.5 展开控制
@@ -230,7 +232,8 @@ Fun 的目标类型内核基于直谓笛卡尔立方类型论（Cubical HoTT / c
 | 返回/精化中的 `(x: T, where P)` | 依赖对 `Sigma (x: T), 0 (P x)`，要求 `P : hProp` | 仅保留值分量 `x` |
 | 结构体中的 `where I` | 带 `0`-multiplicity 证明字段的依赖记录 | 仅保留运行时字段 |
 | `comptime fun` | `0`-multiplicity 纯总函数 | 完全擦除 |
-| 语句位置的 `Prop` / `(unit, where P)` 调用与 `comptime { ... }` 块 | `0`-multiplicity 局部证明项（其结论注入后续词法上下文） | 完全擦除 |
+| 编译期引理调用与 `comptime { ... }` 块 | 零重数的局部证明项 | 完全擦除 |
+| 返回 `(unit, where P)` 的运行时调用 | 正常返回时将证明分量引入后续上下文 | 擦除证明，保留求值和中止行为 |
 | `where` 中的值级 `==` | `hSet` 值上的 Cubical `Path` 相等（自动为 `hProp`） | 完全擦除 |
 | `where` 中的一般 `P \|\| Q` | 命题截断析取（`hProp` HIT） | 完全擦除 |
 | `some(A)` | 命题截断（`hProp` HIT） | 完全擦除 |
@@ -244,7 +247,7 @@ Fun 的目标类型内核基于直谓笛卡尔立方类型论（Cubical HoTT / c
 Fun 采用“自动消解为主、局部提示与引理兜底、小内核终审”的验证架构：
 
 1. **自动消解层（默认）**：编译器内置面向线性算术、相等性闭合、上下文假设匹配以及 `all_of`/`any_of` 性质的决策过程，自动构造内核可核查的证明项。日常代码只需编写 `where` 契约，无需手写证明。
-2. **局部提示与定律调用层**：当复杂算法无法一步自动证过时，允许在函数体语句位置直接调用具名约束定律（如 `ord.anti(cur, target);`）或标准库局部断言 `assert(P);`（定义为普通 `comptime fun assert(comptime P: Prop, where P) -> (unit, where P)`）。编译器从当前分支上下文自动消解其前提，将结论注入后续词法作用域，并在降级时完全擦除；需要多步辅助推理或局部证明变量时，使用 `comptime { ... }` 块与可执行代码隔离。
+2. **局部提示与定律调用层**：可以在语句位置调用具名定律（如 `ord.anti(cur, target);`），也可以在 `comptime { ... }` 中组织局部证明。编译器检查前提，在后续词法作用域内使用结论，并擦除编译期证明。
 3. **可复用引理层**：对于需要归纳法或商类型路径构造的基础定律（如排序排列不变性、标准库数据结构定律），编写默认不透明的 `comptime fun` 引理沉淀至标准库。在函数体语句位置调用引理时，与具名定律遵循同一 `0`-multiplicity 擦除规则，其输入 `where` 前提由当前上下文自动匹配消解，输出 `where` 结论注入后续上下文。
 
 无论证明项由编译器自动合成还是由引理构造，最终均须通过 Fun 的极小类型内核完成独立核查。
@@ -257,39 +260,44 @@ Fun 采用“自动消解为主、局部提示与引理兜底、小内核终审�
 - **明确责任归属（Blame）**：明确区分调用方违约（未满足被调函数的输入 `where`）、实现方违约（未满足自身的输出 `where`）、不变式破坏（构造结构体时未满足字段 `where`）与高阶回调违约。
 - **失败归因清晰**：在自动消解失败时，准确指出具体失败的 `where` 项（若具名则直接报出约束名，如 `Ord.trans`）及当前已知上下文前提；条件允许时提供反例赋值，区分“契约本身不成立”与“自动化能力不足”。
 
-## 6. 运行时 Fallback 与能力边界
+## 6. 标准库断言与静态契约
 
-Fun 当前阶段优先构建纯静态验证能力，并为渐进式验证预留显式运行时降级机制：
-
-- **显式声明**：需要运行时检查的前置条件显式写作 `check where P`，未标 `check` 的 `where` 一律要求静态证明。
-- **能力诚实性**：带有 `check where P` 的函数，其参数列表中必须持有 `Trap` 能力（通常写作 `using trap: Trap`）。运行时 `P` 求值为 `false` 时通过 `trap.abort(ContractViolation)` 触发契约违约中止。不含 `Trap` 能力的纯函数永远不插入运行时契约检查。
-- **可判定性要求**：`check where P` 仅接受可执行 `bool` 表达式，或具备经证明与 `Path` 一致的 `Decidable` 判定实例的命题。若 `P` 调用了不可执行的 `comptime fun`，编译器直接拒绝降级。
-- **求值顺序与上下文注入**：多条 `check where` 严格按声明顺序求值；每通过一条 `check where P`，`P` 立即注入后续 `check where`、输出 `where` 与函数体的静态已知上下文，供后续静态义务（如数组不越界）直接使用。
+`where P` 声明静态证明义务。若无法证明，编译器报告错误，不自动插入运行时检查。需要检查外部输入时，程序可以在使用该输入前显式调用标准库函数 `assert`。
 
 ```fun
-// 静态验证：调用方证明 is_sorted(xs)，不含 Trap 能力，属于纯函数
-fun binary_search(
-  comptime T: Type,
-  xs: Array(T),
-  target: T,
-  using ord: Ord(T),
-  where is_sorted(xs),
-) -> Option(u64) {
-  ...
+fun assert(cond: bool, trap: Trap) -> (unit, where cond) {
+  if cond {
+    ()
+  } else {
+    trap.abort(ContractViolation)
+  }
 }
+```
 
-// 运行时 fallback：复用同一可执行 fun is_sorted，通过 Trap 能力诚实声明中止边界
+`assert` 通过普通函数的返回契约提供证明，无需专用关键字或对函数名的特殊处理。调用方显式传入可执行的布尔值和中止能力。一般的 `Prop` 不能隐式转换为 `bool`。
+
+- 条件为真时，分支事实证明 `cond == true`，函数返回带有该证明的 `unit`。
+- 条件为假时，`trap.abort` 中止程序。该路径不返回证明，也不能在纯证明中使用。
+- 只有正常返回后的路径可以使用结论。若断言仅在某一分支执行，其他路径不能直接使用该事实。对可变状态的检查只约束求值时的结果。
+
+例如，二分查找要求调用方证明输入有序。检查外部数组时，包装函数先执行谓词，再使用同一个排序字典调用二分查找。
+
+```fun
 fun binary_search_checked(
   comptime T: Type,
   xs: Array(T),
   target: T,
+  trap: Trap,
   using ord: Ord(T),
-  using trap: Trap,
-  check where is_sorted(xs),
 ) -> Option(u64) {
-  ...
+  assert(is_sorted(xs, ord: ord), trap);
+  binary_search(xs, target, ord: ord)
 }
 ```
+
+第 2.4 节的 `is_sorted` 对有序输入逐对比较元素。长度为 n 的数组需要 n(n − 1)/2 次比较，远多于二分查找本身。若调用方已有有序性证明，可以直接调用 `binary_search`。
+
+编译器只擦除断言的证明分量和零大小权限令牌。即使程序没有使用返回的 `unit`，也必须保留条件求值和失败时中止的语义。能力调用本身不能出现在 `where` 中。
 
 ## 7. 待决与后续演进事项
 
