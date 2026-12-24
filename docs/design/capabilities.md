@@ -126,7 +126,7 @@ fun binary_search_checked(
   trap: Trap,
   using ord: Ord(T),
 ) -> Option(u64) {
-  assert(is_sorted(xs, ord: ord), trap);
+  trap.assert(is_sorted(xs, ord: ord));
   binary_search(xs, target, ord: ord)
 }
 
@@ -181,11 +181,11 @@ Elaborator 在类型检查阶段将全部 `using` 参数消解为显式参数：
 - **签名显式性**：`using` 仅允许省略调用点实参，绝不向未声明对应 `using` 参数的外层函数静默透传。
 - **类型类与能力的一致性**：纯接口字典（如 `struct Ord(T)`）与能力对象（如 `cap struct Trap`）共用同一 `using` 解析机制。区别仅在于：纯接口字典允许作为顶层纯常量导入，且允许在 `where` 中使用；`cap struct` 禁止全局声明且禁止进入 `where`。
 
-### 3.3 标准库断言与 `Trap`
+### 3.3 `Trap` 断言与中止边界
 
-`assert(cond, trap)` 在调用点接收一个 `bool` 和一个显式传递的 `Trap` 能力。条件为假时，函数调用 `trap.abort(ContractViolation)`。条件为真时，调用方可以在正常返回后的路径上使用 `cond == true`。
+普通标准库不持有也不触发 `Trap`，一切运行时中止操作统一收口到 `Trap` 能力自身（`trap.abort` 与 `trap.assert`）。`trap.assert(cond)` 在调用点接收一个可执行的 `bool`：条件为假时调用 `trap.abort(ContractViolation)`；条件为真时正常返回，后续路径可使用 `cond == true`。
 
-返回契约 `(unit, where cond)` 只引用纯参数 `cond`。能力调用不能进入编译期证明。擦除 `trap` 令牌与证明分量时，仍须保留运行时检查的行为。函数定义和示例见[标准库断言与静态契约](contracts.md#6-标准库断言与静态契约)。
+返回契约 `(unit, where cond)` 只引用纯参数 `cond`。能力调用不能进入编译期证明。擦除 `trap` 令牌与证明分量时，仍须保留运行时检查的行为。接口定义和示例见 [`Trap` 断言与静态契约](contracts.md#6-trap-断言与静态契约)。
 
 ### 3.4 能力与重数的正交组合
 

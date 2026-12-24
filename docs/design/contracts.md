@@ -222,7 +222,7 @@ Elaborator **不执行**容器类型的自动协变转换（例如不将 `Array(
 
 ### 3.6 定宽整数算术契约
 
-目标语言中，默认定宽整数运算（如 `u64` 的 `+`、`-`、`*`）与 `/` 一致，均通过前置 `where` 契约排除溢出与下溢（例如 `+` 要求 `a <= u64::MAX - b`，`-` 要求 `b <= a`，`*` 要求 `b == 0 || a <= u64::MAX / b`）。不需要静态防溢出证明时，可使用标准库显式函数（纯函数 `checked_add`/`saturating_add`/`wrapping_add`/`overflowing_add` 或消耗 `Trap` 的 `strict_add`），或在连续运算场景使用新类型包装器 `Wrapping<T>` 与 `Saturating<T>`。由此，契约与可执行代码共享同一无溢出算术语义，漏写防溢出前提的算术规约会在静态检查阶段被直接拒绝。
+目标语言中，默认定宽整数运算（如 `u64` 的 `+`、`-`、`*`）与 `/` 一致，均通过前置 `where` 契约排除溢出与下溢（例如 `+` 要求 `a <= u64::MAX - b`，`-` 要求 `b <= a`，`*` 要求 `b == 0 || a <= u64::MAX / b`）。不需要静态防溢出证明时，可使用标准库纯函数（`checked_add`/`saturating_add`/`wrapping_add`/`overflowing_add`）或新类型包装器 `Wrapping<T>` 与 `Saturating<T>`；需要在失败时中止的场景由调用方显式调用 `trap.assert(...)`。由此，普通标准库不包含任何 `Trap` 路径，且契约与可执行代码共享同一无溢出算术语义，漏写防溢出前提的算术规约会在静态检查阶段被直接拒绝。
 
 ## 4. 类型内核映射与运行时擦除
 
@@ -264,27 +264,27 @@ Fun 采用“自动消解为主、局部提示与引理兜底、小内核终审�
 - **明确责任归属（Blame）**：明确区分调用方违约（未满足被调函数的输入 `where`）、实现方违约（未满足自身的输出 `where`）、不变式破坏（构造结构体时未满足字段 `where`）与高阶回调违约。
 - **失败归因清晰**：在自动消解失败时，准确指出具体失败的 `where` 项（若具名则直接报出约束名，如 `Ord.trans`）及当前已知上下文前提；条件允许时提供反例赋值，区分“契约本身不成立”与“自动化能力不足”。
 
-## 6. 标准库断言与静态契约
+## 6. `Trap` 断言与静态契约
 
-`where P` 声明静态证明义务。若无法证明，编译器报告错误，不自动插入运行时检查。需要检查外部输入时，程序可以在使用该输入前显式调用标准库函数 `assert`。
+`where P` 声明静态证明义务。若无法证明，编译器报告错误，不自动插入运行时检查。普通标准库不包含会触发 `Trap` 的函数；所有运行时中止操作统一收口到 `Trap` 能力自身（`trap.abort` 与 `trap.assert`）。需要检查外部输入并在失败时中止时，程序可在调用点显式使用 `trap.assert`。
 
 ```fun
-fun assert(cond: bool, trap: Trap) -> (unit, where cond) {
+fun Trap.assert(self: Trap, cond: bool) -> (unit, where cond) {
   if cond {
     ()
   } else {
-    trap.abort(ContractViolation)
+    self.abort(ContractViolation)
   }
 }
 ```
 
-`assert` 通过普通函数的返回契约提供证明，无需专用关键字或对函数名的特殊处理。调用方显式传入可执行的布尔值和中止能力。一般的 `Prop` 不能隐式转换为 `bool`。
+`trap.assert` 通过返回契约提供证明，无需专用关键字或特殊编译规则。调用方必须持有 `Trap` 能力并传入可执行的布尔值。一般的 `Prop` 不能隐式转换为 `bool`。
 
-- 条件为真时，分支事实证明 `cond == true`，函数返回带有该证明的 `unit`。
-- 条件为假时，`trap.abort` 中止程序。该路径不返回证明，也不能在纯证明中使用。
+- 条件为真时，分支事实证明 `cond == true`，调用返回带有该证明的 `unit`。
+- 条件为假时，`self.abort` 中止程序。该路径不返回证明，也不能在纯证明中使用。
 - 只有正常返回后的路径可以使用结论。若断言仅在某一分支执行，其他路径不能直接使用该事实。对可变状态的检查只约束求值时的结果。
 
-例如，二分查找要求调用方证明输入有序。检查外部数组时，包装函数先执行谓词，再使用同一个排序字典调用二分查找。
+例如，二分查找要求调用方证明输入有序。检查外部数组时，调用方先通过 `trap.assert` 执行谓词，再使用同一个排序字典调用二分查找。
 
 ```fun
 fun binary_search_checked(
@@ -294,7 +294,7 @@ fun binary_search_checked(
   trap: Trap,
   using ord: Ord(T),
 ) -> Option(u64) {
-  assert(is_sorted(xs, ord: ord), trap);
+  trap.assert(is_sorted(xs, ord: ord));
   binary_search(xs, target, ord: ord)
 }
 ```
