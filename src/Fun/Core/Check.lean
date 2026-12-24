@@ -39,10 +39,8 @@ public structure CheckCtx where
     (ty : Val) (isCap : Bool) : CheckCtx :=
   ctx.push mult ty isCap (.neu (.var ctx.lvl))
 
-@[expose] public def buildDefPi (kind : PiKind) :
-    List CParam -> Term -> Term
-  | [], retTy => retTy
-  | p :: ps, retTy => .pi kind p.mult p.ty (buildDefPi kind ps retTy)
+@[expose] public def CheckCtx.tyEnv (ctx : CheckCtx) : List Val :=
+  ctx.entries.map (fun e => e.ty)
 
 mutual
   /-- Bidirectional Core TT type inference (`stage` tracks runtime vs erased,
@@ -450,7 +448,7 @@ mutual
       | _ => .error (.typeError "expected Lift type for lift")
     | _ => do
       let actual <- inferTerm fuel prog bound stage allowCap ctx t
-      let ok <- conv fuel prog ctx.lvl (.space 0) expected actual
+      let ok <- conv fuel prog ctx.tyEnv (.space 0) expected actual
       if ok then .ok ()
       else .error (.typeError "type mismatch")
   termination_by (termSize t, (1 : Nat))
@@ -502,7 +500,7 @@ end
     | .space 0 => do
       let retVal <- eval fuel prog ctx.env d.retTy
       if idx == prog.mainId then do
-        let isU64 <- conv fuel prog ctx.lvl (.space 0) retVal .u64Ty
+        let isU64 <- conv fuel prog ctx.tyEnv (.space 0) retVal .u64Ty
         if !isU64 then
           .error (.typeError "main return type must be u64")
       checkTerm fuel prog idx .runtime (d.piKind == .cap) ctx d.body retVal

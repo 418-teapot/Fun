@@ -183,7 +183,7 @@ private def testNbE : IO Bool := do
   let etaVal : Val :=
     .lam { env := [fVal], body := .app (.var 1) (.var 0) }
   ok := ok && (<- assertEq "pi eta equivalence"
-    (conv defaultFuel emptyProg 1 piTyVal etaVal fVal) (.ok true))
+    (conv defaultFuel emptyProg [piTyVal] piTyVal etaVal fVal) (.ok true))
 
   let expProg : CProgram := {
     caps := #[trapDecl]
@@ -259,7 +259,8 @@ private def testNbE : IO Bool := do
     .pair .many .many (.neu (.fst .many .many (.var 0)))
       (.neu (.snd .many .many (.var 0)))
   ok := ok && (<- assertEq "sigma eta equivalence"
-    (conv defaultFuel emptyProg 1 sigmaTyVal pVal etaPairVal) (.ok true))
+    (conv defaultFuel emptyProg [sigmaTyVal] sigmaTyVal pVal etaPairVal)
+    (.ok true))
 
   ok := ok && (<- assertEq "NbE lower (lift v) reduces to v"
     (evalQuote emptyProg [] 0 (.lower (.lift (.u64Lit 42))))
@@ -269,7 +270,8 @@ private def testNbE : IO Bool := do
   let xVal : Val := .neu (.var 0)
   let etaLiftVal : Val := .lift (.neu (.lower (.var 0)))
   ok := ok && (<- assertEq "lift eta equivalence"
-    (conv defaultFuel emptyProg 1 liftTyVal xVal etaLiftVal) (.ok true))
+    (conv defaultFuel emptyProg [liftTyVal] liftTyVal xVal etaLiftVal)
+    (.ok true))
 
   let stuckApp : Term := .app (.u64Lit 0) (.u64Lit 0)
   ok := ok && (<- assertEq "NbE boolRec true short-circuits elseBranch"
@@ -287,7 +289,7 @@ private def testNbE : IO Bool := do
     (evalQuote emptyProg [.neu (.var 0)] 1 neuBoolRec) (.ok neuBoolRec))
 
   ok := ok && (<- assertEq "conv proof irrelevance on isTrue"
-    (conv defaultFuel emptyProg 1 (.isTrue (.neu (.var 0)))
+    (conv defaultFuel emptyProg [.boolTy] (.isTrue (.neu (.var 0)))
       .trueIntro (.neu (.var 0)))
     (.ok true))
 
@@ -306,7 +308,73 @@ private def testNbE : IO Bool := do
   let divNeu2 : Val :=
     .neu (.divUnchecked (.u64Lit 20) (.u64Lit 0) (.neu (.var 0)))
   ok := ok && (<- assertEq "convNeutral divUnchecked ignores proofs"
-    (conv defaultFuel emptyProg 1 .u64Ty divNeu1 divNeu2) (.ok true))
+    (conv defaultFuel emptyProg [.isTrue (.boolLit false)] .u64Ty
+      divNeu1 divNeu2)
+    (.ok true))
+
+  let opaquePropProg : CProgram := {
+    caps := #[]
+    defs := #[{
+      name := "opaque_div"
+      unfold := false
+      piKind := .pure
+      params := [
+        { mult := .many, ty := .u64Ty },
+        { mult := .zero
+          ty := .isTrue (.primBin .ne (.var 0) (.u64Lit 0) none) }
+      ]
+      retTy := .u64Ty
+      body := .divUnchecked (.u64Lit 10) (.var 1) (.var 0)
+    }]
+    mainId := 0
+  }
+  let xNeu : Val := .neu (.var 0)
+  let appP1 : Val := .neu (.app (.app (.defRef 0) xNeu) (.neu (.var 1)))
+  let appP2 : Val := .neu (.app (.app (.defRef 0) xNeu) (.neu (.var 2)))
+  let propEnv : List Val :=
+    [.isTrue (neZeroVal xNeu), .isTrue (neZeroVal xNeu), .u64Ty]
+  ok := ok && (<- assertEq "convNeutral app applies proof irrelevance"
+    (conv defaultFuel opaquePropProg propEnv .u64Ty appP1 appP2) (.ok true))
+
+  let hoTy : Val := .pi .pure .many piTyVal { env := [], body := .u64Ty }
+  let hoEnv : List Val := [piTyVal, hoTy]
+  let gNeu : Val := .neu (.var 1)
+  let gEta : Val := .lam { env := [gNeu], body := .app (.var 1) (.var 0) }
+  let hoApp1 : Val := .neu (.app (.var 0) gNeu)
+  let hoApp2 : Val := .neu (.app (.var 0) gEta)
+  ok := ok && (<- assertEq "convNeutral app applies pi eta to args"
+    (conv defaultFuel emptyProg hoEnv .u64Ty hoApp1 hoApp2) (.ok true))
+
+  let neScrut : Neutral := .primBin .ne xNeu (.u64Lit 0) none
+  let u64Motive : Closure := { env := [], body := .u64Ty }
+  let brThen1 : Closure :=
+    { env := [xNeu], body := .app (.app (.defRef 0) (.var 1)) (.var 0) }
+  let brThen2 : Closure :=
+    { env := [xNeu], body := .app (.app (.defRef 0) (.var 1)) .trueIntro }
+  let brElse : Closure := { env := [], body := .u64Lit 0 }
+  let br1 : Val := .neu (.boolRec u64Motive neScrut brThen1 brElse)
+  let br2 : Val := .neu (.boolRec u64Motive neScrut brThen2 brElse)
+  ok := ok && (<- assertEq "convNeutral boolRec extends tyEnv with path proof"
+    (conv defaultFuel opaquePropProg [.u64Ty] .u64Ty br1 br2) (.ok true))
+
+  let refPairTy : Val := .sigma .many .zero .u64Ty
+    { env := [], body := .isTrue (.primBin .ne (.var 0) (.u64Lit 0) none) }
+  let fstP : Val := .neu (.fst .many .zero (.var 0))
+  let sndP : Val := .neu (.snd .many .zero (.var 0))
+  let projApp1 : Val := .neu (.app (.app (.defRef 0) fstP) sndP)
+  let projApp2 : Val := .neu (.app (.app (.defRef 0) fstP) .trueIntro)
+  ok := ok && (<- assertEq "convNeutral fst/snd synthesize dependent types"
+    (conv defaultFuel opaquePropProg [refPairTy] .u64Ty projApp1 projApp2)
+    (.ok true))
+
+  let lowApp : Val := .neu (.app (.lower (.var 0)) (.u64Lit 5))
+  ok := ok && (<- assertEq "convNeutral lower synthesizes lifted Pi type"
+    (conv defaultFuel emptyProg [.liftTy 1 piTyVal] .u64Ty lowApp lowApp)
+    (.ok true))
+
+  ok := ok && (<- assertEq "convNeutral rejects out-of-bounds var level"
+    (conv defaultFuel emptyProg [.u64Ty] .u64Ty (.neu (.var 2)) (.neu (.var 2)))
+    (.error (.invalidVar 2)))
   return ok
 
 private def testErase : IO Bool := do

@@ -46,6 +46,9 @@ public def empty : ElabCtx :=
 public def valEnv (ctx : ElabCtx) : List Val :=
   ctx.locals.map (fun b => b.val)
 
+public def tyEnv (ctx : ElabCtx) : List Val :=
+  ctx.locals.map (fun b => b.ty)
+
 public def pushLocal (ctx : ElabCtx) (name : String) (mult : Mult)
     (ty val : Val) (isCap : Bool) : ElabCtx :=
   let b : LocalBinding := { name, mult, ty, val, isCap }
@@ -78,7 +81,7 @@ public def evalTerm (ctx : ElabCtx) (loc : Loc) (t : Term) :
 
 public def convVal (ctx : ElabCtx) (loc : Loc) (ty v1 v2 : Val) :
     Except FunError Bool :=
-  match Fun.Core.conv defaultFuel ctx.prog ctx.lvl ty v1 v2 with
+  match Fun.Core.conv defaultFuel ctx.prog ctx.tyEnv ty v1 v2 with
   | .ok b => .ok b
   | .error e => .error (FunError.elabError loc (toString e))
 

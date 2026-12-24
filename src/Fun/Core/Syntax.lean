@@ -269,6 +269,12 @@ end
 public theorem termSize_pos (t : Term) : 0 < termSize t := by
   cases t <;> simp [termSize] <;> omega
 
+/-- Builds the nested `Pi` type of a top-level definition. -/
+@[expose] public def buildDefPi (kind : PiKind) :
+    List CParam -> Term -> Term
+  | [], retTy => retTy
+  | p :: ps, retTy => .pi kind p.mult p.ty (buildDefPi kind ps retTy)
+
 /-- Syntactic fuel-free check that a term uses no capabilities. -/
 @[expose] public def isNoCapTerm (prog : CProgram) (capMask : List Bool) :
     Term -> Bool

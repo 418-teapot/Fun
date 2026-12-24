@@ -94,6 +94,18 @@ public def defaultFuel : Nat := 100000
   else
     .isTrue (.boolLit true)
 
+/-- Looks up the type of de Bruijn level `varLvl` in a newest-first `tyEnv`. -/
+@[expose] public def lookupLevel (tyEnv : List Val) (varLvl : Nat) :
+    Option Val :=
+  if varLvl < tyEnv.length then
+    tyEnv[tyEnv.length - 1 - varLvl]?
+  else
+    none
+
+@[expose] public def coreBinOpValTy : CoreBinOp -> Val
+  | .eq | .ne | .lt | .le => .boolTy
+  | _ => .u64Ty
+
 mutual
   @[expose] public def applyClosure (fuel : Nat) (prog : CProgram)
       (cl : Closure) (arg : Val) : Except CoreError Val :=
@@ -355,37 +367,37 @@ mutual
 end
 
 mutual
-  /-- Type-directed conversion check. Proof irrelevance applies under `.isTrue`
-      and definitional eta applies under `.pi`, `.sigma`, and `.liftTy`, while
-      neutral arguments fall back to structural comparison until wired to a
-      typing context. -/
-  @[expose] public def conv (fuel : Nat) (prog : CProgram) (lvl : Nat)
-      (ty v1 v2 : Val) : Except CoreError Bool :=
+  /-- Type-directed conversion check indexed by a newest-first typing
+      environment `tyEnv` (whose length is the current de Bruijn level).
+      Applies proof irrelevance under `.isTrue` and definitional eta under
+      `.pi`, `.sigma`, and `.liftTy`, including inside neutral subterms. -/
+  @[expose] public def conv (fuel : Nat) (prog : CProgram)
+      (tyEnv : List Val) (ty v1 v2 : Val) : Except CoreError Bool :=
     match fuel with
     | 0 => .error .outOfFuel
     | fuel + 1 =>
       match ty with
       | .isTrue _ => .ok true
-      | .pi _ _ _ cod => do
-        let fresh := Val.neu (.var lvl)
+      | .pi _ _ domTy cod => do
+        let fresh := Val.neu (.var tyEnv.length)
         let codTy <- applyClosure fuel prog cod fresh
         let lhs <- applyVal fuel prog v1 fresh
         let rhs <- applyVal fuel prog v2 fresh
-        conv fuel prog (lvl + 1) codTy lhs rhs
+        conv fuel prog (domTy :: tyEnv) codTy lhs rhs
       | .sigma m1 m2 fstTy sndCl => do
         let l1 <- fstVal m1 m2 v1
         let r1 <- fstVal m1 m2 v2
-        let ok1 <- conv fuel prog lvl fstTy l1 r1
+        let ok1 <- conv fuel prog tyEnv fstTy l1 r1
         if !ok1 then .ok false
         else do
           let sndTy <- applyClosure fuel prog sndCl l1
           let l2 <- sndVal m1 m2 v1
           let r2 <- sndVal m1 m2 v2
-          conv fuel prog lvl sndTy l2 r2
+          conv fuel prog tyEnv sndTy l2 r2
       | .liftTy _ innerTy => do
         let l1 <- lowerVal v1
         let r1 <- lowerVal v2
-        conv fuel prog lvl innerTy l1 r1
+        conv fuel prog tyEnv innerTy l1 r1
       | _ =>
         match v1, v2 with
         | .space l1, .space l2 => .ok (l1 == l2)
@@ -402,136 +414,191 @@ mutual
           if k1 != k2 || m1 != m2 then
             .ok false
           else do
-            let domOk <- conv fuel prog lvl (.space 0) d1 d2
+            let domOk <- conv fuel prog tyEnv (.space 0) d1 d2
             if !domOk then
               .ok false
             else do
-              let fresh := Val.neu (.var lvl)
+              let fresh := Val.neu (.var tyEnv.length)
               let cod1 <- applyClosure fuel prog c1 fresh
               let cod2 <- applyClosure fuel prog c2 fresh
-              conv fuel prog (lvl + 1) (.space 0) cod1 cod2
+              conv fuel prog (d1 :: tyEnv) (.space 0) cod1 cod2
         | .lam c1, .lam c2 => do
-          let fresh := Val.neu (.var lvl)
+          let fresh := Val.neu (.var tyEnv.length)
           let b1 <- applyClosure fuel prog c1 fresh
           let b2 <- applyClosure fuel prog c2 fresh
-          conv fuel prog (lvl + 1) (.space 0) b1 b2
+          conv fuel prog (.space 0 :: tyEnv) (.space 0) b1 b2
         | .sigma m1a m2a f1 s1, .sigma m1b m2b f2 s2 =>
           if m1a != m1b || m2a != m2b then
             .ok false
           else do
-            let fstOk <- conv fuel prog lvl (.space 0) f1 f2
+            let fstOk <- conv fuel prog tyEnv (.space 0) f1 f2
             if !fstOk then
               .ok false
             else do
-              let fresh := Val.neu (.var lvl)
+              let fresh := Val.neu (.var tyEnv.length)
               let snd1 <- applyClosure fuel prog s1 fresh
               let snd2 <- applyClosure fuel prog s2 fresh
-              conv fuel prog (lvl + 1) (.space 0) snd1 snd2
+              conv fuel prog (f1 :: tyEnv) (.space 0) snd1 snd2
         | .pair m1a m2a a1 b1, .pair m1b m2b a2 b2 =>
           if m1a != m1b || m2a != m2b then
             .ok false
           else do
-            let ok1 <- conv fuel prog lvl (.space 0) a1 a2
+            let ok1 <- conv fuel prog tyEnv (.space 0) a1 a2
             if !ok1 then .ok false
-            else conv fuel prog lvl (.space 0) b1 b2
+            else conv fuel prog tyEnv (.space 0) b1 b2
         | .liftTy d1 t1, .liftTy d2 t2 =>
           if d1 != d2 then .ok false
-          else conv fuel prog lvl (.space 0) t1 t2
+          else conv fuel prog tyEnv (.space 0) t1 t2
         | .lift a1, .lift a2 =>
-          conv fuel prog lvl (.space 0) a1 a2
+          conv fuel prog tyEnv (.space 0) a1 a2
         | .prop, .prop => .ok true
         | .isTrue c1, .isTrue c2 =>
-          conv fuel prog lvl .boolTy c1 c2
+          conv fuel prog tyEnv .boolTy c1 c2
         | .trueIntro, .trueIntro => .ok true
-        | .neu n1, .neu n2 => convNeutral fuel prog lvl n1 n2
+        | .neu n1, .neu n2 => do
+          let res <- convNeutral fuel prog tyEnv n1 n2
+          .ok res.isSome
         | _, _ => .ok false
   termination_by fuel
 
-  @[expose] public def convNeutral (fuel : Nat) (prog : CProgram) (lvl : Nat)
-      (n1 n2 : Neutral) : Except CoreError Bool :=
+  /-- Structural conversion for neutral terms that also synthesizes their
+      type on match (`some ty`) so subterms are compared type-directedly. -/
+  @[expose] public def convNeutral (fuel : Nat) (prog : CProgram)
+      (tyEnv : List Val) (n1 n2 : Neutral) :
+      Except CoreError (Option Val) :=
     match fuel with
     | 0 => .error .outOfFuel
     | fuel + 1 =>
       match n1, n2 with
-      | .var l1, .var l2 => .ok (l1 == l2)
-      | .defRef id1, .defRef id2 => .ok (id1 == id2)
+      | .var l1, .var l2 =>
+        if l1 != l2 then .ok none
+        else
+          match lookupLevel tyEnv l1 with
+          | some ty => .ok (some ty)
+          | none => .error (.invalidVar l1)
+      | .defRef id1, .defRef id2 =>
+        if id1 != id2 then .ok none
+        else
+          match prog.defs[id1]? with
+          | some d => do
+            let ty <- eval fuel prog [] (buildDefPi d.piKind d.params d.retTy)
+            .ok (some ty)
+          | none => .error (.invalidDef id1)
       | .app f1 a1, .app f2 a2 => do
-        let fnOk <- convNeutral fuel prog lvl f1 f2
-        if !fnOk then .ok false
-        else conv fuel prog lvl (.space 0) a1 a2
-      | .primBin op1 l1 r1 c1, .primBin op2 l2 r2 c2 =>
-        if op1 != op2 then
-          .ok false
-        else do
-          let lOk <- conv fuel prog lvl .u64Ty l1 l2
-          if !lOk then
-            .ok false
+        match <- convNeutral fuel prog tyEnv f1 f2 with
+        | none => .ok none
+        | some (.pi _ _ domTy codCl) => do
+          let argOk <- conv fuel prog tyEnv domTy a1 a2
+          if !argOk then .ok none
           else do
-            let rOk <- conv fuel prog lvl .u64Ty r1 r2
-            if !rOk then
-              .ok false
+            let resTy <- applyClosure fuel prog codCl a1
+            .ok (some resTy)
+        | some _ => .ok none
+      | .primBin op1 l1 r1 c1, .primBin op2 l2 r2 c2 =>
+        if op1 != op2 then .ok none
+        else do
+          let lOk <- conv fuel prog tyEnv .u64Ty l1 l2
+          if !lOk then .ok none
+          else do
+            let rOk <- conv fuel prog tyEnv .u64Ty r1 r2
+            if !rOk then .ok none
             else
               match c1, c2 with
-              | none, none => .ok true
-              | some v1, some v2 => conv fuel prog lvl (.space 0) v1 v2
-              | _, _ => .ok false
+              | none, none => .ok (some (coreBinOpValTy op1))
+              | some v1, some v2 => do
+                let cOk <- conv fuel prog tyEnv (.capRef 0) v1 v2
+                if !cOk then .ok none
+                else .ok (some (coreBinOpValTy op1))
+              | _, _ => .ok none
       | .unitRec m1 s1 b1, .unitRec m2 s2 b2 => do
-        let sOk <- convNeutral fuel prog lvl s1 s2
-        if !sOk then
-          .ok false
-        else do
-          let fresh := Val.neu (.var lvl)
+        match <- convNeutral fuel prog tyEnv s1 s2 with
+        | none => .ok none
+        | some _ => do
+          let fresh := Val.neu (.var tyEnv.length)
           let mv1 <- applyClosure fuel prog m1 fresh
           let mv2 <- applyClosure fuel prog m2 fresh
-          let mOk <- conv fuel prog (lvl + 1) (.space 0) mv1 mv2
-          if !mOk then .ok false
-          else conv fuel prog lvl (.space 0) b1 b2
-      | .boolRec m1 s1 t1 e1, .boolRec m2 s2 t2 e2 => do
-        let sOk <- convNeutral fuel prog lvl s1 s2
-        if !sOk then
-          .ok false
-        else do
-          let fresh := Val.neu (.var lvl)
-          let mv1 <- applyClosure fuel prog m1 fresh
-          let mv2 <- applyClosure fuel prog m2 fresh
-          let mOk <- conv fuel prog (lvl + 1) (.space 0) mv1 mv2
-          if !mOk then
-            .ok false
+          let mOk <- conv fuel prog (.unitTy :: tyEnv) (.space 0) mv1 mv2
+          if !mOk then .ok none
           else do
+            let bodyTy <- applyClosure fuel prog m1 .unitLit
+            let bOk <- conv fuel prog tyEnv bodyTy b1 b2
+            if !bOk then .ok none
+            else do
+              let resTy <- applyClosure fuel prog m1 (.neu s1)
+              .ok (some resTy)
+      | .boolRec m1 s1 t1 e1, .boolRec m2 s2 t2 e2 => do
+        match <- convNeutral fuel prog tyEnv s1 s2 with
+        | none => .ok none
+        | some _ => do
+          let fresh := Val.neu (.var tyEnv.length)
+          let mv1 <- applyClosure fuel prog m1 fresh
+          let mv2 <- applyClosure fuel prog m2 fresh
+          let mOk <- conv fuel prog (.boolTy :: tyEnv) (.space 0) mv1 mv2
+          if !mOk then .ok none
+          else do
+            let thenTy <- applyClosure fuel prog m1 (.boolLit true)
             let tv1 <- applyClosure fuel prog t1 fresh
             let tv2 <- applyClosure fuel prog t2 fresh
-            let tOk <- conv fuel prog (lvl + 1) (.space 0) tv1 tv2
-            if !tOk then
-              .ok false
+            let tEnv := Val.isTrue (.neu s1) :: tyEnv
+            let tOk <- conv fuel prog tEnv thenTy tv1 tv2
+            if !tOk then .ok none
             else do
+              let elseTy <- applyClosure fuel prog m1 (.boolLit false)
               let ev1 <- applyClosure fuel prog e1 fresh
               let ev2 <- applyClosure fuel prog e2 fresh
-              conv fuel prog (lvl + 1) (.space 0) ev1 ev2
+              let eEnv := Val.isTrue (boolNotVal (.neu s1)) :: tyEnv
+              let eOk <- conv fuel prog eEnv elseTy ev1 ev2
+              if !eOk then .ok none
+              else do
+                let resTy <- applyClosure fuel prog m1 (.neu s1)
+                .ok (some resTy)
       | .neverRec m1 s1, .neverRec m2 s2 => do
-        let sOk <- convNeutral fuel prog lvl s1 s2
-        if !sOk then
-          .ok false
-        else do
-          let fresh := Val.neu (.var lvl)
+        match <- convNeutral fuel prog tyEnv s1 s2 with
+        | none => .ok none
+        | some _ => do
+          let fresh := Val.neu (.var tyEnv.length)
           let mv1 <- applyClosure fuel prog m1 fresh
           let mv2 <- applyClosure fuel prog m2 fresh
-          conv fuel prog (lvl + 1) (.space 0) mv1 mv2
+          let mOk <- conv fuel prog (.neverTy :: tyEnv) (.space 0) mv1 mv2
+          if !mOk then .ok none
+          else do
+            let resTy <- applyClosure fuel prog m1 (.neu s1)
+            .ok (some resTy)
       | .trapAbort r1 c1, .trapAbort r2 c2 =>
-        if r1 != r2 then .ok false
-        else conv fuel prog lvl (.space 0) c1 c2
+        if r1 != r2 then .ok none
+        else do
+          let cOk <- conv fuel prog tyEnv (.capRef 0) c1 c2
+          if !cOk then .ok none
+          else .ok (some .neverTy)
       | .fst m1a m2a p1, .fst m1b m2b p2 =>
-        if m1a != m1b || m2a != m2b then .ok false
-        else convNeutral fuel prog lvl p1 p2
+        if m1a != m1b || m2a != m2b then .ok none
+        else do
+          match <- convNeutral fuel prog tyEnv p1 p2 with
+          | some (.sigma _ _ fstTy _) => .ok (some fstTy)
+          | _ => .ok none
       | .snd m1a m2a p1, .snd m1b m2b p2 =>
-        if m1a != m1b || m2a != m2b then .ok false
-        else convNeutral fuel prog lvl p1 p2
-      | .lower v1, .lower v2 =>
-        convNeutral fuel prog lvl v1 v2
-      | .divUnchecked l1 r1 _, .divUnchecked l2 r2 _ => do
-        let lOk <- conv fuel prog lvl .u64Ty l1 l2
-        if !lOk then .ok false
-        else conv fuel prog lvl .u64Ty r1 r2
-      | _, _ => .ok false
+        if m1a != m1b || m2a != m2b then .ok none
+        else do
+          match <- convNeutral fuel prog tyEnv p1 p2 with
+          | some (.sigma m1 m2 _ sndCl) => do
+            let sndTy <- applyClosure fuel prog sndCl (.neu (.fst m1 m2 p1))
+            .ok (some sndTy)
+          | _ => .ok none
+      | .lower v1, .lower v2 => do
+        match <- convNeutral fuel prog tyEnv v1 v2 with
+        | some (.liftTy _ innerTy) => .ok (some innerTy)
+        | _ => .ok none
+      | .divUnchecked l1 r1 p1, .divUnchecked l2 r2 p2 => do
+        let lOk <- conv fuel prog tyEnv .u64Ty l1 l2
+        if !lOk then .ok none
+        else do
+          let rOk <- conv fuel prog tyEnv .u64Ty r1 r2
+          if !rOk then .ok none
+          else do
+            let pOk <- conv fuel prog tyEnv (.isTrue (neZeroVal r1)) p1 p2
+            if !pOk then .ok none
+            else .ok (some .u64Ty)
+      | _, _ => .ok none
   termination_by fuel
 end
 
