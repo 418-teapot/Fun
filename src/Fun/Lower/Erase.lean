@@ -13,15 +13,12 @@ open Fun.Runtime
   | .overflow => .overflow
   | .contractViolation => .contractViolation
 
-@[expose] public def erasePrimBinOp : CoreBinOp -> Option Term -> Option RBinOp
-  | .wrappingAdd, none => some .wrappingAdd
-  | .checkedAdd, some _ => some .checkedAdd
-  | .checkedDiv, some _ => some .checkedDiv
-  | .eq, none => some .eq
-  | .ne, none => some .ne
-  | .lt, none => some .lt
-  | .le, none => some .le
-  | _, _ => none
+@[expose] public def eraseBinOp : CoreBinOp -> RBinOp
+  | .wrappingAdd => .wrappingAdd
+  | .eq => .eq
+  | .ne => .ne
+  | .lt => .lt
+  | .le => .le
 
 @[expose] public def eraseVarAux (origIx ix kept : Nat) :
     List Bool -> Except CoreError Nat
@@ -68,7 +65,7 @@ public theorem collectAppSpine_bound (t : Term) (acc : List Term) :
     omega
   | .space _ | .cap | .u64Ty | .unitTy | .unitLit | .boolTy | .boolLit _
   | .neverTy | .capRef _ | .pi _ _ _ _ | .lam _ | .var _ | .defRef _
-  | .letIn _ _ _ _ | .u64Lit _ | .primBin _ _ _ _ | .unitRec _ _ _
+  | .letIn _ _ _ _ | .u64Lit _ | .primBin _ _ _ | .unitRec _ _ _
   | .boolRec _ _ _ _ | .neverRec _ _ | .trapAbort _ _
   | .sigma _ _ _ _ | .pair _ _ _ _ | .fst _ _ _ | .snd _ _ _
   | .liftTy _ _ | .lift _ | .lower _
@@ -105,13 +102,10 @@ mutual
     | .neverRec _ scrut => eraseExpr prog bound mask scrut
     | .trapAbort reason _ => .ok (.trap (eraseTrapReason reason))
     | .ann t _ => eraseExpr prog bound mask t
-    | .primBin op l r capArg =>
-      match erasePrimBinOp op capArg with
-      | none => .error (.eraseError "malformed primitive binary op")
-      | some rOp => do
-        let rl <- eraseExpr prog bound mask l
-        let rr <- eraseExpr prog bound mask r
-        .ok (.bin rOp rl rr)
+    | .primBin op l r => do
+      let rl <- eraseExpr prog bound mask l
+      let rr <- eraseExpr prog bound mask r
+      .ok (.bin (eraseBinOp op) rl rr)
     | .app fn arg =>
       have _hSpine : 2 * sumTermSize (collectAppSpine fn [arg]).2 + 1 <
           2 * termSize t := by

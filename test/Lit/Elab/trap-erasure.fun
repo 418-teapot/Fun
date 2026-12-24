@@ -2,19 +2,25 @@
 
 // CHECK-NOT: {{.}}
 // CHECK: {{^}}(program (main 1){{$}}
-// CHECK-NEXT: {{^}}  (func 0 (arity 2) (checked_div (var 1) (var 0))){{$}}
+// CHECK-NEXT: {{^}}  (func 0 (arity 2)
+// CHECK-SAME: (let (if (ne (var 0) (num 0)) (unit) (trap contract_violation))
+// CHECK-SAME: (seq (var 0) (div_unchecked (var 2) (var 1))))){{$}}
 // CHECK-NEXT: {{^}}  (func 1 (arity 0) (let (num 10) (let (num 2)
-// CHECK-SAME: (checked_add (call 0 (var 1) (var 0)) (num 3))))){{$}}
+// CHECK-SAME: (let (if (ne (var 0) (num 0)) (unit) (trap contract_violation))
+// CHECK-SAME: (seq (var 0)
+// CHECK-SAME: (wrapping_add (call 0 (var 2) (var 1)) (num 3))))))){{$}}
 // CHECK-NEXT: {{^}}){{$}}
 // CHECK-NOT: {{.}}
 
 fun div_val(t: Trap, a: u64, b: u64) -> u64 {
-  checked_div(a, b, t)
+  t.assert(b != 0);
+  a / b
 }
 
 fun main(trap: Trap) -> u64 {
   let x: u64 = 10;
   let alt: Trap = trap;
   let y: u64 = 2;
-  checked_add(div_val(alt, x, y), 3, alt)
+  alt.assert(y != 0);
+  wrapping_add(div_val(alt, x, y), 3)
 }

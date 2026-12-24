@@ -35,75 +35,102 @@ namespace BinOp
 
 end BinOp
 
-/-- Surface AST expressions (unified for expressions and type expressions,
-    no hardcoded built-in types). -/
-public inductive SExpr where
-  | num     (loc : Loc) (value : Nat)
-  | boolLit (loc : Loc) (value : Bool)
-  | var     (loc : Loc) (name : String)
-  | letIn   (loc : Loc) (name : String) (ty : SExpr) (value body : SExpr)
-  | bin     (loc : Loc) (op : BinOp) (left right : SExpr)
-  | not     (loc : Loc) (expr : SExpr)
-  | ifExpr  (loc : Loc) (cond thenBranch elseBranch : SExpr)
-  | call    (loc : Loc) (name : String) (args : List SExpr)
-  deriving Repr, BEq
+mutual
+  /-- Surface AST types and expressions (no hardcoded built-in types). -/
+  public inductive SType where
+    | expr   (expr : SExpr)
+    | refine (loc : Loc) (binder : Option String) (base : SType) (pred : SExpr)
+    deriving Repr, BEq
 
-namespace SExpr
+  public inductive SExpr where
+    | num        (loc : Loc) (value : Nat)
+    | boolLit    (loc : Loc) (value : Bool)
+    | unitLit    (loc : Loc)
+    | var        (loc : Loc) (name : String)
+    | letIn      (loc : Loc) (name : String) (ty : SType)
+        (value body : SExpr)
+    | seq        (loc : Loc) (first rest : SExpr)
+    | bin        (loc : Loc) (op : BinOp) (left right : SExpr)
+    | not        (loc : Loc) (expr : SExpr)
+    | ifExpr     (loc : Loc) (cond thenBranch elseBranch : SExpr)
+    | call       (loc : Loc) (name : String) (args : List SExpr)
+    | methodCall (loc : Loc) (target : SExpr) (method : String)
+        (args : List SExpr)
+    | proj       (loc : Loc) (target : SExpr) (index : Nat)
+    deriving Repr, BEq
+end
 
-@[expose] public def loc : SExpr -> Loc
-  | .num l _           => l
-  | .boolLit l _       => l
-  | .var l _           => l
-  | .letIn l _ _ _ _ => l
-  | .bin l _ _ _       => l
-  | .not l _           => l
-  | .ifExpr l _ _ _    => l
-  | .call l _ _        => l
+@[expose] public def SExpr.loc : SExpr -> Loc
+  | .num l _            => l
+  | .boolLit l _        => l
+  | .unitLit l          => l
+  | .var l _            => l
+  | .letIn l _ _ _ _    => l
+  | .seq l _ _          => l
+  | .bin l _ _ _        => l
+  | .not l _            => l
+  | .ifExpr l _ _ _     => l
+  | .call l _ _         => l
+  | .methodCall l _ _ _ => l
+  | .proj l _ _         => l
+
+@[expose] public def SType.loc : SType -> Loc
+  | .expr e         => e.loc
+  | .refine l _ _ _ => l
 
 mutual
-  public def dump : SExpr -> String
+  public def SType.dump : SType -> String
+    | .expr e => SExpr.dump e
+    | .refine _ none base pred =>
+      s!"(refine {SType.dump base} {SExpr.dump pred})"
+    | .refine _ (some name) base pred =>
+      s!"(refine {name} {SType.dump base} {SExpr.dump pred})"
+  termination_by t => sizeOf t
+
+  public def SExpr.dump : SExpr -> String
     | .num _ v => s!"(num {v})"
     | .boolLit _ b => s!"(bool {b})"
+    | .unitLit _ => "()"
     | .var _ name => s!"(var {name})"
     | .letIn _ name ty val body =>
-      s!"(let {name} {ty.dump} {val.dump} {body.dump})"
+      s!"(let {name} {SType.dump ty} {SExpr.dump val} {SExpr.dump body})"
+    | .seq _ first rest =>
+      s!"(seq {SExpr.dump first} {SExpr.dump rest})"
     | .bin _ op l r =>
-      s!"({op.dump} {l.dump} {r.dump})"
+      s!"({op.dump} {SExpr.dump l} {SExpr.dump r})"
     | .not _ e =>
-      s!"(! {e.dump})"
+      s!"(! {SExpr.dump e})"
     | .ifExpr _ c t e =>
-      s!"(if {c.dump} {t.dump} {e.dump})"
+      s!"(if {SExpr.dump c} {SExpr.dump t} {SExpr.dump e})"
     | .call _ name args =>
-      let argsStr := String.intercalate " " (dumpList args)
+      let argsStr := String.intercalate " " (SExpr.dumpList args)
       if argsStr.isEmpty then s!"(call {name})" else s!"(call {name} {argsStr})"
+    | .methodCall _ target method args =>
+      let argsStr := String.intercalate " " (SExpr.dumpList args)
+      let tStr := SExpr.dump target
+      if argsStr.isEmpty then s!"(mcall {tStr} {method})"
+      else s!"(mcall {tStr} {method} {argsStr})"
+    | .proj _ target idx =>
+      s!"(proj {SExpr.dump target} {idx})"
   termination_by e => sizeOf e
 
-  public def dumpList : List SExpr -> List String
+  public def SExpr.dumpList : List SExpr -> List String
     | [] => []
-    | a :: rest => dump a :: dumpList rest
+    | a :: rest => SExpr.dump a :: SExpr.dumpList rest
   termination_by args => sizeOf args
 end
 
-end SExpr
-
-public inductive ParamKind where
-  | comptime
-  | value
-  deriving Repr, BEq, DecidableEq
-
-public structure SParam where
-  loc  : Loc
-  kind : ParamKind
-  name : String
-  ty   : SExpr
+public inductive SParam where
+  | typed    (loc : Loc) (isComptime : Bool) (name : String) (ty : SType)
+  | contract (loc : Loc) (pred : SExpr)
   deriving Repr, BEq
 
 namespace SParam
 
-public def dump (p : SParam) : String :=
-  match p.kind with
-  | .comptime => s!"(comptime-param {p.name} {p.ty.dump})"
-  | .value    => s!"(param {p.name} {p.ty.dump})"
+public def dump : SParam -> String
+  | .typed _ true name ty  => s!"(comptime-param {name} {ty.dump})"
+  | .typed _ false name ty => s!"(param {name} {ty.dump})"
+  | .contract _ pred       => s!"(where {pred.dump})"
 
 end SParam
 
@@ -130,7 +157,7 @@ public structure SFunc where
   attrs  : List SAttr
   name   : String
   params : List SParam
-  retTy  : SExpr
+  retTy  : SType
   body   : SExpr
   deriving Repr, BEq
 

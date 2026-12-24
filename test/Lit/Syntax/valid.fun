@@ -7,8 +7,7 @@
 // CHECK-NEXT: {{^}}  (fun helper ((param a (var u64))
 // CHECK-SAME: (param t (var Trap))) (var u64)
 // CHECK-SAME: (let local_trap (var Trap) (var t)
-// CHECK-SAME: (call checked_div (var a) (num 2)
-// CHECK-SAME: (var local_trap)))){{$}}
+// CHECK-SAME: (call wrapping_add (var a) (num 2)))){{$}}
 // CHECK-NEXT: {{^}}  (fun main ((param trap (var Trap))) (var u64)
 // CHECK-SAME: (let a (var bool) (bool true)
 // CHECK-SAME: (let b (var bool) (bool false)
@@ -26,7 +25,7 @@ fun helper(
   t: Trap,
 ) -> u64 {
   let local_trap: Trap = t;
-  checked_div(a, 2, local_trap,)
+  wrapping_add(a, 2,)
 }
 
 fun main(trap: Trap) -> u64 {

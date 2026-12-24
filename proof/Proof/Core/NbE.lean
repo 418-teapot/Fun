@@ -80,14 +80,7 @@ mutual
             first
               | exact hok
               | exact applyVal_fuel_mono hle' hok
-              | exact eval_fuel_mono hle' hok
-              | (
-                cases ‹Option Term› <;> (try dsimp only at hok ⊢) <;> first
-                  | exact hok
-                  | (
-                    bind_step hok (eval_fuel_mono hle')
-                    try bind_step hok _root_.id
-                    exact hok)))
+              | exact eval_fuel_mono hle' hok)
           | (
             bind_as hok sv := eval_fuel_mono hle'
             cases sv <;> first
@@ -152,15 +145,7 @@ mutual
               | bind_step hok (quote_fuel_mono hle')
               | bind_step hok (quoteNeutral_fuel_mono hle')
               | bind_step hok (applyClosure_fuel_mono hle'))
-            first
-              | exact hok
-              | (
-                cases ‹Option Val› <;> (try dsimp only at hok ⊢) <;> first
-                  | exact hok
-                  | (
-                    bind_step hok (quote_fuel_mono hle')
-                    try bind_step hok _root_.id
-                    exact hok)))
+            exact hok)
   termination_by f1
 end
 
@@ -303,18 +288,7 @@ mutual
                   | true =>
                     try dsimp only at hok ⊢
                     bind_as hok rOk := conv_fuel_mono hle'
-                    cases rOk with
-                    | false => exact hok
-                    | true =>
-                      try dsimp only at hok ⊢
-                      cases ‹Option Val› with
-                      | none => cases ‹Option Val› <;> exact hok
-                      | some v1 =>
-                        cases ‹Option Val› with
-                        | none => exact hok
-                        | some v2 =>
-                          bind_as hok cOk := conv_fuel_mono hle'
-                          cases cOk <;> exact hok))
+                    cases rOk <;> exact hok))
           | (
             bind_as hok fRes := convNeutral_fuel_mono hle'
             cases fRes with
@@ -404,24 +378,6 @@ public theorem eval_cap_def_neutral {fuel : Nat} {prog : CProgram}
   simp only [eval, hDef, hCap]
   have hFalse : (PiKind.cap == PiKind.pure) = false := by decide
   simp [hFalse]
-
-public theorem eval_checkedAdd_neutral {fuel : Nat} {prog : CProgram}
-    {env : List Val} {l r c : Term} {lv rv cv : Val}
-    (hl : eval fuel prog env l = .ok lv)
-    (hr : eval fuel prog env r = .ok rv)
-    (hc : eval fuel prog env c = .ok cv) :
-    eval (fuel + 1) prog env (.primBin .checkedAdd l r (some c)) =
-      .ok (.neu (.primBin .checkedAdd lv rv (some cv))) := by
-  simp [eval, Bind.bind, Except.bind, hl, hr, hc]
-
-public theorem eval_checkedDiv_neutral {fuel : Nat} {prog : CProgram}
-    {env : List Val} {l r c : Term} {lv rv cv : Val}
-    (hl : eval fuel prog env l = .ok lv)
-    (hr : eval fuel prog env r = .ok rv)
-    (hc : eval fuel prog env c = .ok cv) :
-    eval (fuel + 1) prog env (.primBin .checkedDiv l r (some c)) =
-      .ok (.neu (.primBin .checkedDiv lv rv (some cv))) := by
-  simp [eval, Bind.bind, Except.bind, hl, hr, hc]
 
 public theorem eval_trapAbort_neutral {fuel : Nat} {prog : CProgram}
     {env : List Val} {reason : CoreTrapReason} {capArg : Term} {cv : Val}

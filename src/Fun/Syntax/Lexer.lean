@@ -14,6 +14,7 @@ public inductive TokenKind where
   | kwIf
   | kwElse
   | kwComptime
+  | kwWhere
   | ident (name : String)
   | intLit (value : Nat)
   | lparen
@@ -26,6 +27,7 @@ public inductive TokenKind where
   | colon
   | comma
   | semi
+  | dot
   | eq
   | eqeq
   | bangEq
@@ -52,6 +54,7 @@ public def describe : TokenKind -> String
   | .kwIf       => "`if`"
   | .kwElse     => "`else`"
   | .kwComptime => "`comptime`"
+  | .kwWhere    => "`where`"
   | .ident s    => s!"identifier `{s}`"
   | .intLit n   => s!"integer `{n}`"
   | .lparen     => "`(`"
@@ -64,6 +67,7 @@ public def describe : TokenKind -> String
   | .colon      => "`:`"
   | .comma      => "`,`"
   | .semi       => "`;`"
+  | .dot        => "`.`"
   | .eq         => "`=`"
   | .eqeq       => "`==`"
   | .bangEq     => "`!=`"
@@ -168,6 +172,7 @@ private def keywordOrIdent (s : String) : TokenKind :=
   | "if"       => .kwIf
   | "else"     => .kwElse
   | "comptime" => .kwComptime
+  | "where"    => .kwWhere
   | _          => .ident s
 
 private def singleCharKind? : Char -> Option TokenKind
@@ -183,6 +188,7 @@ private def singleCharKind? : Char -> Option TokenKind
   | '+' => some .plus
   | '/' => some .slash
   | ':' => some .colon
+  | '.' => some .dot
   | _   => none
 
 private def twoCharOp (chars : Array Char) (idx : Nat) (loc nextLoc : Loc)

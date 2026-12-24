@@ -55,8 +55,6 @@ public instance : BEq PiKind where
 
 public inductive CoreBinOp where
   | wrappingAdd
-  | checkedAdd
-  | checkedDiv
   | eq
   | ne
   | lt
@@ -66,8 +64,6 @@ public inductive CoreBinOp where
 public instance : BEq CoreBinOp where
   beq
     | .wrappingAdd, .wrappingAdd => true
-    | .checkedAdd, .checkedAdd => true
-    | .checkedDiv, .checkedDiv => true
     | .eq, .eq => true
     | .ne, .ne => true
     | .lt, .lt => true
@@ -120,7 +116,7 @@ public inductive Term where
   | defRef    (id : Nat)
   | letIn     (mult : Mult) (ty val body : Term)
   | u64Lit    (value : BitVec 64)
-  | primBin   (op : CoreBinOp) (left right : Term) (capArg : Option Term)
+  | primBin   (op : CoreBinOp) (left right : Term)
   | sigma     (m1 m2 : Mult) (fstTy sndTy : Term)
   | pair      (m1 m2 : Mult) (fst snd : Term)
   | fst       (m1 m2 : Mult) (pair : Term)
@@ -225,46 +221,40 @@ end CoreError
     (params : List CParam) : Except CoreError (List Bool) :=
   buildParamMaskAux caps params []
 
-mutual
-  @[expose] public def termSize : Term -> Nat
-    | .space _ => 1
-    | .cap => 1
-    | .u64Ty => 1
-    | .unitTy => 1
-    | .unitLit => 1
-    | .unitRec m s b => 1 + termSize m + termSize s + termSize b
-    | .boolTy => 1
-    | .boolLit _ => 1
-    | .boolRec m s t e =>
-      1 + termSize m + termSize s + termSize t + termSize e
-    | .neverTy => 1
-    | .neverRec m s => 1 + termSize m + termSize s
-    | .trapAbort _ c => 1 + termSize c
-    | .ann t ty => 1 + termSize t + termSize ty
-    | .capRef _ => 1
-    | .pi _ _ d c => 1 + termSize d + termSize c
-    | .lam b => 1 + termSize b
-    | .app f a => 1 + termSize f + termSize a
-    | .var _ => 1
-    | .defRef _ => 1
-    | .letIn _ ty v b => 1 + termSize ty + termSize v + termSize b
-    | .u64Lit _ => 1
-    | .primBin _ l r c => 1 + termSize l + termSize r + optTermSize c
-    | .sigma _ _ f s => 1 + termSize f + termSize s
-    | .pair _ _ f s => 1 + termSize f + termSize s
-    | .fst _ _ p => 1 + termSize p
-    | .snd _ _ p => 1 + termSize p
-    | .liftTy _ ty => 1 + termSize ty
-    | .lift v => 1 + termSize v
-    | .lower v => 1 + termSize v
-    | .prop | .trueIntro => 1
-    | .isTrue c => 1 + termSize c
-    | .divUnchecked l r p => 1 + termSize l + termSize r + termSize p
-
-  @[expose] public def optTermSize : Option Term -> Nat
-    | none => 0
-    | some x => termSize x
-end
+@[expose] public def termSize : Term -> Nat
+  | .space _ => 1
+  | .cap => 1
+  | .u64Ty => 1
+  | .unitTy => 1
+  | .unitLit => 1
+  | .unitRec m s b => 1 + termSize m + termSize s + termSize b
+  | .boolTy => 1
+  | .boolLit _ => 1
+  | .boolRec m s t e =>
+    1 + termSize m + termSize s + termSize t + termSize e
+  | .neverTy => 1
+  | .neverRec m s => 1 + termSize m + termSize s
+  | .trapAbort _ c => 1 + termSize c
+  | .ann t ty => 1 + termSize t + termSize ty
+  | .capRef _ => 1
+  | .pi _ _ d c => 1 + termSize d + termSize c
+  | .lam b => 1 + termSize b
+  | .app f a => 1 + termSize f + termSize a
+  | .var _ => 1
+  | .defRef _ => 1
+  | .letIn _ ty v b => 1 + termSize ty + termSize v + termSize b
+  | .u64Lit _ => 1
+  | .primBin _ l r => 1 + termSize l + termSize r
+  | .sigma _ _ f s => 1 + termSize f + termSize s
+  | .pair _ _ f s => 1 + termSize f + termSize s
+  | .fst _ _ p => 1 + termSize p
+  | .snd _ _ p => 1 + termSize p
+  | .liftTy _ ty => 1 + termSize ty
+  | .lift v => 1 + termSize v
+  | .lower v => 1 + termSize v
+  | .prop | .trueIntro => 1
+  | .isTrue c => 1 + termSize c
+  | .divUnchecked l r p => 1 + termSize l + termSize r + termSize p
 
 public theorem termSize_pos (t : Term) : 0 < termSize t := by
   cases t <;> simp [termSize] <;> omega
@@ -307,9 +297,8 @@ public theorem termSize_pos (t : Term) : 0 < termSize t := by
   | .letIn _ ty v b =>
     isNoCapTerm prog capMask ty && isNoCapTerm prog capMask v &&
       isNoCapTerm prog (false :: capMask) b
-  | .primBin op l r capArg =>
-    capArg.isNone && op != .checkedAdd && op != .checkedDiv &&
-      isNoCapTerm prog capMask l && isNoCapTerm prog capMask r
+  | .primBin _ l r =>
+    isNoCapTerm prog capMask l && isNoCapTerm prog capMask r
   | .sigma _ _ a b =>
     isNoCapTerm prog capMask a && isNoCapTerm prog (false :: capMask) b
   | .pair _ _ a b =>

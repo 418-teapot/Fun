@@ -20,12 +20,24 @@ public structure LocalLookup where
   ix      : Nat
   binding : LocalBinding
 
+public inductive ElabParamKind where
+  | comptime
+  | value
+  | contract
+  deriving Repr, BEq, DecidableEq
+
 public structure FuncMeta where
-  name          : String
-  id            : Nat
-  comptimeCount : Nat
-  valueCount    : Nat
-  hasCap        : Bool
+  name       : String
+  id         : Nat
+  paramKinds : List ElabParamKind
+  hasCap     : Bool
+
+namespace FuncMeta
+
+public def explicitArgCount (m : FuncMeta) : Nat :=
+  (m.paramKinds.filter (fun k => k != .contract)).length
+
+end FuncMeta
 
 public structure ElabCtx where
   prog     : CProgram
@@ -89,6 +101,12 @@ public def quoteVal (ctx : ElabCtx) (loc : Loc) (lvl : Nat) (v : Val) :
     Except FunError Term :=
   match Fun.Core.quote defaultFuel ctx.prog lvl v with
   | .ok t => .ok t
+  | .error e => .error (FunError.elabError loc (toString e))
+
+public def applyCl (ctx : ElabCtx) (loc : Loc) (cl : Closure) (arg : Val) :
+    Except FunError Val :=
+  match Fun.Core.applyClosure defaultFuel ctx.prog cl arg with
+  | .ok v => .ok v
   | .error e => .error (FunError.elabError loc (toString e))
 
 public def lookupFuncMeta (ctx : ElabCtx) (name : String) : Option FuncMeta :=

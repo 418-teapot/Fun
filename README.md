@@ -57,7 +57,7 @@ fun --verify-diagnostics <file.fun>  # 校验源码中的期望错误注释
 - [语言参考](docs/reference.md)：当前支持的语法、静态规则、求值规则与命令行用法
 - [架构说明](docs/architecture.md)：当前目录分区、编译流水线、关键实现机制与构建测试组织
 - [语言设计与风险分析](docs/language-design.md)：目标设计、主要取舍、风险边界与研究优先级
-- [契约系统设计](docs/design/contracts.md)：`where` 契约、精化类型与标准库 `assert` 设计
+- [契约系统设计](docs/design/contracts.md)：`where` 契约、精化类型与 `Trap` 断言设计
 - [能力系统设计](docs/design/capabilities.md)：`cap` 能力边界与 `using` 上下文传递设计
 
 ## 许可证

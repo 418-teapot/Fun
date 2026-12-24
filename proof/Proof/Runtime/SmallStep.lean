@@ -68,21 +68,6 @@ public inductive Step (prog : RProgram) : State → State → Prop where
   | retBinWrappingAdd {a b : BitVec 64} {k : List Frame} :
     Step prog (.ret (.u64 b) (.binRight .wrappingAdd (.u64 a) :: k))
       (.ret (.u64 (a + b)) k)
-  | retBinCheckedAddOk {a b : BitVec 64} {k : List Frame} :
-    a.toNat + b.toNat ≤ 18446744073709551615 →
-    Step prog (.ret (.u64 b) (.binRight .checkedAdd (.u64 a) :: k))
-      (.ret (.u64 (a + b)) k)
-  | retBinCheckedAddOverflow {a b : BitVec 64} {k : List Frame} :
-    a.toNat + b.toNat > 18446744073709551615 →
-    Step prog (.ret (.u64 b) (.binRight .checkedAdd (.u64 a) :: k))
-      (.trap .overflow k)
-  | retBinCheckedDivOk {a b : BitVec 64} {k : List Frame} :
-    b ≠ 0 →
-    Step prog (.ret (.u64 b) (.binRight .checkedDiv (.u64 a) :: k))
-      (.ret (.u64 (a / b)) k)
-  | retBinCheckedDivZero {a : BitVec 64} {k : List Frame} :
-    Step prog (.ret (.u64 0) (.binRight .checkedDiv (.u64 a) :: k))
-      (.trap .divideByZero k)
   | retBinDivUncheckedOk {a b : BitVec 64} {k : List Frame} :
     b ≠ 0 →
     Step prog (.ret (.u64 b) (.binRight .divUnchecked (.u64 a) :: k))
@@ -171,18 +156,6 @@ public theorem step_deterministic {prog : RProgram} {s s1 s2 : State}
     rw [hv1] at hv2
     cases hv2
     rfl
-  case retBinCheckedAddOk.retBinCheckedAddOverflow =>
-    rename_i hle hgt
-    exact False.elim (Nat.not_lt.mpr hle hgt)
-  case retBinCheckedAddOverflow.retBinCheckedAddOk =>
-    rename_i hgt hle
-    exact False.elim (Nat.not_lt.mpr hle hgt)
-  case retBinCheckedDivOk.retBinCheckedDivZero =>
-    rename_i hb
-    exact False.elim (hb rfl)
-  case retBinCheckedDivZero.retBinCheckedDivOk =>
-    rename_i hb
-    exact False.elim (hb rfl)
   case retBinDivUncheckedOk.retBinDivUncheckedZero =>
     rename_i hb
     exact False.elim (hb rfl)

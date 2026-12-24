@@ -9,13 +9,13 @@
 最后一个函数必须是入口函数 `main`。`main` 不接受 `comptime` 参数或纯值参数，可声明 `Trap` 能力参数，返回类型为 `u64`。
 
 ```text
-fun add_half(a: u64, b: u64, trap: Trap) -> u64 {
-  wrapping_add(a, checked_div(b, 2, trap))
+fun add_half(a: u64, b: u64) -> u64 {
+  wrapping_add(a, b / 2)
 }
 
-fun main(trap: Trap) -> u64 {
+fun main() -> u64 {
   let x: u64 = 10;
-  let x: u64 = add_half(x, 6, trap);
+  let x: u64 = add_half(x, 6);
   wrapping_add(x, 29)
 }
 ```
@@ -23,10 +23,10 @@ fun main(trap: Trap) -> u64 {
 ## 2. 词法
 
 - **空白与注释**：空格、制表符和换行分隔记号。`//` 引导单行注释，持续到行尾。不支持块注释。
-- **关键字**：语言保留 7 个关键字——`fun`、`let`、`true`、`false`、`if`、`else`、`comptime`。其他常见名称（如 `u64`、`bool`、`Type`、`Trap`、`main`、`unfold`、`wrapping_add`、`checked_add`、`checked_div`）都是普通标识符。
+- **关键字**：语言保留 8 个关键字——`fun`、`let`、`true`、`false`、`if`、`else`、`comptime`、`where`。其他常见名称（如 `u64`、`bool`、`unit`、`never`、`Type`、`Trap`、`main`、`unfold`、`wrapping_add`）都是普通标识符。
 - **标识符**：以英文字母或 `_` 开头，后接零或多个英文字母、数字或 `_`。
 - **整数字面量**：非负十进制整数，取值范围为 `0` 到 `18446744073709551615`（$2^{64} - 1$）。不支持负号、进制前缀或数字分隔符。
-- **符号**：`(` `)` `{` `}` `[` `]` `#` `:` `,` `;` `=` `->` `+` `/` `==` `!=` `<` `<=` `>` `>=` `!` `&&` `||`。未识别字符、未紧跟 `>` 的 `-`、单个 `&` 或单个 `|` 会触发词法错误。
+- **符号**：`(` `)` `{` `}` `[` `]` `#` `:` `,` `;` `.` `=` `->` `+` `/` `==` `!=` `<` `<=` `>` `>=` `!` `&&` `||`。未识别字符、未紧跟 `>` 的 `-`、单个 `&` 或单个 `|` 会触发词法错误。
 
 ## 3. 语法
 
@@ -36,11 +36,14 @@ Function  ::= { Attr } "fun" IDENT "(" [ Params ] ")" "->" TypeExpr Block
 Attr      ::= "#" "[" AttrItem { "," AttrItem } [ "," ] "]"
 AttrItem  ::= IDENT [ "(" [ ArgList ] ")" ]
 Params    ::= Param { "," Param } [ "," ]
-Param     ::= [ "comptime" ] IDENT ":" TypeExpr
-TypeExpr  ::= Expr
+Param     ::= "where" Expr
+            | [ "comptime" ] IDENT ":" TypeExpr
+TypeExpr  ::= "(" [ IDENT ":" ] TypeExpr "," "where" Expr ")"
+            | Expr
 
 Block     ::= "{" BlockBody "}"
 BlockBody ::= "let" IDENT ":" TypeExpr "=" Expr ";" BlockBody
+            | Expr ";" BlockBody
             | Expr
 
 Expr      ::= Or
@@ -50,12 +53,14 @@ Cmp       ::= Sum [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) Sum ]
 Sum       ::= Div { "+" Div }
 Div       ::= Unary { "/" Unary }
 Unary     ::= "!" Unary
-            | Atom
+            | Postfix
+Postfix   ::= Atom { "." ( IDENT "(" [ ArgList ] ")" | INT_LIT ) }
 IfExpr    ::= "if" Expr Block "else" ( IfExpr | Block )
 Atom      ::= INT_LIT
             | "true"
             | "false"
             | IfExpr
+            | "(" ")"
             | "(" Expr ")"
             | IDENT "(" [ ArgList ] ")"
             | IDENT
@@ -64,9 +69,9 @@ ArgList   ::= Expr { "," Expr } [ "," ]
 
 语法规则补充：
 
-- **优先级与结合性**：从低到高依次为 `||`（左结合）、`&&`（左结合）、比较运算 `==`/`!=`/`<`/`<=`/`>`/`>=`（非结合，禁止链式写法如 `1 < 2 < 3`）、`+`（左结合）、`/`（左结合）、一元 `!`（前缀右结合）。圆括号可以改变结合顺序。
+- **优先级与结合性**：从低到高依次为 `||`（左结合）、`&&`（左结合）、比较运算 `==`/`!=`/`<`/`<=`/`>`/`>=`（非结合，禁止链式写法如 `1 < 2 < 3`）、`+`（左结合）、`/`（左结合）、一元 `!`（前缀右结合）、后缀 `.method(...)` 与 `.0`（左结合）。圆括号可以改变结合顺序。
 - **条件表达式**：`if cond { ... } else { ... }` 是表达式，分支必须用花括号包裹且必须带 `else`；`else` 后可直接接 `if` 组成 `else if` 链。
-- **代码块**：代码块包含零或多个以 `;` 结尾的 `let` 绑定，末尾必须跟一个不带分号的表达式作为结果。`let` 绑定不能嵌套在表达式内部。
+- **代码块**：代码块包含零或多个以 `;` 结尾的 `let` 绑定或表达式语句，末尾必须跟一个不带分号的表达式作为结果。`let` 绑定不能嵌套在表达式内部。
 - **声明属性**：属性写作 `#[...]`，支持多组叠加及组内逗号分隔（空 `#[ ]` 报语法错误）；每组 `#[...]` 之后必须换行（不得与下一组属性或 `fun` 写在同一行）。
 - **列表分隔**：参数列表、属性项列表与调用实参列表都支持可选的尾随逗号。
 
@@ -74,32 +79,39 @@ ArgList   ::= Expr { "," Expr } [ "," ]
 
 程序运行前会依次完成以下检查，遇到首个错误即停止并报告位置。
 
-- **参数段顺序**：函数参数必须按 `comptime` -> 普通参数顺序排列。
-- **类型与多态**：内置预置类型包括 `u64`、`bool`（均属于 `Type`）、`Type` 与能力类型 `Trap`。`comptime` 参数类型可为 `Type`、`u64`、`bool` 等纯类型，禁止将 `Trap` 用作 `comptime` 参数类型；普通参数与 `let` 绑定类型可为属于 `Type` 的纯类型或 `Trap`，并可依赖此前声明的 `comptime` 参数（例如 `fun id(comptime T: Type, x: T) -> T`）；辅助函数的返回类型必须是属于 `Type` 的纯类型。禁止将 `Trap` 变量用于期望纯值的位置，也禁止在类型或 `comptime` 实参位置使用 `Trap` 变量或调用需要 `Trap` 的函数。
-- **条件、比较与逻辑检查**：`if` 条件与 `!`、`&&`、`||` 操作数必须为 `bool`；`if` 两分支类型必须可转换一致且禁止返回 `Trap` 能力类型；`==`、`!=`、`<`、`<=`、`>`、`>=` 接受两个 `u64` 并返回 `bool`。
-- **编译期与运行期隔离**：`comptime` 参数仅可在类型注释或调用点的 `comptime` 实参位置使用，禁止出现在运行期表达式中。
-- **唯一命名**：顶层函数名不能重复，且不能重定义内置函数 `wrapping_add`、`checked_add`、`checked_div`。同一个函数的参数名不能重复。
-- **作用域与遮蔽**：函数内只能访问本函数参数与此前定义的局部变量。内层 `let` 可以与外层变量同名，并遮蔽外层变量；局部绑定也可遮蔽 `Type`、`u64`、`bool`、`Trap` 等预置类型名称。
+- **参数段顺序**：函数参数必须按 `comptime` -> 普通参数 -> `where P` 顺序排列；`where P` 前置契约仅可使用纯布尔表达式（禁止包含 `Trap` 能力）。
+- **类型与多态**：内置预置类型包括 `u64`、`bool`、`unit`、`never`（均属于 `Type`）、`Type` 与能力类型 `Trap`，以及精化类型 `(T, where P)` 与 `(x: T, where P)`（基类型 `T` 须属于 `Type` 且非 `Trap`，谓词 `P` 须为纯 `bool` 表达式）。`comptime` 参数类型可为 `Type`、`u64`、`bool`、`unit`、`never` 等纯类型，禁止将 `Trap` 用作 `comptime` 参数类型；普通参数与 `let` 绑定类型可为属于 `Type` 的纯类型或 `Trap`，并可依赖此前声明的 `comptime` 参数；辅助函数的返回类型必须是属于 `Type` 的纯类型。禁止将 `Trap` 变量用于期望纯值的位置，也禁止在类型、`where` 或 `comptime` 实参位置使用 `Trap` 变量或调用需要 `Trap` 的函数。
+- **契约与精化**：
+  - `a / b` 为纯除法运算，要求静态证明 `b != 0`；
+  - 函数参数的 `where P` 由编译器在调用点自动查找证明填入，调用方无需传入证明实参；
+  - 证明可来自编译期常量折叠（如 `2 != 0`）、参数 `where`、`if` 条件分支路径前提（含 `!(a == b)`、`!(a != b)`、`!(a < b)`、`!(a <= b)`、`!!c` 的自动归约）、精化局部变量的证明分量，以及 `trap.assert(cond)` 拆包后的后续上下文；
+  - 期望精化类型 `(T, where P)` 或 `(x: T, where P)` 时，检查模式自动按 `T` 校验并补齐证明打包；期望基类型 `T` 或使用 `.0` 投影时拆包取值（不同精化类型之间不自动转换，需通过 `.0` 拆包后重新打包）；
+  - 块内语句 `expr; rest` 要求 `expr` 为 `unit`、`(unit, where P)` 或 `never`；对 `(unit, where P)` 会保留求值顺序并把证明 `P` 注入 `rest` 的作用域。
+- **`Trap` 能力方法**：`Trap` 值仅支持 `trap.abort()`（返回 `never`，可按需转换为任意非能力期望类型）与 `trap.assert(cond)`（要求纯 `bool` 条件，返回 `(unit, where cond)`），二者均禁止出现在纯函数或编译期/类型/`where` 语境中。
+- **条件、比较与逻辑检查**：`if` 条件与 `!`、`&&`、`||` 操作数必须为 `bool`；`if` 两分支类型必须可转换一致（`never` 分支可适配另一分支类型）且禁止返回 `Trap` 能力类型；`==`、`!=`、`<`、`<=`、`>`、`>=` 接受两个 `u64` 并返回 `bool`。
+- **编译期与运行期隔离**：`comptime` 参数仅可在类型注释、`where` 契约或调用点的 `comptime` 实参位置使用，禁止出现在运行期表达式中。
+- **唯一命名**：顶层函数名不能重复，且不能重定义内置函数 `wrapping_add`。同一个函数的参数名不能重复。
+- **作用域与遮蔽**：函数内只能访问本函数参数与此前定义的局部变量。内层 `let` 可以与外层变量同名，并遮蔽外层变量；局部绑定也可遮蔽 `Type`、`u64`、`bool`、`unit`、`never`、`Trap` 等预置类型名称。
 - **`let` 初始化顺序**：在 `let x: T = v; body` 中，编译器先检查 `v`，再把 `x` 加入 `body` 的作用域。`v` 不能引用正在定义的 `x`。
-- **调用与参数对齐**：函数只能调用定义在它之前的顶层函数或内置函数，不支持前向调用与递归。所有调用实参均按位置显式传递，数量须与目标函数形参总数一致；`wrapping_add(a, b)` 接受 2 个 `u64` 实参，`checked_add(a, b, trap)` 与 `checked_div(a, b, trap)` 接受 2 个 `u64` 与 1 个 `Trap` 实参。
+- **调用与参数对齐**：函数只能调用定义在它之前的顶层函数或内置函数，不支持前向调用与递归。所有非 `where` 形参的调用实参均按位置显式传递，数量须与目标函数显式形参数一致；`wrapping_add(a, b)` 接受 2 个 `u64` 实参。
 - **属性与展开限制**：当前仅支持无参属性 `#[unfold]`；未知属性、重复属性、为 `#[unfold]` 附加括号参数（含 `#[unfold()]`），或将 `#[unfold]` 用于需要 `Trap` 能力的函数均会静态报错。`#[unfold]` 允许纯函数在编译期规范化与类型转换检查中展开其定义体。
-- **入口限制**：`main` 不能出现在非末尾位置，不能声明 `comptime` 参数或纯值参数（可声明 `Trap` 参数），且返回类型必须为 `u64`。
-- **暂未启用的语法**：中缀 `+`、`/` 目前只能通过语法解析，静态检查会拒绝它们（算术运算需使用 `wrapping_add`、`checked_add`、`checked_div`）。
+- **入口限制**：`main` 不能出现在非末尾位置，不能声明 `comptime` 参数、`where` 契约或纯值参数（可声明 `Trap` 参数），且返回类型必须为 `u64`。
+- **暂未启用的语法**：中缀 `+` 目前只能通过语法解析，静态检查会拒绝它（当前加法需使用 `wrapping_add`）。
 
 ## 5. 求值规则
 
 程序从 `main` 开始执行，严格按**从左到右**的顺序求值：
 
-1. `let x: T = v; body` 先求值 `v`，将结果绑定到 `x`，再求值 `body`。`Trap` 绑定与 `comptime` 参数在擦除降级至运行时前完全擦除。
-2. `wrapping_add(a, b)`、`checked_add(a, b, trap)`、`checked_div(a, b, trap)` 以及比较运算 `a == b`、`a != b`、`a < b`、`a <= b`、`a > b`、`a >= b` 均先求值 `a`，再求值 `b`。
+1. `let x: T = v; body` 先求值 `v`，将结果绑定到 `x`，再求值 `body`；`expr; body` 先求值 `expr`，再求值 `body`。`Trap` 绑定、`comptime` 参数与 `where` 证明在擦除降级至运行时前完全擦除。
+2. `wrapping_add(a, b)`、`a / b` 以及比较运算 `a == b`、`a != b`、`a < b`、`a <= b`、`a > b`、`a >= b` 均先求值左操作数，再求值右操作数。
 3. `if cond { t } else { e }` 先求值 `cond`，仅求值命中的分支；`a && b` 与 `a || b` 短路求值，左操作数已决定结果时不求值右操作数。
 4. `f(a, b)` 从左到右依次求值全部值实参，再进入 `f` 的函数体。
 
 运算与中止规则：
 
 - **`wrapping_add(a, b)`**：执行 64 位无符号加法。超出 `18446744073709551615` 时回绕到 `0`（例如 `wrapping_add(18446744073709551615, 1)` 的结果为 `Value.u64 0`），永不触发中止。
-- **`checked_add(a, b, trap)`**：执行 64 位无符号加法。结果超出 `18446744073709551615` 时触发中止 `Trap.overflow`。
-- **`checked_div(a, b, trap)`**：执行 64 位无符号整除（向零截断）。除数为 `0` 时触发中止 `Trap.divideByZero`。
+- **`a / b`**：执行 64 位无符号整除（向零截断），静态要求 `b != 0`；运行时仍对除零保留严格 `Trap.divideByZero` 防护。
+- **`trap.abort()` 与 `trap.assert(cond)`**：`trap.abort()` 直接触发 `Trap.contractViolation`；`trap.assert(cond)` 先求值 `cond`，为 `true` 时返回 `()`，为 `false` 时触发 `Trap.contractViolation`。
 - **中止传播**：任意子表达式、实参或被调函数触发 `Trap` 时，程序立刻停止后续求值，并将对应的 `Trap` 作为最终结果返回。
 
 ## 6. 命令行工具
@@ -108,7 +120,7 @@ ArgList   ::= Expr { "," Expr } [ "," ]
 
 | 命令 | 作用 |
 | --- | --- |
-| `fun <file.fun>` | 编译并运行程序。成功或触发中止时向标准输出打印 `Value.u64 <n>`、`Trap.divideByZero` 或 `Trap.overflow`（退出码 `0`）；出错时向标准错误打印诊断信息（退出码 `1`）。 |
+| `fun <file.fun>` | 编译并运行程序。成功或触发中止时向标准输出打印 `Value.u64 <n>`、`Trap.contractViolation` 或 `Trap.divideByZero`（退出码 `0`）；出错时向标准错误打印诊断信息（退出码 `1`）。 |
 | `fun --dump-ast <file.fun>` | 执行词法与语法分析，打印语法树。 |
 | `fun --dump-ir <file.fun>` | 执行静态检查，打印中间表示。 |
 | `fun --verify-diagnostics <file.fun>` | 核对源码中的期望错误注释与实际报错是否一致。 |
@@ -135,20 +147,21 @@ ArgList   ::= Expr { "," Expr } [ "," ]
 
 ### 示例
 
-除零中止会沿函数调用向上传播：
+`trap.assert` 失败触发的中止会沿函数调用向上传播：
 
 ```text
-fun div(a: u64, b: u64, trap: Trap) -> u64 {
-  checked_div(a, b, trap)
+fun divide_or_abort(a: u64, b: u64, trap: Trap) -> u64 {
+  trap.assert(b != 0);
+  a / b
 }
 
 fun main(trap: Trap) -> u64 {
-  wrapping_add(10, div(2, 0, trap))
+  wrapping_add(10, divide_or_abort(2, 0, trap))
 }
 ```
 
 运行结果：
 
 ```text
-Trap.divideByZero
+Trap.contractViolation
 ```

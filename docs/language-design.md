@@ -112,6 +112,25 @@ fun identity(comptime T: Type, x: T) -> T {
 
 属性的约束取决于其用途。`#[unfold]` 会影响类型检查，编译器必须遵守其语义。`#[inline]` 可以作为优化提示。若引入 `#[align(64)]`，编译器必须满足布局要求或报告错误。未知属性、非法重复和不兼容的属性组合需要诊断。
 
+### 4.1 底层原语声明 `#[intrinsic]`
+
+目标设计中，无法由更底层 Fun 代码表达的原子操作（例如定宽机器算术与位运算、`Trap` 根中止原语，以及后续底层内存与 I/O 原语）通过无函数体的 `#[intrinsic("...")]` 声明绑定到内核原语，由标准库封装后对外提供安全接口：
+
+```fun
+#[intrinsic("u64_wrapping_add")]
+fun wrapping_add(a: u64, b: u64) -> u64;
+
+#[intrinsic("u64_div_unchecked")]
+fun div_unchecked(a: u64, b: u64, where b != 0) -> u64;
+
+#[intrinsic("trap_abort")]
+fun trap_abort(trap: Trap) -> never;
+```
+
+- **准入边界**：凡是可在 Fun 内用已有原语组合实现的函数与类型（如 `Trap.assert`、`checked_add`、`saturating_add`、`Wrapping<T>`、`Saturating<T>`）均属于标准库普通代码，不定义为 intrinsic。
+- **白名单与签名校验**：编译器仅接受预定义白名单内的原语标识，并强制核对声明的参数类型、`where` 契约、`Trap` 能力与返回类型和内核原语签名一致；缺失契约或能力参数的绑定须静态报错。
+- **模块权限与纯度**：引入模块系统后，普通模块默认禁止使用 `#[intrinsic]`，仅受信任的核心标准库模块允许声明。纯 intrinsic 在编译期保持常量折叠；能力 intrinsic 在编译期保持中性，禁止进入 `where` 与 `comptime`，也不允许叠加 `#[unfold]`。
+
 ## 5. 契约、精化类型与依赖记录
 
 ### 5.1 统一使用 `where`
@@ -346,7 +365,7 @@ mutex.unlock();
 
 ## 8. 算术与安全语义
 
-当前编译器接受 `wrapping_add`、`checked_add` 与 `checked_div` 三个算术内置函数。中缀 `+`、`/` 可以解析，静态检查会拒绝它们。目标设计中，普通标准库的算术接口全部为纯函数，不持有也不触发 `Trap`。
+当前编译器已启用静态除零契约除法 `a / b` 与纯回绕加法 `wrapping_add`；中缀 `+` 可以解析，静态检查会拒绝它。目标设计中，普通标准库的算术接口全部为纯函数，不持有也不触发 `Trap`。
 
 | 写法 | 目标语义 |
 |---|---|

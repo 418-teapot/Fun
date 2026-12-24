@@ -247,27 +247,12 @@ mutual
       let ctx' <- checkLetHeader fuel prog bound stage allowCap ctx mult ty val
       inferTerm fuel prog bound stage allowCap ctx' body
     | .u64Lit _ => .ok .u64Ty
-    | .primBin op left right capArg =>
-      match op, capArg with
-      | .wrappingAdd, none => do
-        checkTerm fuel prog bound stage allowCap ctx left .u64Ty
-        checkTerm fuel prog bound stage allowCap ctx right .u64Ty
-        .ok .u64Ty
-      | .eq, none | .ne, none | .lt, none | .le, none => do
-        checkTerm fuel prog bound stage allowCap ctx left .u64Ty
-        checkTerm fuel prog bound stage allowCap ctx right .u64Ty
-        .ok .boolTy
-      | .checkedAdd, some c | .checkedDiv, some c =>
-        if stage != .runtime || !allowCap then
-          .error (.typeError "capability primitive op not allowed here")
-        else if !(0 < prog.caps.size) then
-          .error (.invalidCap 0)
-        else do
-          checkTerm fuel prog bound .runtime true ctx left .u64Ty
-          checkTerm fuel prog bound .runtime true ctx right .u64Ty
-          checkTerm fuel prog bound .runtime true ctx c (.capRef 0)
-          .ok .u64Ty
-      | _, _ => .error (.typeError "malformed primitive binary op")
+    | .primBin op left right => do
+      checkTerm fuel prog bound stage allowCap ctx left .u64Ty
+      checkTerm fuel prog bound stage allowCap ctx right .u64Ty
+      match op with
+      | .wrappingAdd => .ok .u64Ty
+      | .eq | .ne | .lt | .le => .ok .boolTy
     | .sigma m1 m2 a b =>
       if stage != .erased then
         .error (.typeError "Sigma type not allowed at runtime")
@@ -355,7 +340,7 @@ mutual
   decreasing_by
     all_goals
       (try subst hTerm)
-      (try dsimp [termSize, optTermSize] at *)
+      (try dsimp [termSize] at *)
       first
         | exact Prod.Lex.right _ (by omega)
         | exact Prod.Lex.left _ _ (by omega)

@@ -252,28 +252,14 @@ public inductive HasType (fuel : Nat) (prog : CProgram) (bound : Nat) :
     HasType fuel prog bound stage allowCap ctx left .u64Ty →
     HasType fuel prog bound stage allowCap ctx right .u64Ty →
     HasType fuel prog bound stage allowCap ctx
-      (.primBin .wrappingAdd left right none) .u64Ty
+      (.primBin .wrappingAdd left right) .u64Ty
   | primCmp {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
       {op : CoreBinOp} {left right : Term} :
     IsCmpBinOp op →
     HasType fuel prog bound stage allowCap ctx left .u64Ty →
     HasType fuel prog bound stage allowCap ctx right .u64Ty →
     HasType fuel prog bound stage allowCap ctx
-      (.primBin op left right none) .boolTy
-  | primCheckedAdd {ctx : CheckCtx} {left right capArg : Term} :
-    0 < prog.caps.size →
-    HasType fuel prog bound .runtime true ctx left .u64Ty →
-    HasType fuel prog bound .runtime true ctx right .u64Ty →
-    HasType fuel prog bound .runtime true ctx capArg (.capRef 0) →
-    HasType fuel prog bound .runtime true ctx
-      (.primBin .checkedAdd left right (some capArg)) .u64Ty
-  | primCheckedDiv {ctx : CheckCtx} {left right capArg : Term} :
-    0 < prog.caps.size →
-    HasType fuel prog bound .runtime true ctx left .u64Ty →
-    HasType fuel prog bound .runtime true ctx right .u64Ty →
-    HasType fuel prog bound .runtime true ctx capArg (.capRef 0) →
-    HasType fuel prog bound .runtime true ctx
-      (.primBin .checkedDiv left right (some capArg)) .u64Ty
+      (.primBin op left right) .boolTy
   | sigma {allowCap : Bool} {ctx : CheckCtx}
       {m1 m2 : Mult} {a b : Term} {n m : Nat} {aVal : Val} :
     HasType fuel prog bound .erased false ctx a (.space n) →
@@ -768,43 +754,20 @@ mutual
       subst hTerm
       simp only [inferTerm, Except.ok.injEq] at hOk; subst hOk
       exact .u64Lit v
-    | .primBin op left right capArg =>
-      subst hTerm
-      unfold inferTerm at hOk
-      cases hCapArg : capArg with
-      | none =>
-        rw [hCapArg] at hOk
-        cases op <;> (try dsimp only at hOk) <;> first
-          | (cases hOk; done)
-          | (
-            unpack_unit hOk => hL
-            unpack_unit hOk => hR
-            simp only [Except.ok.injEq] at hOk; subst hOk
-            first
-              | exact .primWrapping (checkTerm_sound hL) (checkTerm_sound hR)
-              | exact .primCmp (by constructor)
-                  (checkTerm_sound hL) (checkTerm_sound hR))
-      | some c =>
-        rw [hCapArg] at hOk
-        have _hSz : termSize c <
-            termSize (.primBin op left right capArg) := by
-          simp [hCapArg, termSize, optTermSize]; omega
-        cases op <;> (try dsimp only at hOk) <;> first
-          | (cases hOk; done)
-          | (
-            unpack_guard hOk => hGuard
-            obtain ⟨hSt, hCap⟩ := guard_runtime_cap hGuard; subst hSt hCap
-            unpack_guard hOk => hCaps
-            have hCaps' : 0 < prog.caps.size := by simpa using hCaps
-            unpack_unit hOk => hL
-            unpack_unit hOk => hR
-            unpack_unit hOk => hC
-            simp only [Except.ok.injEq] at hOk; subst hOk
-            first
-              | exact .primCheckedAdd hCaps' (checkTerm_sound hL)
-                  (checkTerm_sound hR) (checkTerm_sound hC)
-              | exact .primCheckedDiv hCaps' (checkTerm_sound hL)
-                  (checkTerm_sound hR) (checkTerm_sound hC))
+    | .primBin op left right =>
+      subst hTerm; unfold inferTerm at hOk
+      unpack_unit hOk => hL
+      unpack_unit hOk => hR
+      cases op <;> simp only [Except.ok.injEq] at hOk <;> subst hOk
+      · exact .primWrapping (checkTerm_sound hL) (checkTerm_sound hR)
+      · exact .primCmp (by constructor)
+          (checkTerm_sound hL) (checkTerm_sound hR)
+      · exact .primCmp (by constructor)
+          (checkTerm_sound hL) (checkTerm_sound hR)
+      · exact .primCmp (by constructor)
+          (checkTerm_sound hL) (checkTerm_sound hR)
+      · exact .primCmp (by constructor)
+          (checkTerm_sound hL) (checkTerm_sound hR)
     | .sigma m1 m2 a b =>
       subst hTerm; erased_only hOk
       unpack_bind hOk => aSort, hA
@@ -1136,7 +1099,7 @@ private theorem hasType_pure_aux {fuel : Nat} {prog : CProgram} {bound : Nat}
     (h : HasType fuel prog bound stage allowCap ctx t ty)
     (hPure : allowCap = false) : CoreNoCapTerm t := by
   induction h with
-  | trapAbort | annCap | letCap | primCheckedAdd | primCheckedDiv =>
+  | trapAbort | annCap | letCap =>
     cases hPure
   | unitRec _ _ _ _ _ _ _ ihM ihS ihB =>
     exact .unitRec (ihM rfl) (ihS hPure) (ihB hPure)
@@ -1157,13 +1120,13 @@ private theorem hasType_pure_aux {fuel : Nat} {prog : CProgram} {bound : Nat}
   | letProp _ _ _ _ _ ihTy ihVal ihBody =>
     exact .letIn (ihTy rfl) (ihVal rfl) (ihBody hPure)
   | primWrapping _ _ ihL ihR =>
-    exact .primBinNone .wrappingAdd (ihL hPure) (ihR hPure)
+    exact .primBin .wrappingAdd (ihL hPure) (ihR hPure)
   | primCmp hOp _ _ ihL ihR =>
     cases hOp
-    · exact .primBinNone .eq (ihL hPure) (ihR hPure)
-    · exact .primBinNone .ne (ihL hPure) (ihR hPure)
-    · exact .primBinNone .lt (ihL hPure) (ihR hPure)
-    · exact .primBinNone .le (ihL hPure) (ihR hPure)
+    · exact .primBin .eq (ihL hPure) (ihR hPure)
+    · exact .primBin .ne (ihL hPure) (ihR hPure)
+    · exact .primBin .lt (ihL hPure) (ihR hPure)
+    · exact .primBin .le (ihL hPure) (ihR hPure)
   | sigma _ _ _ ihA ihB | sigmaProp _ _ _ ihA ihB =>
     exact .sigma (ihA rfl) (ihB rfl)
   | pair _ _ _ _ ihA ihB =>

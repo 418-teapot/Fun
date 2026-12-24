@@ -19,21 +19,17 @@ public structure BuiltinType where
   term : Term
   ty   : Val
 
-public structure BuiltinBinOp where
-  op        : CoreBinOp
-  needsTrap : Bool
-
 public def preludeTypeVal : String -> Option BuiltinType
-  | "Type" => some { term := .space 0, ty := .space 1 }
-  | "u64"  => some { term := .u64Ty, ty := .space 0 }
-  | "bool" => some { term := .boolTy, ty := .space 0 }
-  | "Trap" => some { term := trapTyTerm, ty := .cap }
-  | _      => none
+  | "Type"  => some { term := .space 0, ty := .space 1 }
+  | "u64"   => some { term := .u64Ty, ty := .space 0 }
+  | "bool"  => some { term := .boolTy, ty := .space 0 }
+  | "unit"  => some { term := .unitTy, ty := .space 0 }
+  | "never" => some { term := .neverTy, ty := .space 0 }
+  | "Trap"  => some { term := trapTyTerm, ty := .cap }
+  | _       => none
 
-public def preludeBinOp : String -> Option BuiltinBinOp
-  | "wrapping_add" => some { op := .wrappingAdd, needsTrap := false }
-  | "checked_add"  => some { op := .checkedAdd, needsTrap := true }
-  | "checked_div"  => some { op := .checkedDiv, needsTrap := true }
+public def preludeBinOp : String -> Option CoreBinOp
+  | "wrapping_add" => some .wrappingAdd
   | _              => none
 
 public def isPreludeFunc (name : String) : Bool :=

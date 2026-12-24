@@ -8,8 +8,6 @@ open Fun.Core
 
 private def coreBinOpName : CoreBinOp -> String
   | .wrappingAdd => "wrapping_add"
-  | .checkedAdd  => "checked_add"
-  | .checkedDiv  => "checked_div"
   | .eq          => "eq"
   | .ne          => "ne"
   | .lt          => "lt"
@@ -36,7 +34,7 @@ mutual
       | 0 => "<term>"
       | fuel + 1 =>
         s!"({formatNeutral fuel ctx fn} {formatValAux fuel ctx arg})"
-    | .primBin op l r _ =>
+    | .primBin op l r =>
       let opName := coreBinOpName op
       match fuel with
       | 0 => opName
@@ -99,7 +97,22 @@ mutual
     | .pi _ _ _ _ => "<pi>"
     | .lam _ => "<lam>"
     | .u64Lit n => s!"{n.toNat}"
-    | .sigma _ _ _ _ => "<sigma>"
+    | .sigma m1 m2 fstTy sndCl =>
+      match fuel with
+      | 0 => "<sigma>"
+      | fuel + 1 =>
+        let fstStr := formatValAux fuel ctx fstTy
+        let ctx' := ctx.pushParam "_" m1 fstTy false
+        let fresh := Val.neu (.var ctx.lvl)
+        match Fun.Core.applyClosure defaultFuel ctx.prog sndCl fresh with
+        | .ok (.isTrue predVal) =>
+          if m1 == .many && m2 == .zero then
+            s!"({fstStr}, where {formatValAux fuel ctx' predVal})"
+          else
+            s!"(sigma {fstStr} {formatValAux fuel ctx' (.isTrue predVal)})"
+        | .ok sndVal =>
+          s!"(sigma {fstStr} {formatValAux fuel ctx' sndVal})"
+        | .error _ => "<sigma>"
     | .pair _ _ a b =>
       match fuel with
       | 0 => "<pair>"

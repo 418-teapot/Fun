@@ -10,14 +10,6 @@ open Fun.Lower
 open Fun.Runtime
 open Proof.Runtime
 
-/-- Primitive binary operations that are pure (never trap). -/
-public inductive IsPureBinOp : CoreBinOp → Prop where
-  | wrappingAdd : IsPureBinOp .wrappingAdd
-  | eq : IsPureBinOp .eq
-  | ne : IsPureBinOp .ne
-  | lt : IsPureBinOp .lt
-  | le : IsPureBinOp .le
-
 /-- Runtime binary operations that are pure (never trap). -/
 public inductive IsPureRBinOp : RBinOp → Prop where
   | wrappingAdd : IsPureRBinOp .wrappingAdd
@@ -29,8 +21,6 @@ public inductive IsPureRBinOp : RBinOp → Prop where
 /-- Primitive binary operations returning `u64`. -/
 public inductive IsU64BinOp : CoreBinOp → Prop where
   | wrappingAdd : IsU64BinOp .wrappingAdd
-  | checkedAdd : IsU64BinOp .checkedAdd
-  | checkedDiv : IsU64BinOp .checkedDiv
 
 /-- Primitive binary operations returning `bool`. -/
 public inductive IsCmpBinOp : CoreBinOp → Prop where
@@ -73,9 +63,9 @@ public inductive CoreNoCapTerm : Term → Prop where
     CoreNoCapTerm (.neverRec motive scrut)
   | ann {term ty : Term} :
     CoreNoCapTerm term → CoreNoCapTerm ty → CoreNoCapTerm (.ann term ty)
-  | primBinNone {op : CoreBinOp} {l r : Term} :
-    IsPureBinOp op → CoreNoCapTerm l → CoreNoCapTerm r →
-    CoreNoCapTerm (.primBin op l r none)
+  | primBin (op : CoreBinOp) {l r : Term} :
+    CoreNoCapTerm l → CoreNoCapTerm r →
+    CoreNoCapTerm (.primBin op l r)
   | sigma {m1 m2 : Mult} {fstTy sndTy : Term} :
     CoreNoCapTerm fstTy → CoreNoCapTerm sndTy →
     CoreNoCapTerm (.sigma m1 m2 fstTy sndTy)
@@ -115,9 +105,7 @@ public inductive CoreNoCapTerm : Term → Prop where
   | .app f a => noDivUnchecked f && noDivUnchecked a
   | .letIn _ ty v b =>
     noDivUnchecked ty && noDivUnchecked v && noDivUnchecked b
-  | .primBin _ l r c =>
-    noDivUnchecked l && noDivUnchecked r &&
-      (match c with | none => true | some x => noDivUnchecked x)
+  | .primBin _ l r => noDivUnchecked l && noDivUnchecked r
   | .sigma _ _ a b => noDivUnchecked a && noDivUnchecked b
   | .pair _ _ a b => noDivUnchecked a && noDivUnchecked b
   | .fst _ _ p => noDivUnchecked p
@@ -128,8 +116,8 @@ public inductive CoreNoCapTerm : Term → Prop where
   | .isTrue c => noDivUnchecked c
   | .divUnchecked _ _ _ => false
 
-/-- Pure Core term: every primitive binary operation is pure with
-    `capArg = none` and no `.divUnchecked` nodes occur. -/
+/-- Pure Core term: every primitive binary operation is pure and no
+    `.divUnchecked` nodes occur. -/
 public inductive CorePureTerm : Term → Prop where
   | space (lvl : Nat) : CorePureTerm (.space lvl)
   | cap : CorePureTerm .cap
@@ -163,9 +151,9 @@ public inductive CorePureTerm : Term → Prop where
     CorePureTerm (.neverRec motive scrut)
   | ann {term ty : Term} :
     CorePureTerm term → CorePureTerm ty → CorePureTerm (.ann term ty)
-  | primBinNone {op : CoreBinOp} {l r : Term} :
-    IsPureBinOp op → CorePureTerm l → CorePureTerm r →
-    CorePureTerm (.primBin op l r none)
+  | primBin (op : CoreBinOp) {l r : Term} :
+    CorePureTerm l → CorePureTerm r →
+    CorePureTerm (.primBin op l r)
   | sigma {m1 m2 : Mult} {fstTy sndTy : Term} :
     CorePureTerm fstTy → CorePureTerm sndTy →
     CorePureTerm (.sigma m1 m2 fstTy sndTy)
@@ -188,8 +176,7 @@ public theorem coreNoCapTerm_noDivUnchecked_is_corePureTerm {t : Term}
   induction hNoCap with
   | divUnchecked => simp [noDivUnchecked] at hNoDiv
   | _ =>
-    simp_all only [noDivUnchecked, Bool.and_eq_true, Bool.and_true,
-      true_implies]
+    simp_all only [noDivUnchecked, Bool.and_eq_true, true_implies]
     constructor <;> assumption
 
 /-- Pure Core program: every definition body satisfies `CorePureTerm`. -/
@@ -244,18 +231,16 @@ mutual
     | ann {env : List (Option RTy)} {term ty : Term} {rty : RTy} :
       CoreErasedTyped prog sigs env term rty →
       CoreErasedTyped prog sigs env (.ann term ty) rty
-    | primBinU64 {env : List (Option RTy)} {op : CoreBinOp} {l r : Term}
-        {capArg : Option Term} :
+    | primBinU64 {env : List (Option RTy)} {op : CoreBinOp} {l r : Term} :
       IsU64BinOp op →
       CoreErasedTyped prog sigs env l .u64 →
       CoreErasedTyped prog sigs env r .u64 →
-      CoreErasedTyped prog sigs env (.primBin op l r capArg) .u64
-    | primBinCmp {env : List (Option RTy)} {op : CoreBinOp} {l r : Term}
-        {capArg : Option Term} :
+      CoreErasedTyped prog sigs env (.primBin op l r) .u64
+    | primBinCmp {env : List (Option RTy)} {op : CoreBinOp} {l r : Term} :
       IsCmpBinOp op →
       CoreErasedTyped prog sigs env l .u64 →
       CoreErasedTyped prog sigs env r .u64 →
-      CoreErasedTyped prog sigs env (.primBin op l r capArg) .bool
+      CoreErasedTyped prog sigs env (.primBin op l r) .bool
     | app {env : List (Option RTy)} {fn arg : Term} {targetId : Nat}
         {d : CDef} {args : List Term}
         (hDef : prog.defs[targetId]? = some d)
@@ -619,34 +604,24 @@ private theorem collectAppSpine_pure {t : Term} {acc : List Term}
   | .space _ | .cap | .u64Ty | .unitTy | .unitLit | .unitRec _ _ _
   | .boolTy | .boolLit _ | .boolRec _ _ _ _ | .neverTy | .neverRec _ _
   | .trapAbort _ _ | .capRef _ | .pi _ _ _ _ | .lam _ | .var _ | .defRef _
-  | .letIn _ _ _ _ | .u64Lit _ | .primBin _ _ _ _ | .sigma _ _ _ _
+  | .letIn _ _ _ _ | .u64Lit _ | .primBin _ _ _ | .sigma _ _ _ _
   | .pair _ _ _ _ | .fst _ _ _ | .snd _ _ _ | .liftTy _ _ | .lift _
   | .lower _ | .prop | .isTrue _ | .trueIntro | .divUnchecked _ _ _ =>
     ⟨ht, hAcc⟩
 termination_by termSize t
 decreasing_by all_goals (dsimp only [termSize]; omega)
 
-private theorem erasePrimBinOp_u64 {op : CoreBinOp} {capArg : Option Term}
-    {rOp : RBinOp}
-    (hU64 : IsU64BinOp op)
-    (hEr : erasePrimBinOp op capArg = some rOp) :
-    binOpRetTy rOp = .u64 := by
-  cases hU64 <;> cases capArg <;> simp [erasePrimBinOp] at hEr <;>
-    subst hEr <;> rfl
+private theorem eraseBinOp_u64 {op : CoreBinOp} (hU64 : IsU64BinOp op) :
+    binOpRetTy (eraseBinOp op) = .u64 := by
+  cases hU64; rfl
 
-private theorem erasePrimBinOp_cmp {op : CoreBinOp} {capArg : Option Term}
-    {rOp : RBinOp}
-    (hCmp : IsCmpBinOp op)
-    (hEr : erasePrimBinOp op capArg = some rOp) :
-    binOpRetTy rOp = .bool := by
-  cases hCmp <;> cases capArg <;> simp [erasePrimBinOp] at hEr <;>
-    subst hEr <;> rfl
+private theorem eraseBinOp_cmp {op : CoreBinOp} (hCmp : IsCmpBinOp op) :
+    binOpRetTy (eraseBinOp op) = .bool := by
+  cases hCmp <;> rfl
 
-private theorem erasePrimBinOp_pure {op : CoreBinOp} {rOp : RBinOp}
-    (hPure : IsPureBinOp op)
-    (hEr : erasePrimBinOp op none = some rOp) :
-    IsPureRBinOp rOp := by
-  cases hPure <;> simp [erasePrimBinOp] at hEr <;> subst hEr <;> constructor
+private theorem eraseBinOp_pure (op : CoreBinOp) :
+    IsPureRBinOp (eraseBinOp op) := by
+  cases op <;> constructor
 
 private theorem getElem?_some_lt {α : Type} {arr : Array α} {i : Nat} {x : α}
     (h : arr[i]? = some x) : i < arr.size := by
@@ -726,20 +701,16 @@ mutual
     | trapAbort reason _ ty =>
       simp only [eraseExpr] at hEr
       finish_ok hEr (.trap (eraseTrapReason reason) ty)
-    | @primBinU64 _ op l r capArg hOp hL hR
-    | @primBinCmp _ op l r capArg hOp hL hR =>
+    | @primBinU64 _ op l r hOp hL hR
+    | @primBinCmp _ op l r hOp hL hR =>
       unfold eraseExpr at hEr
-      cases hOpEr : erasePrimBinOp op capArg with
-      | none => simp [hOpEr] at hEr
-      | some rOp =>
-        simp only [hOpEr] at hEr
-        unpack_bind hEr => rl, hLEr
-        unpack_bind hEr => rr, hREr
-        finish_ok hEr (by
-          first
-            | rw [← erasePrimBinOp_u64 hOp hOpEr]
-            | rw [← erasePrimBinOp_cmp hOp hOpEr]
-          exact .bin (eraseExpr_hasType hL hLEr) (eraseExpr_hasType hR hREr))
+      unpack_bind hEr => rl, hLEr
+      unpack_bind hEr => rr, hREr
+      finish_ok hEr (by
+        first
+          | rw [← eraseBinOp_u64 hOp]
+          | rw [← eraseBinOp_cmp hOp]
+        exact .bin (eraseExpr_hasType hL hLEr) (eraseExpr_hasType hR hREr))
     | @app _ fn arg targetId d args hDef hSig hSpine hArgs =>
       have hb := collectAppSpine_bound fn [arg]
       have hS1 : (collectAppSpine fn [arg]).1 = .defRef targetId :=
@@ -999,17 +970,13 @@ mutual
         (eraseExpr_trapFree hElsePure hElseEr))
     | neverRec _ hInner | ann hInner _ | lift hInner | lower hInner =>
       unfold eraseExpr at hEr; exact eraseExpr_trapFree hInner hEr
-    | @primBinNone op l r hOp hLPure hRPure =>
+    | @primBin op l r hLPure hRPure =>
       unfold eraseExpr at hEr
-      cases hOpEr : erasePrimBinOp op none with
-      | none => simp [hOpEr] at hEr
-      | some rOp =>
-        simp only [hOpEr] at hEr
-        unpack_bind hEr => rl, hLEr
-        unpack_bind hEr => rr, hREr
-        finish_ok hEr (.bin (erasePrimBinOp_pure hOp hOpEr)
-          (eraseExpr_trapFree hLPure hLEr)
-          (eraseExpr_trapFree hRPure hREr))
+      unpack_bind hEr => rl, hLEr
+      unpack_bind hEr => rr, hREr
+      finish_ok hEr (.bin (eraseBinOp_pure op)
+        (eraseExpr_trapFree hLPure hLEr)
+        (eraseExpr_trapFree hRPure hREr))
     | @app fn arg hFnPure hArgPure =>
       have hSpinePure := collectAppSpine_pure hFnPure fun a ha =>
         (List.mem_singleton.mp ha) ▸ hArgPure
@@ -1306,8 +1273,6 @@ private theorem step_preserves_trapFree {rProg : RProgram}
   | retBinWrappingAdd | retBinEq | retBinNe | retBinLt | retBinLe
   | retPairRight | retFst | retSnd =>
     cases hState with | ret _ hk => exact .ret _ (mem_tail_all hk)
-  | retBinCheckedAddOk | retBinCheckedAddOverflow
-  | retBinCheckedDivOk | retBinCheckedDivZero
   | retBinDivUncheckedOk | retBinDivUncheckedZero =>
     cases hState with | ret _ hk =>
       cases hk _ List.mem_cons_self with | binRight _ hOp => cases hOp

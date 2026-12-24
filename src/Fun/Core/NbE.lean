@@ -34,7 +34,7 @@ mutual
     | var          (lvl : Nat)
     | defRef       (id : Nat)
     | app          (fn : Neutral) (arg : Val)
-    | primBin      (op : CoreBinOp) (left right : Val) (capArg : Option Val)
+    | primBin      (op : CoreBinOp) (left right : Val)
     | unitRec      (motive : Closure) (scrutinee : Neutral) (body : Val)
     | boolRec      (motive : Closure) (scrutinee : Neutral)
         (thenBranch elseBranch : Closure)
@@ -75,6 +75,13 @@ public def defaultFuel : Nat := 100000
 
 @[expose] public def boolNotVal : Val -> Val
   | .boolLit b => .boolLit (!b)
+  | .neu (.primBin .eq l r) => .neu (.primBin .ne l r)
+  | .neu (.primBin .ne l r) => .neu (.primBin .eq l r)
+  | .neu (.primBin .lt l r) => .neu (.primBin .le r l)
+  | .neu (.primBin .le l r) => .neu (.primBin .lt r l)
+  | .neu (.boolRec { env := _, body := .boolTy } s
+      { env := _, body := .boolLit false }
+      { env := _, body := .boolLit true }) => .neu s
   | .neu n =>
     .neu (.boolRec { env := [], body := .boolTy } n
       { env := [], body := .boolLit false }
@@ -83,7 +90,7 @@ public def defaultFuel : Nat := 100000
 
 @[expose] public def neZeroVal : Val -> Val
   | .u64Lit n => .boolLit (n != 0)
-  | v => .neu (.primBin .ne v (.u64Lit 0) none)
+  | v => .neu (.primBin .ne v (.u64Lit 0))
 
 /-- Path premise bound in a `boolRec` branch; falls back to trivial `true`
     when the scrutinee may touch capabilities, preserving `isTrue` purity. -/
@@ -150,10 +157,13 @@ mutual
         | .boolLit true => eval fuel prog (.trueIntro :: env) thenBranch
         | .boolLit false => eval fuel prog (.trueIntro :: env) elseBranch
         | .neu n =>
-          let mCl : Closure := { env := env, body := motive }
-          let tCl : Closure := { env := env, body := thenBranch }
-          let eCl : Closure := { env := env, body := elseBranch }
-          .ok (.neu (.boolRec mCl n tCl eCl))
+          match motive, thenBranch, elseBranch with
+          | .boolTy, .boolLit false, .boolLit true => .ok (boolNotVal (.neu n))
+          | _, _, _ =>
+            let mCl : Closure := { env := env, body := motive }
+            let tCl : Closure := { env := env, body := thenBranch }
+            let eCl : Closure := { env := env, body := elseBranch }
+            .ok (.neu (.boolRec mCl n tCl eCl))
         | _ => .error (.typeError "expected bool in boolRec")
       | .neverTy => .ok .neverTy
       | .neverRec motive scrut => do
@@ -192,26 +202,16 @@ mutual
         let v <- eval fuel prog env val
         eval fuel prog (v :: env) body
       | .u64Lit value => .ok (.u64Lit value)
-      | .primBin op left right capArg => do
+      | .primBin op left right => do
         let lv <- eval fuel prog env left
         let rv <- eval fuel prog env right
-        let cv <- match capArg with
-          | none => .ok none
-          | some c => do
-            let v <- eval fuel prog env c
-            .ok (some v)
-        match op, lv, rv, cv with
-        | .wrappingAdd, .u64Lit a, .u64Lit b, none =>
-          .ok (.u64Lit (a + b))
-        | .eq, .u64Lit a, .u64Lit b, none =>
-          .ok (.boolLit (a == b))
-        | .ne, .u64Lit a, .u64Lit b, none =>
-          .ok (.boolLit (a != b))
-        | .lt, .u64Lit a, .u64Lit b, none =>
-          .ok (.boolLit (BitVec.ult a b))
-        | .le, .u64Lit a, .u64Lit b, none =>
-          .ok (.boolLit (BitVec.ule a b))
-        | _, _, _, _ => .ok (.neu (.primBin op lv rv cv))
+        match op, lv, rv with
+        | .wrappingAdd, .u64Lit a, .u64Lit b => .ok (.u64Lit (a + b))
+        | .eq, .u64Lit a, .u64Lit b => .ok (.boolLit (a == b))
+        | .ne, .u64Lit a, .u64Lit b => .ok (.boolLit (a != b))
+        | .lt, .u64Lit a, .u64Lit b => .ok (.boolLit (BitVec.ult a b))
+        | .le, .u64Lit a, .u64Lit b => .ok (.boolLit (BitVec.ule a b))
+        | _, _, _ => .ok (.neu (.primBin op lv rv))
       | .sigma m1 m2 fstTy sndTy => do
         let fv <- eval fuel prog env fstTy
         .ok (.sigma m1 m2 fv { env := env, body := sndTy })
@@ -316,15 +316,10 @@ mutual
         let qFn <- quoteNeutral fuel prog lvl fn
         let qArg <- quote fuel prog lvl arg
         .ok (.app qFn qArg)
-      | .primBin op left right capArg => do
+      | .primBin op left right => do
         let qL <- quote fuel prog lvl left
         let qR <- quote fuel prog lvl right
-        let qC <- match capArg with
-          | none => .ok none
-          | some c => do
-            let qc <- quote fuel prog lvl c
-            .ok (some qc)
-        .ok (.primBin op qL qR qC)
+        .ok (.primBin op qL qR)
       | .unitRec motive scrut body => do
         let mVal <- applyClosure fuel prog motive (.neu (.var lvl))
         let qMotive <- quote fuel prog (lvl + 1) mVal
@@ -494,7 +489,7 @@ mutual
             let resTy <- applyClosure fuel prog codCl a1
             .ok (some resTy)
         | some _ => .ok none
-      | .primBin op1 l1 r1 c1, .primBin op2 l2 r2 c2 =>
+      | .primBin op1 l1 r1, .primBin op2 l2 r2 =>
         if op1 != op2 then .ok none
         else do
           let lOk <- conv fuel prog tyEnv .u64Ty l1 l2
@@ -502,14 +497,7 @@ mutual
           else do
             let rOk <- conv fuel prog tyEnv .u64Ty r1 r2
             if !rOk then .ok none
-            else
-              match c1, c2 with
-              | none, none => .ok (some (coreBinOpValTy op1))
-              | some v1, some v2 => do
-                let cOk <- conv fuel prog tyEnv (.capRef 0) v1 v2
-                if !cOk then .ok none
-                else .ok (some (coreBinOpValTy op1))
-              | _, _ => .ok none
+            else .ok (some (coreBinOpValTy op1))
       | .unitRec m1 s1 b1, .unitRec m2 s2 b2 => do
         match <- convNeutral fuel prog tyEnv s1 s2 with
         | none => .ok none

@@ -26,15 +26,15 @@ fun main(trap: Trap) -> u64 {
   let ok2: bool = !(a > b) && !(b < a) && !(5 <= 4) && !(4 >= 5) && !!true;
   let ok3: bool = false && true || 18446744073709551615 > 0 && !(a == b);
   let flag: bool =
-    pick(bool, true || (checked_div(1, 0, trap) == 0), true, false);
+    pick(bool, true || (trap.abort() == 0), true, false);
   let s1: u64 =
     if ok1 && ok2 && ok3 {
       pick(u64, true, 20, 99)
     } else {
-      checked_div(1, 0, trap)
+      trap.abort()
     };
   let s2: u64 =
-    if false && (checked_div(1, 0, trap) == 0) {
+    if false && (trap.abort() == 0) {
       99
     } else {
       pick(u64, false, 99, 15)

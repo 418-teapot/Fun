@@ -36,12 +36,6 @@ mutual
       let rv <- evalExpr prog bound env r
       match op, lv, rv with
       | .wrappingAdd, .u64 a, .u64 b => .ok (.u64 (a + b))
-      | .checkedAdd, .u64 a, .u64 b =>
-        if a.toNat + b.toNat > 18446744073709551615 then .error .overflow
-        else .ok (.u64 (a + b))
-      | .checkedDiv, .u64 a, .u64 b =>
-        if b == 0 then .error .divideByZero
-        else .ok (.u64 (a / b))
       | .divUnchecked, .u64 a, .u64 b =>
         if b == 0 then .error .divideByZero else .ok (.u64 (a / b))
       | .eq, .u64 a, .u64 b => .ok (.bool (a == b))

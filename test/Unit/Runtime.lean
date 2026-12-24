@@ -36,9 +36,6 @@ public def runTests : IO Bool := do
   ok := ok && (<- assertEq "wrappingAdd u64Max + 1 = 0"
     (evalBody (.bin .wrappingAdd (.num u64Max) (.num 1))) (.ok (.u64 0)))
 
-  ok := ok && (<- assertEq "checkedAdd u64Max + 0 = u64Max"
-    (evalBody (.bin .checkedAdd (.num u64Max) (.num 0))) (.ok (.u64 u64Max)))
-
   ok := ok && (<- assertEq "u64 unsigned comparison boundaries"
     (evalBody (.pair
       (.pair (.bin .lt (.num u64Max) (.num u64Max))
@@ -62,7 +59,7 @@ public def runTests : IO Bool := do
     (.ok (.pair (.u64 10) (.bool true))))
 
   ok := ok && (<- assertEq "pair left trap bubbles before right"
-    (evalBody (.pair (.bin .checkedDiv (.num 1) (.num 0)) (.trap .overflow)))
+    (evalBody (.pair (.bin .divUnchecked (.num 1) (.num 0)) (.trap .overflow)))
     (.error .divideByZero))
 
   ok := ok && (<- assertEq "divUnchecked 20 / 4 = 5"

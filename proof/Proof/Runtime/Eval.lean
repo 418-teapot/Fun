@@ -15,7 +15,7 @@ public inductive RTy where
   deriving Repr, BEq, DecidableEq
 
 @[expose] public def binOpRetTy : RBinOp → RTy
-  | .wrappingAdd | .checkedAdd | .checkedDiv | .divUnchecked => .u64
+  | .wrappingAdd | .divUnchecked => .u64
   | .eq | .ne | .lt | .le => .bool
 
 public structure FuncSig where
@@ -240,14 +240,6 @@ mutual
           cases op <;> simp [hLEval, hREval, Bind.bind, Except.bind] at hEval
           · subst hEval
             exact .u64 _
-          · split at hEval
-            · simp at hEval
-            · cases hEval
-              exact .u64 _
-          · split at hEval
-            · simp at hEval
-            · cases hEval
-              exact .u64 _
           · split at hEval
             · simp at hEval
             · cases hEval
@@ -480,27 +472,6 @@ mutual
           · exact .step .bin
               (ihL.trans (.step .retBinLeft
                 (ihR.trans (.single .retBinWrappingAdd))))
-          · by_cases hOv : a.toNat + b.toNat > 18446744073709551615
-            · simp only [hOv, ↓reduceIte]
-              exact .step .bin
-                (ihL.trans (.step .retBinLeft
-                  (ihR.trans (.single (.retBinCheckedAddOverflow hOv)))))
-            · have hLe : a.toNat + b.toNat ≤ 18446744073709551615 := by omega
-              simp only [hOv, ↓reduceIte]
-              exact .step .bin
-                (ihL.trans (.step .retBinLeft
-                  (ihR.trans (.single (.retBinCheckedAddOk hLe)))))
-          · by_cases hb : b = 0
-            · subst hb
-              simp only [beq_self_eq_true, ↓reduceIte]
-              exact .step .bin
-                (ihL.trans (.step .retBinLeft
-                  (ihR.trans (.single .retBinCheckedDivZero))))
-            · have hbBool : (b == 0) = false := beq_false_of_ne hb
-              simp only [hbBool, Bool.false_eq_true, ↓reduceIte]
-              exact .step .bin
-                (ihL.trans (.step .retBinLeft
-                  (ihR.trans (.single (.retBinCheckedDivOk hb)))))
           · by_cases hb : b = 0
             · subst hb
               simp only [beq_self_eq_true, ↓reduceIte]
