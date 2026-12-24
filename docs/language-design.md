@@ -346,13 +346,16 @@ mutex.unlock();
 
 ## 8. 算术与安全语义
 
-当前编译器接受三个算术内置函数。中缀 `+`、`/` 可以解析，静态检查会拒绝它们。目标设计为三种算术行为分别指定证明责任和运行成本。
+当前编译器接受 `wrapping_add`、`checked_add` 与 `checked_div` 三个算术内置函数。中缀 `+`、`/` 可以解析，静态检查会拒绝它们。目标设计为定宽整数的各类算术行为分别指定证明责任、返回值和能力需求。
 
-| 写法 | 目标语义 |
-|---|---|
-| `a + b`、`a / b` | 分别静态排除溢出和除零 |
-| `checked_add(a, b)`、`checked_div(a, b)` | 运行时检查，失败时通过 `Trap` 中止 |
-| `wrapping_add(a, b)` | 按固定位宽回绕 |
+| 写法 | 目标语义 | 是否需要 `Trap` |
+|---|---|---|
+| `a + b`、`a / b` | 分别静态排除溢出和除零 | 否 |
+| `checked_add(a, b)`、`checked_div(a, b)` | 返回 `Option<u64>`，溢出或除零时返回 `None` | 否 |
+| `saturating_add(a, b)` | 溢出时饱和到类型极值 | 否 |
+| `wrapping_add(a, b)` | 按固定位宽回绕 | 否 |
+| `overflowing_add(a, b)` | 返回回绕值与溢出标志 | 否 |
+| `strict_add(a, b, trap)`、`strict_div(a, b, trap)` | 运行时检查，失败时通过 `Trap` 中止 | 是 |
 
 ```fun
 fun divide(a: u64, b: u64, where b != 0) -> u64 {
@@ -369,15 +372,15 @@ fun divide_or_zero(a: u64, b: u64) -> u64 {
 `where P` 必须静态成立。证明失败时编译器报告错误，不得自动改为运行时检查。若条件来自外部输入，程序可以在需要该事实的位置显式调用标准库的 `assert`。
 
 ```fun
-fun divide_checked(a: u64, b: u64, trap: Trap) -> u64 {
+fun strict_div(a: u64, b: u64, trap: Trap) -> u64 {
   assert(b != 0, trap);
   a / b
 }
 ```
 
-候选签名 `fun assert(cond: bool, trap: Trap) -> (unit, where cond)` 使用普通能力参数。条件为假时程序中止。只有正常返回的路径可以使用后置条件证明除数非零。一次检查可能涉及完整的数组遍历，工具应当能显示其运行成本。
+候选签名 `fun assert(cond: bool, trap: Trap) -> (unit, where cond)` 使用普通能力参数。条件为假时程序中止。只有正常返回的路径可以使用后置条件证明除数非零。`strict_add` 与 `strict_div` 均可基于 `assert` 与静态契约运算在标准库中实现，而 `checked_add` 与 `saturating_add` 基于分支判断实现为纯函数。一次检查可能涉及完整的数组遍历，工具应当能显示其运行成本。
 
-复杂的动态算术可能产生多层嵌套调用。候选写法 `checked { width * height + padding * 2 }` 和 `wrapping { ... }` 可以缩短表达式，代价是读者需要查看外层块才能确定运算语义。
+需要连续书写回绕或饱和运算时，标准库提供零开销新类型包装器 `Wrapping<T>` 与 `Saturating<T>`，将运算语义绑定到操作数类型而非外层作用域块。在 `Wrapping<u64>` 或 `Saturating<u64>` 上可直接书写 `a + b * c`，避免多层函数嵌套，同时保持 `u64` 上 `+` 的无溢出语义唯一且局部可见。
 
 ## 9. 内存管理、所有权与生命周期
 
