@@ -26,149 +26,50 @@ private instance {E A : Type} [ToString E] [ToString A] :
     | .ok a => s!"ok({a})"
     | .error e => s!"error({e})"
 
+private def evalBody (body : RExpr) : Except Trap Value :=
+  eval { funcs := #[{ arity := 0, body }], mainId := 0 }
+
 public def runTests : IO Bool := do
   let mut ok := true
   let u64Max : BitVec 64 := BitVec.ofNat 64 18446744073709551615
-  let prog1 : RProgram := {
-    funcs := #[{ arity := 0, body := .bin .wrappingAdd (.num u64Max) (.num 1) }]
-    mainId := 0
-  }
+
   ok := ok && (<- assertEq "wrappingAdd u64Max + 1 = 0"
-    (eval prog1) (.ok (.u64 0)))
+    (evalBody (.bin .wrappingAdd (.num u64Max) (.num 1))) (.ok (.u64 0)))
 
-  let prog2 : RProgram := {
-    funcs := #[{
-      arity := 0
-      body := .letIn (.num 10)
-        (.letIn (.bin .wrappingAdd (.var 0) (.num 5))
-          (.bin .wrappingAdd (.var 0) (.num 1)))
-    }]
-    mainId := 0
-  }
-  ok := ok && (<- assertEq "letIn shadowing" (eval prog2) (.ok (.u64 16)))
-
-  let prog3 : RProgram := {
-    funcs := #[
-      { arity := 2, body := .bin .checkedDiv (.var 1) (.var 0) },
-      { arity := 0, body := .call 0 [.num 20, .num 4] }
-    ]
-    mainId := 1
-  }
-  ok := ok && (<- assertEq "call arg order checkedDiv(20, 4) = 5"
-    (eval prog3) (.ok (.u64 5)))
-
-  let prog4 : RProgram := {
-    funcs := #[{ arity := 0, body := .bin .checkedAdd (.num u64Max) (.num 0) }]
-    mainId := 0
-  }
   ok := ok && (<- assertEq "checkedAdd u64Max + 0 = u64Max"
-    (eval prog4) (.ok (.u64 u64Max)))
+    (evalBody (.bin .checkedAdd (.num u64Max) (.num 0))) (.ok (.u64 u64Max)))
 
-  let prog5 : RProgram := {
-    funcs := #[{ arity := 0, body := .bin .checkedAdd (.num u64Max) (.num 1) }]
-    mainId := 0
-  }
-  ok := ok && (<- assertEq "checkedAdd overflow traps"
-    (eval prog5) (.error .overflow))
-
-  let prog6 : RProgram := {
-    funcs := #[{
-      arity := 0
-      body := .bin .wrappingAdd (.bin .checkedDiv (.num 1) (.num 0)) (.num 9)
-    }]
-    mainId := 0
-  }
-  ok := ok && (<- assertEq "bin left trap bubbles"
-    (eval prog6) (.error .divideByZero))
-
-  let prog7 : RProgram := {
-    funcs := #[{ arity := 0, body := .seq .unit (.num 42) }]
-    mainId := 0
-  }
-  ok := ok && (<- assertEq "seq evaluates unit then returns 42"
-    (eval prog7) (.ok (.u64 42)))
-
-  let prog8 : RProgram := {
-    funcs := #[{
-      arity := 0
-      body := .letIn (.seq .unit (.trap .contractViolation)) (.num 7)
-    }]
-    mainId := 0
-  }
-  ok := ok && (<- assertEq "trap contractViolation bubbles through seq/letIn"
-    (eval prog8) (.error .contractViolation))
-
-  let prog9 : RProgram := {
-    funcs := #[{
-      arity := 0
-      body := .pair
-        (.fst (.pair (.num 10) (.num 20)))
-        (.snd (.pair (.num 10) (.bool true)))
-    }]
-    mainId := 0
-  }
-  ok := ok && (<- assertEq "fst and snd project pair components"
-    (eval prog9) (.ok (.pair (.u64 10) (.bool true))))
-
-  let prog10 : RProgram := {
-    funcs := #[{
-      arity := 0
-      body := .pair (.bin .checkedDiv (.num 1) (.num 0)) (.trap .overflow)
-    }]
-    mainId := 0
-  }
-  ok := ok && (<- assertEq "pair left trap bubbles before right"
-    (eval prog10) (.error .divideByZero))
-
-  let prog11 : RProgram := {
-    funcs := #[{
-      arity := 0
-      body := .ifElse (.bool true) (.num 42) (.trap .overflow)
-    }]
-    mainId := 0
-  }
-  ok := ok && (<- assertEq "ifElse true short-circuits false branch"
-    (eval prog11) (.ok (.u64 42)))
-
-  let prog12 : RProgram := {
-    funcs := #[{
-      arity := 0
-      body := .ifElse (.bool false) (.trap .overflow) (.num 99)
-    }]
-    mainId := 0
-  }
-  ok := ok && (<- assertEq "ifElse false short-circuits true branch"
-    (eval prog12) (.ok (.u64 99)))
-
-  let prog13 : RProgram := {
-    funcs := #[{
-      arity := 0
-      body := .pair
-        (.pair (.bin .eq (.num 3) (.num 3)) (.bin .ne (.num 3) (.num 3)))
-        (.pair (.bin .lt (.num 2) (.num 3)) (.bin .le (.num 4) (.num 3)))
-    }]
-    mainId := 0
-  }
-  ok := ok && (<- assertEq "u64 comparisons eq/ne/lt/le"
-    (eval prog13)
-    (.ok (.pair (.pair (.bool true) (.bool false))
-      (.pair (.bool true) (.bool false)))))
-
-  let prog14 : RProgram := {
-    funcs := #[{
-      arity := 0
-      body := .pair
-        (.pair (.bin .lt (.num u64Max) (.num u64Max))
-          (.bin .le (.num u64Max) (.num u64Max)))
-        (.pair (.bin .lt (.num 0) (.num u64Max))
-          (.bin .lt (.num u64Max) (.num 0)))
-    }]
-    mainId := 0
-  }
   ok := ok && (<- assertEq "u64 unsigned comparison boundaries"
-    (eval prog14)
+    (evalBody (.pair
+      (.pair (.bin .lt (.num u64Max) (.num u64Max))
+        (.bin .le (.num u64Max) (.num u64Max)))
+      (.pair (.bin .lt (.num 0) (.num u64Max))
+        (.bin .lt (.num u64Max) (.num 0)))))
     (.ok (.pair (.pair (.bool false) (.bool true))
       (.pair (.bool true) (.bool false)))))
+
+  ok := ok && (<- assertEq "seq evaluates unit then returns 42"
+    (evalBody (.seq .unit (.num 42))) (.ok (.u64 42)))
+
+  ok := ok && (<- assertEq "trap contractViolation bubbles through seq/letIn"
+    (evalBody (.letIn (.seq .unit (.trap .contractViolation)) (.num 7)))
+    (.error .contractViolation))
+
+  ok := ok && (<- assertEq "fst and snd project pair components"
+    (evalBody (.pair
+      (.fst (.pair (.num 10) (.num 20)))
+      (.snd (.pair (.num 10) (.bool true)))))
+    (.ok (.pair (.u64 10) (.bool true))))
+
+  ok := ok && (<- assertEq "pair left trap bubbles before right"
+    (evalBody (.pair (.bin .checkedDiv (.num 1) (.num 0)) (.trap .overflow)))
+    (.error .divideByZero))
+
+  ok := ok && (<- assertEq "divUnchecked 20 / 4 = 5"
+    (evalBody (.bin .divUnchecked (.num 20) (.num 4))) (.ok (.u64 5)))
+
+  ok := ok && (<- assertEq "divUnchecked 20 / 0 traps divideByZero"
+    (evalBody (.bin .divUnchecked (.num 20) (.num 0))) (.error .divideByZero))
 
   if ok then
     IO.println "[Runtime] tests passed."

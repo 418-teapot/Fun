@@ -71,7 +71,8 @@ public theorem collectAppSpine_bound (t : Term) (acc : List Term) :
   | .letIn _ _ _ _ | .u64Lit _ | .primBin _ _ _ _ | .unitRec _ _ _
   | .boolRec _ _ _ _ | .neverRec _ _ | .trapAbort _ _
   | .sigma _ _ _ _ | .pair _ _ _ _ | .fst _ _ _ | .snd _ _ _
-  | .liftTy _ _ | .lift _ | .lower _ => by
+  | .liftTy _ _ | .lift _ | .lower _
+  | .prop | .isTrue _ | .trueIntro | .divUnchecked _ _ _ => by
     simp [collectAppSpine]
 
 mutual
@@ -98,8 +99,8 @@ mutual
     | .boolLit b => .ok (.bool b)
     | .boolRec _ scrut thenBranch elseBranch => do
       let rc <- eraseExpr prog bound mask scrut
-      let rt <- eraseExpr prog bound mask thenBranch
-      let re <- eraseExpr prog bound mask elseBranch
+      let rt <- eraseExpr prog bound (false :: mask) thenBranch
+      let re <- eraseExpr prog bound (false :: mask) elseBranch
       .ok (.ifElse rc rt re)
     | .neverRec _ scrut => eraseExpr prog bound mask scrut
     | .trapAbort reason _ => .ok (.trap (eraseTrapReason reason))
@@ -145,7 +146,8 @@ mutual
         else
           .error (.eraseError s!"forward or recursive call to def {id}")
     | .space _ | .cap | .u64Ty | .unitTy | .boolTy | .neverTy | .capRef _
-    | .pi _ _ _ _ | .lam _ | .sigma _ _ _ _ | .liftTy _ _ =>
+    | .pi _ _ _ _ | .lam _ | .sigma _ _ _ _ | .liftTy _ _
+    | .prop | .isTrue _ | .trueIntro =>
       .error (.eraseError "non-runtime term in erased value position")
     | .pair m1 m2 a b =>
       if m1 != .zero && m2 != .zero then do
@@ -176,6 +178,10 @@ mutual
         .ok (.snd rp)
     | .lift v => eraseExpr prog bound mask v
     | .lower v => eraseExpr prog bound mask v
+    | .divUnchecked l r _ => do
+      let rl <- eraseExpr prog bound mask l
+      let rr <- eraseExpr prog bound mask r
+      .ok (.bin .divUnchecked rl rr)
   termination_by 2 * termSize t
   decreasing_by
     all_goals
@@ -231,6 +237,8 @@ termination_by prog.defs.size - idx
     let mainMask <- buildParamMask prog.caps mainDef.params
     if mainMask.any id then
       .error (.eraseError "main must have 0 runtime parameters")
+    else if mainDef.params.any (fun p => p.mult == .zero) then
+      .error (.eraseError "main cannot have erased parameters")
     else do
       let funcs <- eraseDefsAux prog 0 #[]
       .ok { funcs := funcs, mainId := prog.mainId }

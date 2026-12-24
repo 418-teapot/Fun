@@ -15,7 +15,7 @@ public inductive RTy where
   deriving Repr, BEq, DecidableEq
 
 @[expose] public def binOpRetTy : RBinOp → RTy
-  | .wrappingAdd | .checkedAdd | .checkedDiv => .u64
+  | .wrappingAdd | .checkedAdd | .checkedDiv | .divUnchecked => .u64
   | .eq | .ne | .lt | .le => .bool
 
 public structure FuncSig where
@@ -240,6 +240,10 @@ mutual
           cases op <;> simp [hLEval, hREval, Bind.bind, Except.bind] at hEval
           · subst hEval
             exact .u64 _
+          · split at hEval
+            · simp at hEval
+            · cases hEval
+              exact .u64 _
           · split at hEval
             · simp at hEval
             · cases hEval
@@ -497,6 +501,17 @@ mutual
               exact .step .bin
                 (ihL.trans (.step .retBinLeft
                   (ihR.trans (.single (.retBinCheckedDivOk hb)))))
+          · by_cases hb : b = 0
+            · subst hb
+              simp only [beq_self_eq_true, ↓reduceIte]
+              exact .step .bin
+                (ihL.trans (.step .retBinLeft
+                  (ihR.trans (.single .retBinDivUncheckedZero))))
+            · have hbBool : (b == 0) = false := beq_false_of_ne hb
+              simp only [hbBool, Bool.false_eq_true, ↓reduceIte]
+              exact .step .bin
+                (ihL.trans (.step .retBinLeft
+                  (ihR.trans (.single (.retBinDivUncheckedOk hb)))))
           · exact .step .bin
               (ihL.trans (.step .retBinLeft (ihR.trans (.single .retBinEq))))
           · exact .step .bin

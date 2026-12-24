@@ -98,11 +98,16 @@ mutual
           .error (.typeError "runtime boolRec motive must live in Type 0")
         else do
           checkTerm fuel prog bound stage allowCap ctx scrut .boolTy
-          let thenTy <- eval fuel prog (.boolLit true :: ctx.env) motive
-          checkTerm fuel prog bound stage allowCap ctx thenBranch thenTy
-          let elseTy <- eval fuel prog (.boolLit false :: ctx.env) motive
-          checkTerm fuel prog bound stage allowCap ctx elseBranch elseTy
           let scrutVal <- eval fuel prog ctx.env scrut
+          let capMask := ctx.entries.map (fun e => e.isCap)
+          let thenTy <- eval fuel prog (.boolLit true :: ctx.env) motive
+          let thenPremise := boolPathPremise prog capMask scrut scrutVal false
+          let thenCtx := ctx.pushFresh .zero thenPremise false
+          checkTerm fuel prog bound stage allowCap thenCtx thenBranch thenTy
+          let elseTy <- eval fuel prog (.boolLit false :: ctx.env) motive
+          let elsePremise := boolPathPremise prog capMask scrut scrutVal true
+          let elseCtx := ctx.pushFresh .zero elsePremise false
+          checkTerm fuel prog bound stage allowCap elseCtx elseBranch elseTy
           eval fuel prog (scrutVal :: ctx.env) motive
       | _ => .error (.typeError "boolRec motive must be a type")
     | .neverTy =>
@@ -147,6 +152,13 @@ mutual
           let tyVal <- eval fuel prog ctx.env ty
           checkTerm fuel prog bound .runtime true ctx term tyVal
           .ok tyVal
+      | .prop =>
+        if stage != .erased then
+          .error (.typeError "Prop annotation not allowed at runtime")
+        else do
+          let tyVal <- eval fuel prog ctx.env ty
+          checkTerm fuel prog bound .erased false ctx term tyVal
+          .ok tyVal
       | _ => .error (.typeError "annotation type must be a type or capability")
     | .capRef capId =>
       if stage != .erased then
@@ -167,9 +179,22 @@ mutual
           let codSort <- inferTerm fuel prog bound .erased false ctx' cod
           match kind, codSort with
           | .pure, .space m => .ok (.space (Nat.max n m))
+          | .pure, .prop => .ok .prop
           | .cap, .space _ => .ok .cap
           | .cap, .cap => .ok .cap
           | _, _ => .error (.typeError "invalid Pi codomain sort")
+        | .prop =>
+          if mult != .zero then
+            .error (.typeError "Prop Pi domain requires zero multiplicity")
+          else do
+            let domVal <- eval fuel prog ctx.env dom
+            let ctx' := ctx.pushFresh .zero domVal false
+            let codSort <- inferTerm fuel prog bound .erased false ctx' cod
+            match kind, codSort with
+            | .pure, .space m => .ok (.space m)
+            | .pure, .prop => .ok .prop
+            | .cap, .space _ | .cap, .cap => .ok .cap
+            | _, _ => .error (.typeError "invalid Pi codomain sort")
         | .cap =>
           if kind != .cap || mult == .zero then
             let msg := "capability Pi requires cap kind and nonzero mult"
@@ -245,7 +270,7 @@ mutual
           checkTerm fuel prog bound .runtime true ctx c (.capRef 0)
           .ok .u64Ty
       | _, _ => .error (.typeError "malformed primitive binary op")
-    | .sigma m1 _ a b =>
+    | .sigma m1 m2 a b =>
       if stage != .erased then
         .error (.typeError "Sigma type not allowed at runtime")
       else do
@@ -257,6 +282,12 @@ mutual
           let bSort <- inferTerm fuel prog bound .erased false ctx' b
           match bSort with
           | .space m => .ok (.space (Nat.max n m))
+          | .prop =>
+            if m2 != .zero then
+              let msg := "Sigma Prop component requires zero multiplicity"
+              .error (.typeError msg)
+            else
+              .ok (.space n)
           | _ => .error (.typeError "invalid Sigma second component sort")
         | _ => .error (.typeError "Sigma first component must be a type")
     | .pair _ _ _ _ =>
@@ -300,6 +331,28 @@ mutual
       match vTy with
       | .liftTy _ innerTy => .ok innerTy
       | _ => .error (.typeError "expected Lift type in lower")
+    | .prop =>
+      if stage != .erased then
+        .error (.typeError "Prop not allowed at runtime")
+      else
+        .ok (.space 1)
+    | .isTrue c =>
+      if stage != .erased then
+        .error (.typeError "isTrue not allowed at runtime")
+      else do
+        checkTerm fuel prog bound .erased false ctx c .boolTy
+        .ok .prop
+    | .trueIntro =>
+      if stage != .erased then
+        .error (.typeError "trueIntro not allowed at runtime")
+      else
+        .ok (.isTrue (.boolLit true))
+    | .divUnchecked l r p => do
+      checkTerm fuel prog bound stage allowCap ctx l .u64Ty
+      checkTerm fuel prog bound stage allowCap ctx r .u64Ty
+      let rVal <- eval fuel prog ctx.env r
+      checkTerm fuel prog bound .erased false ctx p (.isTrue (neZeroVal rVal))
+      .ok .u64Ty
   termination_by (termSize t, (0 : Nat))
   decreasing_by
     all_goals
@@ -336,6 +389,14 @@ mutual
         checkTerm fuel prog bound .runtime true ctx val tyVal
         let valSem <- eval fuel prog ctx.env val
         .ok (ctx.push mult tyVal true valSem)
+    | .prop =>
+      if mult != .zero then
+        .error (.typeError "Prop let binding requires zero multiplicity")
+      else do
+        let tyVal <- eval fuel prog ctx.env ty
+        checkTerm fuel prog bound .erased false ctx val tyVal
+        let valSem <- eval fuel prog ctx.env val
+        .ok (ctx.push .zero tyVal false valSem)
     | _ => .error (.typeError "let binding type must be a type or capability")
   termination_by (termSize ty + termSize val, (2 : Nat))
   decreasing_by
@@ -422,6 +483,12 @@ end
       else do
         let tyVal <- eval fuel prog ctx.env p.ty
         checkParams fuel prog bound kind (ctx.pushFresh p.mult tyVal true) ps
+    | .prop =>
+      if p.mult != .zero then
+        .error (.typeError "Prop parameter requires zero multiplicity")
+      else do
+        let tyVal <- eval fuel prog ctx.env p.ty
+        checkParams fuel prog bound kind (ctx.pushFresh .zero tyVal false) ps
     | _ => .error (.typeError "parameter type must be a type or capability")
 
 @[expose] public def checkDef (fuel : Nat) (prog : CProgram) (idx : Nat)
@@ -459,6 +526,8 @@ termination_by prog.defs.size - idx
     let mainMask <- buildParamMask prog.caps mainDef.params
     if mainMask.any id then
       .error (.typeError "main must have 0 runtime parameters")
+    else if mainDef.params.any (fun p => p.mult == .zero) then
+      .error (.typeError "main cannot have erased parameters")
     else
       checkDefsAux fuel prog 0
 

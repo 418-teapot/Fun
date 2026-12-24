@@ -6,6 +6,7 @@ public inductive RBinOp where
   | wrappingAdd
   | checkedAdd
   | checkedDiv
+  | divUnchecked
   | eq
   | ne
   | lt
@@ -15,13 +16,14 @@ public inductive RBinOp where
 namespace RBinOp
 
 @[expose] public def dump : RBinOp -> String
-  | .wrappingAdd => "wrapping_add"
-  | .checkedAdd  => "checked_add"
-  | .checkedDiv  => "checked_div"
-  | .eq          => "eq"
-  | .ne          => "ne"
-  | .lt          => "lt"
-  | .le          => "le"
+  | .wrappingAdd  => "wrapping_add"
+  | .checkedAdd   => "checked_add"
+  | .checkedDiv   => "checked_div"
+  | .divUnchecked => "div_unchecked"
+  | .eq           => "eq"
+  | .ne           => "ne"
+  | .lt           => "lt"
+  | .le           => "le"
 
 end RBinOp
 

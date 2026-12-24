@@ -49,14 +49,11 @@ mutual
         let sStr := formatNeutral fuel ctx scrut
         let bStr := formatValAux fuel ctx body
         s!"(unit_rec {sStr} {bStr})"
-    | .boolRec _ scrut thenBranch elseBranch =>
+    | .boolRec _ scrut _ _ =>
       match fuel with
       | 0 => "bool_rec"
       | fuel + 1 =>
-        let sStr := formatNeutral fuel ctx scrut
-        let tStr := formatValAux fuel ctx thenBranch
-        let eStr := formatValAux fuel ctx elseBranch
-        s!"(bool_rec {sStr} {tStr} {eStr})"
+        s!"(bool_rec {formatNeutral fuel ctx scrut})"
     | .neverRec _ scrut =>
       match fuel with
       | 0 => "never_rec"
@@ -75,6 +72,13 @@ mutual
       match fuel with
       | 0 => "lower"
       | fuel + 1 => s!"(lower {formatNeutral fuel ctx v})"
+    | .divUnchecked l r _ =>
+      match fuel with
+      | 0 => "div_unchecked"
+      | fuel + 1 =>
+        let lStr := formatValAux fuel ctx l
+        let rStr := formatValAux fuel ctx r
+        s!"(div_unchecked {lStr} {rStr})"
   termination_by fuel
 
   private def formatValAux (fuel : Nat) (ctx : ElabCtx) : Val -> String
@@ -109,6 +113,12 @@ mutual
       match fuel with
       | 0 => "<lift>"
       | fuel + 1 => s!"(lift {formatValAux fuel ctx v})"
+    | .prop => "Prop"
+    | .isTrue c =>
+      match fuel with
+      | 0 => "is_true"
+      | fuel + 1 => s!"(is_true {formatValAux fuel ctx c})"
+    | .trueIntro => "true_intro"
     | .neu n =>
       match fuel with
       | 0 => "<term>"

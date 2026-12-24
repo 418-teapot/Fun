@@ -125,9 +125,13 @@ public inductive Term where
   | pair      (m1 m2 : Mult) (fst snd : Term)
   | fst       (m1 m2 : Mult) (pair : Term)
   | snd       (m1 m2 : Mult) (pair : Term)
-  | liftTy    (delta : Nat) (ty : Term)
-  | lift      (val : Term)
-  | lower     (val : Term)
+  | liftTy       (delta : Nat) (ty : Term)
+  | lift         (val : Term)
+  | lower        (val : Term)
+  | prop
+  | isTrue       (cond : Term)
+  | trueIntro
+  | divUnchecked (left right proof : Term)
   deriving Repr, BEq
 
 public structure CCapField where
@@ -253,6 +257,9 @@ mutual
     | .liftTy _ ty => 1 + termSize ty
     | .lift v => 1 + termSize v
     | .lower v => 1 + termSize v
+    | .prop | .trueIntro => 1
+    | .isTrue c => 1 + termSize c
+    | .divUnchecked l r p => 1 + termSize l + termSize r + termSize p
 
   @[expose] public def optTermSize : Option Term -> Nat
     | none => 0
@@ -261,5 +268,50 @@ end
 
 public theorem termSize_pos (t : Term) : 0 < termSize t := by
   cases t <;> simp [termSize] <;> omega
+
+/-- Syntactic fuel-free check that a term uses no capabilities. -/
+@[expose] public def isNoCapTerm (prog : CProgram) (capMask : List Bool) :
+    Term -> Bool
+  | .space _ | .u64Ty | .unitTy | .unitLit | .boolTy | .boolLit _
+  | .neverTy | .u64Lit _ | .prop | .trueIntro => true
+  | .cap | .capRef _ | .trapAbort _ _ => false
+  | .var ix => !(capMask[ix]?.getD false)
+  | .defRef id =>
+    match prog.defs[id]? with
+    | some d => d.piKind == .pure
+    | none => false
+  | .unitRec m s b =>
+    isNoCapTerm prog (false :: capMask) m &&
+      isNoCapTerm prog capMask s &&
+      isNoCapTerm prog capMask b
+  | .boolRec m s t e =>
+    isNoCapTerm prog (false :: capMask) m &&
+      isNoCapTerm prog capMask s &&
+      isNoCapTerm prog (false :: capMask) t &&
+      isNoCapTerm prog (false :: capMask) e
+  | .neverRec m s =>
+    isNoCapTerm prog (false :: capMask) m && isNoCapTerm prog capMask s
+  | .ann t ty =>
+    isNoCapTerm prog capMask t && isNoCapTerm prog capMask ty
+  | .pi k _ a b =>
+    k == .pure && isNoCapTerm prog capMask a &&
+      isNoCapTerm prog (false :: capMask) b
+  | .lam b => isNoCapTerm prog (false :: capMask) b
+  | .app f a => isNoCapTerm prog capMask f && isNoCapTerm prog capMask a
+  | .letIn _ ty v b =>
+    isNoCapTerm prog capMask ty && isNoCapTerm prog capMask v &&
+      isNoCapTerm prog (false :: capMask) b
+  | .primBin op l r capArg =>
+    capArg.isNone && op != .checkedAdd && op != .checkedDiv &&
+      isNoCapTerm prog capMask l && isNoCapTerm prog capMask r
+  | .sigma _ _ a b =>
+    isNoCapTerm prog capMask a && isNoCapTerm prog (false :: capMask) b
+  | .pair _ _ a b =>
+    isNoCapTerm prog capMask a && isNoCapTerm prog capMask b
+  | .fst _ _ p | .snd _ _ p | .liftTy _ p | .lift p | .lower p
+  | .isTrue p => isNoCapTerm prog capMask p
+  | .divUnchecked l r p =>
+    isNoCapTerm prog capMask l && isNoCapTerm prog capMask r &&
+      isNoCapTerm prog capMask p
 
 end Fun.Core

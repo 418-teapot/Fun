@@ -83,6 +83,13 @@ public inductive Step (prog : RProgram) : State → State → Prop where
   | retBinCheckedDivZero {a : BitVec 64} {k : List Frame} :
     Step prog (.ret (.u64 0) (.binRight .checkedDiv (.u64 a) :: k))
       (.trap .divideByZero k)
+  | retBinDivUncheckedOk {a b : BitVec 64} {k : List Frame} :
+    b ≠ 0 →
+    Step prog (.ret (.u64 b) (.binRight .divUnchecked (.u64 a) :: k))
+      (.ret (.u64 (a / b)) k)
+  | retBinDivUncheckedZero {a : BitVec 64} {k : List Frame} :
+    Step prog (.ret (.u64 0) (.binRight .divUnchecked (.u64 a) :: k))
+      (.trap .divideByZero k)
   | retBinEq {a b : BitVec 64} {k : List Frame} :
     Step prog (.ret (.u64 b) (.binRight .eq (.u64 a) :: k))
       (.ret (.bool (a == b)) k)
@@ -174,6 +181,12 @@ public theorem step_deterministic {prog : RProgram} {s s1 s2 : State}
     rename_i hb
     exact False.elim (hb rfl)
   case retBinCheckedDivZero.retBinCheckedDivOk =>
+    rename_i hb
+    exact False.elim (hb rfl)
+  case retBinDivUncheckedOk.retBinDivUncheckedZero =>
+    rename_i hb
+    exact False.elim (hb rfl)
+  case retBinDivUncheckedZero.retBinDivUncheckedOk =>
     rename_i hb
     exact False.elim (hb rfl)
 

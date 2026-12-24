@@ -42,6 +42,8 @@ mutual
       | .checkedDiv, .u64 a, .u64 b =>
         if b == 0 then .error .divideByZero
         else .ok (.u64 (a / b))
+      | .divUnchecked, .u64 a, .u64 b =>
+        if b == 0 then .error .divideByZero else .ok (.u64 (a / b))
       | .eq, .u64 a, .u64 b => .ok (.bool (a == b))
       | .ne, .u64 a, .u64 b => .ok (.bool (a != b))
       | .lt, .u64 a, .u64 b => .ok (.bool (BitVec.ult a b))

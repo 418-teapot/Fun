@@ -24,22 +24,26 @@ mutual
     | pair    (m1 m2 : Mult) (fst snd : Val)
     | liftTy  (delta : Nat) (ty : Val)
     | lift    (val : Val)
+    | prop
+    | isTrue  (cond : Val)
+    | trueIntro
     | neu     (n : Neutral)
     deriving Repr
 
   public inductive Neutral where
-    | var       (lvl : Nat)
-    | defRef    (id : Nat)
-    | app       (fn : Neutral) (arg : Val)
-    | primBin   (op : CoreBinOp) (left right : Val) (capArg : Option Val)
-    | unitRec   (motive : Closure) (scrutinee : Neutral) (body : Val)
-    | boolRec   (motive : Closure) (scrutinee : Neutral)
-                (thenBranch elseBranch : Val)
-    | neverRec  (motive : Closure) (scrutinee : Neutral)
-    | trapAbort (reason : CoreTrapReason) (capArg : Val)
-    | fst       (m1 m2 : Mult) (pair : Neutral)
-    | snd       (m1 m2 : Mult) (pair : Neutral)
-    | lower     (val : Neutral)
+    | var          (lvl : Nat)
+    | defRef       (id : Nat)
+    | app          (fn : Neutral) (arg : Val)
+    | primBin      (op : CoreBinOp) (left right : Val) (capArg : Option Val)
+    | unitRec      (motive : Closure) (scrutinee : Neutral) (body : Val)
+    | boolRec      (motive : Closure) (scrutinee : Neutral)
+        (thenBranch elseBranch : Closure)
+    | neverRec     (motive : Closure) (scrutinee : Neutral)
+    | trapAbort    (reason : CoreTrapReason) (capArg : Val)
+    | fst          (m1 m2 : Mult) (pair : Neutral)
+    | snd          (m1 m2 : Mult) (pair : Neutral)
+    | lower        (val : Neutral)
+    | divUnchecked (left right proof : Val)
     deriving Repr
 
   public structure Closure where
@@ -68,6 +72,27 @@ public def defaultFuel : Nat := 100000
   | .lift v => .ok v
   | .neu n => .ok (.neu (.lower n))
   | _ => .error (.typeError "expected lift in lower")
+
+@[expose] public def boolNotVal : Val -> Val
+  | .boolLit b => .boolLit (!b)
+  | .neu n =>
+    .neu (.boolRec { env := [], body := .boolTy } n
+      { env := [], body := .boolLit false }
+      { env := [], body := .boolLit true })
+  | v => v
+
+@[expose] public def neZeroVal : Val -> Val
+  | .u64Lit n => .boolLit (n != 0)
+  | v => .neu (.primBin .ne v (.u64Lit 0) none)
+
+/-- Path premise bound in a `boolRec` branch; falls back to trivial `true`
+    when the scrutinee may touch capabilities, preserving `isTrue` purity. -/
+@[expose] public def boolPathPremise (prog : CProgram) (capMask : List Bool)
+    (scrut : Term) (scrutVal : Val) (negate : Bool) : Val :=
+  if isNoCapTerm prog capMask scrut then
+    .isTrue (if negate then boolNotVal scrutVal else scrutVal)
+  else
+    .isTrue (.boolLit true)
 
 mutual
   @[expose] public def applyClosure (fuel : Nat) (prog : CProgram)
@@ -110,12 +135,13 @@ mutual
       | .boolRec motive scrut thenBranch elseBranch => do
         let sv <- eval fuel prog env scrut
         match sv with
-        | .boolLit true => eval fuel prog env thenBranch
-        | .boolLit false => eval fuel prog env elseBranch
-        | .neu n => do
-          let tv <- eval fuel prog env thenBranch
-          let ev <- eval fuel prog env elseBranch
-          .ok (.neu (.boolRec { env := env, body := motive } n tv ev))
+        | .boolLit true => eval fuel prog (.trueIntro :: env) thenBranch
+        | .boolLit false => eval fuel prog (.trueIntro :: env) elseBranch
+        | .neu n =>
+          let mCl : Closure := { env := env, body := motive }
+          let tCl : Closure := { env := env, body := thenBranch }
+          let eCl : Closure := { env := env, body := elseBranch }
+          .ok (.neu (.boolRec mCl n tCl eCl))
         | _ => .error (.typeError "expected bool in boolRec")
       | .neverTy => .ok .neverTy
       | .neverRec motive scrut => do
@@ -196,6 +222,20 @@ mutual
       | .lower val => do
         let vv <- eval fuel prog env val
         lowerVal vv
+      | .prop => .ok .prop
+      | .isTrue c => do
+        let cv <- eval fuel prog env c
+        .ok (.isTrue cv)
+      | .trueIntro => .ok .trueIntro
+      | .divUnchecked l r p => do
+        let lv <- eval fuel prog env l
+        let rv <- eval fuel prog env r
+        let pv <- eval fuel prog env p
+        match lv, rv with
+        | .u64Lit a, .u64Lit b =>
+          if b != 0 then .ok (.u64Lit (a / b))
+          else .ok (.neu (.divUnchecked lv rv pv))
+        | _, _ => .ok (.neu (.divUnchecked lv rv pv))
   termination_by (fuel, (0 : Nat))
 end
 
@@ -242,6 +282,11 @@ mutual
       | .lift val => do
         let qVal <- quote fuel prog lvl val
         .ok (.lift qVal)
+      | .prop => .ok .prop
+      | .isTrue c => do
+        let qc <- quote fuel prog lvl c
+        .ok (.isTrue qc)
+      | .trueIntro => .ok .trueIntro
       | .neu n => quoteNeutral fuel prog lvl n
   termination_by fuel
 
@@ -275,11 +320,14 @@ mutual
         let qBody <- quote fuel prog lvl body
         .ok (.unitRec qMotive qScrut qBody)
       | .boolRec motive scrut thenBranch elseBranch => do
-        let mVal <- applyClosure fuel prog motive (.neu (.var lvl))
+        let fresh := Val.neu (.var lvl)
+        let mVal <- applyClosure fuel prog motive fresh
         let qMotive <- quote fuel prog (lvl + 1) mVal
         let qScrut <- quoteNeutral fuel prog lvl scrut
-        let qThen <- quote fuel prog lvl thenBranch
-        let qElse <- quote fuel prog lvl elseBranch
+        let tVal <- applyClosure fuel prog thenBranch fresh
+        let qThen <- quote fuel prog (lvl + 1) tVal
+        let eVal <- applyClosure fuel prog elseBranch fresh
+        let qElse <- quote fuel prog (lvl + 1) eVal
         .ok (.boolRec qMotive qScrut qThen qElse)
       | .neverRec motive scrut => do
         let mVal <- applyClosure fuel prog motive (.neu (.var lvl))
@@ -298,19 +346,26 @@ mutual
       | .lower val => do
         let qVal <- quoteNeutral fuel prog lvl val
         .ok (.lower qVal)
+      | .divUnchecked l r p => do
+        let qL <- quote fuel prog lvl l
+        let qR <- quote fuel prog lvl r
+        let qP <- quote fuel prog lvl p
+        .ok (.divUnchecked qL qR qP)
   termination_by fuel
 end
 
 mutual
-  /-- Type-directed conversion check. Definitional eta applies under explicit
-      `.pi`, `.sigma`, and `.liftTy` expected types, while neutral arguments
-      fall back to structural comparison until wired to a typing context. -/
+  /-- Type-directed conversion check. Proof irrelevance applies under `.isTrue`
+      and definitional eta applies under `.pi`, `.sigma`, and `.liftTy`, while
+      neutral arguments fall back to structural comparison until wired to a
+      typing context. -/
   @[expose] public def conv (fuel : Nat) (prog : CProgram) (lvl : Nat)
       (ty v1 v2 : Val) : Except CoreError Bool :=
     match fuel with
     | 0 => .error .outOfFuel
     | fuel + 1 =>
       match ty with
+      | .isTrue _ => .ok true
       | .pi _ _ _ cod => do
         let fresh := Val.neu (.var lvl)
         let codTy <- applyClosure fuel prog cod fresh
@@ -384,6 +439,10 @@ mutual
           else conv fuel prog lvl (.space 0) t1 t2
         | .lift a1, .lift a2 =>
           conv fuel prog lvl (.space 0) a1 a2
+        | .prop, .prop => .ok true
+        | .isTrue c1, .isTrue c2 =>
+          conv fuel prog lvl .boolTy c1 c2
+        | .trueIntro, .trueIntro => .ok true
         | .neu n1, .neu n2 => convNeutral fuel prog lvl n1 n2
         | _, _ => .ok false
   termination_by fuel
@@ -436,11 +495,18 @@ mutual
           let mv1 <- applyClosure fuel prog m1 fresh
           let mv2 <- applyClosure fuel prog m2 fresh
           let mOk <- conv fuel prog (lvl + 1) (.space 0) mv1 mv2
-          if !mOk then .ok false
+          if !mOk then
+            .ok false
           else do
-            let tOk <- conv fuel prog lvl (.space 0) t1 t2
-            if !tOk then .ok false
-            else conv fuel prog lvl (.space 0) e1 e2
+            let tv1 <- applyClosure fuel prog t1 fresh
+            let tv2 <- applyClosure fuel prog t2 fresh
+            let tOk <- conv fuel prog (lvl + 1) (.space 0) tv1 tv2
+            if !tOk then
+              .ok false
+            else do
+              let ev1 <- applyClosure fuel prog e1 fresh
+              let ev2 <- applyClosure fuel prog e2 fresh
+              conv fuel prog (lvl + 1) (.space 0) ev1 ev2
       | .neverRec m1 s1, .neverRec m2 s2 => do
         let sOk <- convNeutral fuel prog lvl s1 s2
         if !sOk then
@@ -461,6 +527,10 @@ mutual
         else convNeutral fuel prog lvl p1 p2
       | .lower v1, .lower v2 =>
         convNeutral fuel prog lvl v1 v2
+      | .divUnchecked l1 r1 _, .divUnchecked l2 r2 _ => do
+        let lOk <- conv fuel prog lvl .u64Ty l1 l2
+        if !lOk then .ok false
+        else conv fuel prog lvl .u64Ty r1 r2
       | _, _ => .ok false
   termination_by fuel
 end

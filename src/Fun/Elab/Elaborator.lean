@@ -142,17 +142,31 @@ mutual
         .ok { term, ty := .boolTy }
       | .and => do
         let cl <- check ctx l .boolTy
-        let cr <- check ctx r .boolTy
+        let condVal <- ctx.evalTerm l.loc cl
+        let capMask := ctx.locals.map (fun b => b.isCap)
+        let premise := boolPathPremise ctx.prog capMask cl condVal false
+        let thenCtx := ctx.pushParam "" .zero premise false
+        let cr <- check thenCtx r .boolTy
         .ok { term := .boolRec .boolTy cl cr (.boolLit false), ty := .boolTy }
       | .or => do
         let cl <- check ctx l .boolTy
-        let cr <- check ctx r .boolTy
+        let condVal <- ctx.evalTerm l.loc cl
+        let capMask := ctx.locals.map (fun b => b.isCap)
+        let premise := boolPathPremise ctx.prog capMask cl condVal true
+        let elseCtx := ctx.pushParam "" .zero premise false
+        let cr <- check elseCtx r .boolTy
         .ok { term := .boolRec .boolTy cl (.boolLit true) cr, ty := .boolTy }
     | .ifExpr loc cond thenBranch elseBranch => do
       let cCond <- check ctx cond .boolTy
-      let thenRes <- infer ctx thenBranch
+      let condVal <- ctx.evalTerm cond.loc cCond
+      let capMask := ctx.locals.map (fun b => b.isCap)
+      let thenPremise := boolPathPremise ctx.prog capMask cCond condVal false
+      let thenCtx := ctx.pushParam "" .zero thenPremise false
+      let thenRes <- infer thenCtx thenBranch
       rejectCapIfType loc thenRes.ty
-      let cElse <- check ctx elseBranch thenRes.ty
+      let elsePremise := boolPathPremise ctx.prog capMask cCond condVal true
+      let elseCtx := ctx.pushParam "" .zero elsePremise false
+      let cElse <- check elseCtx elseBranch thenRes.ty
       let motive <- ctx.quoteVal loc (ctx.lvl + 1) thenRes.ty
       .ok {
         term := .boolRec motive cCond thenRes.term cElse
@@ -265,8 +279,14 @@ mutual
     | .ifExpr loc cond thenBranch elseBranch => do
       rejectCapIfType loc expected
       let cCond <- check ctx cond .boolTy
-      let cThen <- check ctx thenBranch expected
-      let cElse <- check ctx elseBranch expected
+      let condVal <- ctx.evalTerm cond.loc cCond
+      let capMask := ctx.locals.map (fun b => b.isCap)
+      let thenPremise := boolPathPremise ctx.prog capMask cCond condVal false
+      let thenCtx := ctx.pushParam "" .zero thenPremise false
+      let cThen <- check thenCtx thenBranch expected
+      let elsePremise := boolPathPremise ctx.prog capMask cCond condVal true
+      let elseCtx := ctx.pushParam "" .zero elsePremise false
+      let cElse <- check elseCtx elseBranch expected
       let motive <- ctx.quoteVal loc (ctx.lvl + 1) expected
       .ok (.boolRec motive cCond cThen cElse)
     | e => do
