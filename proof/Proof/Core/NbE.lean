@@ -41,6 +41,7 @@ mutual
       cases f2 with
       | zero => omega
       | succ f2' =>
+        cases cl
         simp only [applyClosure] at hok ⊢
         exact eval_fuel_mono (by omega) hok
   termination_by (f1, 0)

@@ -118,7 +118,9 @@ mutual
       (cl : Closure) (arg : Val) : Except CoreError Val :=
     match fuel with
     | 0 => .error .outOfFuel
-    | fuel + 1 => eval fuel prog (arg :: cl.env) cl.body
+    | fuel + 1 =>
+      match cl with
+      | { env := clEnv, body := clBody } => eval fuel prog (arg :: clEnv) clBody
   termination_by (fuel, (0 : Nat))
 
   @[expose] public def applyVal (fuel : Nat) (prog : CProgram)

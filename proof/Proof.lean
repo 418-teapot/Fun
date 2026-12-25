@@ -6,3 +6,4 @@ public import Proof.Core.Syntax
 public import Proof.Core.NbE
 public import Proof.Lower.Erase
 public import Proof.Core.Typing
+public import Proof.Core.Soundness
