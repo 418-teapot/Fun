@@ -194,6 +194,22 @@ private def testNbE : IO Bool := do
     (evalQuote emptyProg [] 0
       (.primBin .wrappingAdd .u8 (intLitOf .u8 255) (intLitOf .u8 1)))
     (.ok (intLitOf .u8 0)))
+  ok := ok && (<- assertEq "NbE u8 wrappingSub 0 - 1 folds to 255"
+    (evalQuote emptyProg [] 0
+      (.primBin .wrappingSub .u8 (intLitOf .u8 0) (intLitOf .u8 1)))
+    (.ok (intLitOf .u8 255)))
+  ok := ok && (<- assertEq "NbE s8 wrappingSub -128 - 1 folds to 127"
+    (evalQuote emptyProg [] 0
+      (.primBin .wrappingSub .s8 (intLitOf .s8 (-128)) (intLitOf .s8 1)))
+    (.ok (intLitOf .s8 127)))
+  ok := ok && (<- assertEq "NbE u8 wrappingMul 16 * 16 folds to 0"
+    (evalQuote emptyProg [] 0
+      (.primBin .wrappingMul .u8 (intLitOf .u8 16) (intLitOf .u8 16)))
+    (.ok (intLitOf .u8 0)))
+  ok := ok && (<- assertEq "NbE s8 wrappingMul 10 * -3 folds to -30"
+    (evalQuote emptyProg [] 0
+      (.primBin .wrappingMul .s8 (intLitOf .s8 10) (intLitOf .s8 (-3))))
+    (.ok (intLitOf .s8 (-30))))
   ok := ok && (<- assertEq "NbE s8 lt -1 < 0 folds to true"
     (evalQuote emptyProg [] 0
       (.primBin .lt .s8 (intLitOf .s8 (-1)) (intLitOf .s8 0)))
@@ -338,46 +354,82 @@ private def testNbE : IO Bool := do
 
   ok := ok && (<- assertEq "NbE divUnchecked constant-folds on nonzero"
     (evalQuote emptyProg [] 0
-      (.divUnchecked .u64 (u64LitTerm 20) (u64LitTerm 4)
+      (.divUnchecked .div .u64 (u64LitTerm 20) (u64LitTerm 4)
         .trueIntro .trueIntro))
     (.ok (u64LitTerm 5)))
   ok := ok && (<- assertEq "NbE s64 divUnchecked constant-folds -20 / 4 = -5"
     (evalQuote emptyProg [] 0
-      (.divUnchecked .s64 (intLitOf .s64 (-20)) (intLitOf .s64 4)
+      (.divUnchecked .div .s64 (intLitOf .s64 (-20)) (intLitOf .s64 4)
         .trueIntro .trueIntro))
     (.ok (intLitOf .s64 (-5))))
+  ok := ok && (<- assertEq "NbE rem constant-folds 20 % 6 = 2"
+    (evalQuote emptyProg [] 0
+      (.divUnchecked .rem .u64 (u64LitTerm 20) (u64LitTerm 6)
+        .trueIntro .trueIntro))
+    (.ok (u64LitTerm 2)))
+  ok := ok && (<- assertEq "NbE s8 rem constant-folds -7 % 2 = -1"
+    (evalQuote emptyProg [] 0
+      (.divUnchecked .rem .s8 (intLitOf .s8 (-7)) (intLitOf .s8 2)
+        .trueIntro .trueIntro))
+    (.ok (intLitOf .s8 (-1))))
+  ok := ok && (<- assertEq "NbE s8 rem constant-folds 7 % -2 = 1"
+    (evalQuote emptyProg [] 0
+      (.divUnchecked .rem .s8 (intLitOf .s8 7) (intLitOf .s8 (-2))
+        .trueIntro .trueIntro))
+    (.ok (intLitOf .s8 1)))
 
   let divZeroUnchecked : Term :=
-    .divUnchecked .u64 (u64LitTerm 20) (u64LitTerm 0) (.var 0) .trueIntro
+    .divUnchecked .div .u64 (u64LitTerm 20) (u64LitTerm 0) (.var 0) .trueIntro
   ok := ok && (<- assertEq "NbE divUnchecked stays neutral on zero"
     (evalQuote emptyProg [.neu (.var 0)] 1 divZeroUnchecked)
     (.ok divZeroUnchecked))
 
   let divOvUnchecked : Term :=
-    .divUnchecked .s8 (intLitOf .s8 (-128)) (intLitOf .s8 (-1))
+    .divUnchecked .div .s8 (intLitOf .s8 (-128)) (intLitOf .s8 (-1))
       .trueIntro (.var 0)
   ok := ok && (<- assertEq "NbE s8 divUnchecked stays neutral on MIN / -1"
     (evalQuote emptyProg [.neu (.var 0)] 1 divOvUnchecked)
     (.ok divOvUnchecked))
 
+  let remOvUnchecked : Term :=
+    .divUnchecked .rem .s8 (intLitOf .s8 (-128)) (intLitOf .s8 (-1))
+      .trueIntro (.var 0)
+  ok := ok && (<- assertEq "NbE s8 rem stays neutral on MIN % -1"
+    (evalQuote emptyProg [.neu (.var 0)] 1 remOvUnchecked)
+    (.ok remOvUnchecked))
+
   let divNeu1 : Val :=
-    .neu (.divUnchecked .u64 (.intLit (IntVal.u64 20))
+    .neu (.divUnchecked .div .u64 (.intLit (IntVal.u64 20))
       (.intLit (IntVal.u64 0)) .trueIntro .trueIntro)
   let divNeu2 : Val :=
-    .neu (.divUnchecked .u64 (.intLit (IntVal.u64 20))
+    .neu (.divUnchecked .div .u64 (.intLit (IntVal.u64 20))
       (.intLit (IntVal.u64 0)) (.neu (.var 0)) .trueIntro)
   ok := ok && (<- assertEq "convNeutral divUnchecked ignores proofs"
     (conv defaultFuel emptyProg [.isTrue (.boolLit false)] (.intTy .u64)
       divNeu1 divNeu2)
     (.ok true))
 
+  let remNeu1 : Val :=
+    .neu (.divUnchecked .rem .u64 (.intLit (IntVal.u64 20))
+      (.intLit (IntVal.u64 0)) .trueIntro .trueIntro)
+  let remNeu2 : Val :=
+    .neu (.divUnchecked .rem .u64 (.intLit (IntVal.u64 20))
+      (.intLit (IntVal.u64 0)) (.neu (.var 0)) .trueIntro)
+  ok := ok && (<- assertEq "convNeutral rem ignores proofs"
+    (conv defaultFuel emptyProg [.isTrue (.boolLit false)] (.intTy .u64)
+      remNeu1 remNeu2)
+    (.ok true))
+  ok := ok && (<- assertEq "convNeutral rejects div vs rem op mismatch"
+    (conv defaultFuel emptyProg [] (.intTy .u64) divNeu1 remNeu1)
+    (.ok false))
+
   let divNeuS8 : Val :=
-    .neu (.divUnchecked .s8
+    .neu (.divUnchecked .div .s8
       (.intLit { ty := .s8, bits := BitVec.ofInt 8 (-128) })
       (.intLit { ty := .s8, bits := BitVec.ofInt 8 (-1) })
       .trueIntro (.neu (.var 0)))
   let divNeuS8' : Val :=
-    .neu (.divUnchecked .s8
+    .neu (.divUnchecked .div .s8
       (.intLit { ty := .s8, bits := BitVec.ofInt 8 (-128) })
       (.intLit { ty := .s8, bits := BitVec.ofInt 8 (-1) })
       .trueIntro .trueIntro)
@@ -387,7 +439,8 @@ private def testNbE : IO Bool := do
     (.ok true))
 
   let divNeuU8 : Val :=
-    .neu (.divUnchecked .u8 (.intLit { ty := .u8, bits := BitVec.ofNat 8 20 })
+    .neu (.divUnchecked .div .u8
+      (.intLit { ty := .u8, bits := BitVec.ofNat 8 20 })
       (.intLit { ty := .u8, bits := BitVec.ofNat 8 0 }) .trueIntro .trueIntro)
   ok := ok && (<- assertEq "convNeutral divUnchecked rejects type mismatch"
     (conv defaultFuel emptyProg [] (.intTy .u64) divNeu1 divNeuU8)
@@ -405,7 +458,8 @@ private def testNbE : IO Bool := do
           ty := .isTrue (.primBin .ne .u64 (.var 0) (u64LitTerm 0)) }
       ]
       retTy := u64TyTerm
-      body := .divUnchecked .u64 (u64LitTerm 10) (.var 1) (.var 0) .trueIntro
+      body := .divUnchecked .div .u64 (u64LitTerm 10) (.var 1)
+        (.var 0) .trueIntro
     }]
     mainId := 0
   }
@@ -529,10 +583,29 @@ private def testErase : IO Bool := do
     }))
 
   let s8DivProg := pureMain
-    (.divUnchecked .s8 (intLitOf .s8 (-20)) (intLitOf .s8 4)
+    (.divUnchecked .div .s8 (intLitOf .s8 (-20)) (intLitOf .s8 4)
       .trueIntro .trueIntro) #[] (.intTy .s8)
   ok := ok && (<- assertEq "eraseAndRun s8 divUnchecked -20 / 4 = -5"
     (eraseAndRun s8DivProg) (.ok (.ok (intValOf .s8 (-5)))))
+
+  let s8SubMulProg := pureMain
+    (.primBin .wrappingSub .s8
+      (.primBin .wrappingMul .s8 (intLitOf .s8 10) (intLitOf .s8 (-3)))
+      (intLitOf .s8 5)) #[] (.intTy .s8)
+  ok := ok && (<- assertEq "eraseAndRun s8 (10 * -3) - 5 = -35"
+    (eraseAndRun s8SubMulProg) (.ok (.ok (intValOf .s8 (-35)))))
+
+  let s8RemNegProg := pureMain
+    (.divUnchecked .rem .s8 (intLitOf .s8 (-7)) (intLitOf .s8 2)
+      .trueIntro .trueIntro) #[] (.intTy .s8)
+  ok := ok && (<- assertEq "eraseAndRun s8 rem -7 % 2 = -1"
+    (eraseAndRun s8RemNegProg) (.ok (.ok (intValOf .s8 (-1)))))
+
+  let s8RemPosNegProg := pureMain
+    (.divUnchecked .rem .s8 (intLitOf .s8 7) (intLitOf .s8 (-2))
+      .trueIntro .trueIntro) #[] (.intTy .s8)
+  ok := ok && (<- assertEq "eraseAndRun s8 rem 7 % -2 = 1"
+    (eraseAndRun s8RemPosNegProg) (.ok (.ok (intValOf .s8 1))))
   return ok
 
 private def testCheck : IO Bool := do
@@ -701,7 +774,7 @@ private def testCheck : IO Bool := do
         retTy := u64TyTerm
         body := .boolRec u64TyTerm
           (.primBin .ne .u64 (.var 0) (u64LitTerm 0))
-          (.divUnchecked .u64 (.var 2) (.var 1) (.var 0) .trueIntro)
+          (.divUnchecked .div .u64 (.var 2) (.var 1) (.var 0) .trueIntro)
           (u64LitTerm 0) },
       { name := "main"
         unfold := false
@@ -728,13 +801,23 @@ private def testCheck : IO Bool := do
     (eraseAndRun u8MainProg) (.ok (.ok (intValOf .u8 0))))
 
   let s64MainProg := pureMain
-    (.divUnchecked .s64 (intLitOf .s64 (-20)) (intLitOf .s64 4)
+    (.divUnchecked .div .s64 (intLitOf .s64 (-20)) (intLitOf .s64 4)
       .trueIntro .trueIntro)
     #[] (.intTy .s64)
   ok := ok && (<- assertEq "checkProgram accepts main returning s64"
     (checkProgram defaultFuel s64MainProg) (.ok ()))
   ok := ok && (<- assertEq "eraseAndRun s64 divUnchecked -20 / 4 = -5"
     (eraseAndRun s64MainProg) (.ok (.ok (intValOf .s64 (-5)))))
+
+  let u8SubMulCheckProg := pureMain
+    (.primBin .wrappingSub .u8
+      (.primBin .wrappingMul .u8 (intLitOf .u8 16) (intLitOf .u8 16))
+      (intLitOf .u8 1))
+    #[] (.intTy .u8)
+  ok := ok && (<- assertEq "checkProgram accepts wrappingSub and wrappingMul"
+    (checkProgram defaultFuel u8SubMulCheckProg) (.ok ()))
+  ok := ok && (<- assertEq "eraseAndRun u8 (16 * 16) - 1 = 255"
+    (eraseAndRun u8SubMulCheckProg) (.ok (.ok (intValOf .u8 255))))
 
   let mismatchPrimProg := pureMain
     (.primBin .wrappingAdd .u8 (intLitOf .u8 1) (u64LitTerm 2))
@@ -743,7 +826,8 @@ private def testCheck : IO Bool := do
     (isTypeError (checkProgram defaultFuel mismatchPrimProg)) true)
 
   let mismatchDivProg := pureMain
-    (.divUnchecked .u8 (intLitOf .u8 4) (u64LitTerm 2) .trueIntro .trueIntro)
+    (.divUnchecked .div .u8 (intLitOf .u8 4) (u64LitTerm 2)
+      .trueIntro .trueIntro)
     #[] (.intTy .u8)
   ok := ok &&
     (<- assertEq "checkProgram rejects u8/u64 mismatch in divUnchecked"
@@ -767,7 +851,7 @@ private def testCheck : IO Bool := do
               (.primBin .ne .s8 (.var 2) (intLitOf .s8 (-128)))
               (.boolLit true)
               (.primBin .ne .s8 (.var 2) (intLitOf .s8 (-1))))
-            (.divUnchecked .s8 (.var 3) (.var 2) (.var 1) (.var 0))
+            (.divUnchecked .div .s8 (.var 3) (.var 2) (.var 1) (.var 0))
             (intLitOf .s8 0))
           (intLitOf .s8 0) },
       { name := "main"
@@ -787,11 +871,25 @@ private def testCheck : IO Bool := do
     (eraseAndRun s8SafeDivProg) (.ok (.ok (intValOf .s8 (-64)))))
 
   let s8MinDivNeg1Prog := pureMain
-    (.divUnchecked .s8 (intLitOf .s8 (-128)) (intLitOf .s8 (-1))
+    (.divUnchecked .div .s8 (intLitOf .s8 (-128)) (intLitOf .s8 (-1))
       .trueIntro .trueIntro)
     #[] (.intTy .s8)
   ok := ok && (<- assertEq "checkProgram rejects s8 MIN / -1 overflow"
     (isTypeError (checkProgram defaultFuel s8MinDivNeg1Prog)) true)
+
+  let s8MinRemNeg1Prog := pureMain
+    (.divUnchecked .rem .s8 (intLitOf .s8 (-128)) (intLitOf .s8 (-1))
+      .trueIntro .trueIntro)
+    #[] (.intTy .s8)
+  ok := ok && (<- assertEq "checkProgram rejects s8 MIN % -1 overflow"
+    (isTypeError (checkProgram defaultFuel s8MinRemNeg1Prog)) true)
+
+  let s8RemSafeProg := pureMain
+    (.divUnchecked .rem .s8 (intLitOf .s8 (-7)) (intLitOf .s8 2)
+      .trueIntro .trueIntro)
+    #[] (.intTy .s8)
+  ok := ok && (<- assertEq "checkProgram accepts safe s8 rem -7 % 2"
+    (checkProgram defaultFuel s8RemSafeProg) (.ok ()))
 
   let s8UnprovenParamProg : CProgram := {
     caps := #[]
@@ -806,7 +904,7 @@ private def testCheck : IO Bool := do
         retTy := .intTy .s8
         body := .boolRec (.intTy .s8)
           (.primBin .ne .s8 (.var 0) (intLitOf .s8 0))
-          (.divUnchecked .s8 (.var 2) (.var 1) (.var 0) .trueIntro)
+          (.divUnchecked .div .s8 (.var 2) (.var 1) (.var 0) .trueIntro)
           (intLitOf .s8 0) },
       { name := "main"
         unfold := false
@@ -862,7 +960,8 @@ private def testCheck : IO Bool := do
     (eraseAndRun propSigmaProg) (.ok (.ok (u64Val 42))))
 
   let badDivProofProg := pureMain
-    (.divUnchecked .u64 (u64LitTerm 20) (u64LitTerm 0) .trueIntro .trueIntro)
+    (.divUnchecked .div .u64 (u64LitTerm 20) (u64LitTerm 0)
+      .trueIntro .trueIntro)
   ok := ok && (<- assertEq "checkProgram rejects divUnchecked with bad proof"
     (isTypeError (checkProgram defaultFuel badDivProofProg)) true)
 
@@ -878,7 +977,7 @@ private def testCheck : IO Bool := do
       piKind := .pure
       params := [{ mult := .zero, ty := .isTrue (.boolLit false) }]
       retTy := u64TyTerm
-      body := .divUnchecked .u64 (u64LitTerm 20) (u64LitTerm 0)
+      body := .divUnchecked .div .u64 (u64LitTerm 20) (u64LitTerm 0)
         (.var 0) .trueIntro
     }]
     mainId := 0
@@ -919,7 +1018,7 @@ private def testCheck : IO Bool := do
   let capBoolLeakProg := capBoolProg
     (.boolRec u64TyTerm
       (.primBin .ne .u64 (.app (.defRef 0) (.var 0)) (u64LitTerm 0))
-      (.divUnchecked .u64 (u64LitTerm 20) (.app (.defRef 0) (.var 1))
+      (.divUnchecked .div .u64 (u64LitTerm 20) (.app (.defRef 0) (.var 1))
         (.var 0) .trueIntro)
       (u64LitTerm 0))
   ok := ok && (<- assertEq "checkProgram rejects cap scrutinee proof leak"
@@ -979,7 +1078,7 @@ private def testCheck : IO Bool := do
             ty := .isTrue (.primBin .ne .s8 (.var 2) (intLitOf .s8 (-128))) }
         ]
         retTy := .intTy .s8
-        body := .divUnchecked .s8 (.var 3) (.var 2) (.var 1)
+        body := .divUnchecked .div .s8 (.var 3) (.var 2) (.var 1)
           noOvFromNeMinProof },
       { name := "main"
         unfold := false

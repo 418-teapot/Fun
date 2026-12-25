@@ -14,6 +14,8 @@ open Proof.Runtime
 /-- Runtime binary operations that are pure (never trap). -/
 public inductive IsPureRBinOp : RBinOp → Prop where
   | wrappingAdd : IsPureRBinOp .wrappingAdd
+  | wrappingSub : IsPureRBinOp .wrappingSub
+  | wrappingMul : IsPureRBinOp .wrappingMul
   | eq : IsPureRBinOp .eq
   | ne : IsPureRBinOp .ne
   | lt : IsPureRBinOp .lt
@@ -22,6 +24,8 @@ public inductive IsPureRBinOp : RBinOp → Prop where
 /-- Primitive binary operations returning an integer type. -/
 public inductive IsIntBinOp : CoreBinOp → Prop where
   | wrappingAdd : IsIntBinOp .wrappingAdd
+  | wrappingSub : IsIntBinOp .wrappingSub
+  | wrappingMul : IsIntBinOp .wrappingMul
 
 /-- Primitive binary operations returning `bool`. -/
 public inductive IsCmpBinOp : CoreBinOp → Prop where
@@ -85,10 +89,10 @@ public inductive CoreNoCapTerm : Term → Prop where
   | isTrue {c : Term} : CoreNoCapTerm c → CoreNoCapTerm (.isTrue c)
   | trueIntro : CoreNoCapTerm .trueIntro
   | falseElim {p : Term} : CoreNoCapTerm p → CoreNoCapTerm (.falseElim p)
-  | divUnchecked (ty : IntType) {l r nz noOv : Term} :
+  | divUnchecked (op : CoreDivOp) (ty : IntType) {l r nz noOv : Term} :
     CoreNoCapTerm l → CoreNoCapTerm r →
     CoreNoCapTerm nz → CoreNoCapTerm noOv →
-    CoreNoCapTerm (.divUnchecked ty l r nz noOv)
+    CoreNoCapTerm (.divUnchecked op ty l r nz noOv)
 
 /-- Syntactic check that a term contains no `.divUnchecked` nodes. -/
 @[expose] public def noDivUnchecked : Term → Bool
@@ -118,7 +122,7 @@ public inductive CoreNoCapTerm : Term → Prop where
   | .lower v => noDivUnchecked v
   | .isTrue c => noDivUnchecked c
   | .falseElim p => noDivUnchecked p
-  | .divUnchecked _ _ _ _ _ => false
+  | .divUnchecked _ _ _ _ _ _ => false
 
 /-- Pure Core term: every primitive binary operation is pure and no
     `.divUnchecked` nodes occur. -/
@@ -295,11 +299,12 @@ mutual
     | lower {env : List (Option RTy)} {v : Term} {ty : RTy} :
       CoreErasedTyped prog sigs env v ty →
       CoreErasedTyped prog sigs env (.lower v) ty
-    | divUnchecked {env : List (Option RTy)} {ty : IntType}
+    | divUnchecked {env : List (Option RTy)} {op : CoreDivOp} {ty : IntType}
         {l r nz noOv : Term} :
       CoreErasedTyped prog sigs env l (.int ty) →
       CoreErasedTyped prog sigs env r (.int ty) →
-      CoreErasedTyped prog sigs env (.divUnchecked ty l r nz noOv) (.int ty)
+      CoreErasedTyped prog sigs env
+        (.divUnchecked op ty l r nz noOv) (.int ty)
 
   /-- Call-argument typing for saturated calls: erased parameters skip
       typing while kept parameters type-check against `sigs`. -/
@@ -615,7 +620,7 @@ private theorem collectAppSpine_pure {t : Term} {acc : List Term}
   | .letIn _ _ _ _ | .intLit _ | .primBin _ _ _ _ | .sigma _ _ _ _
   | .pair _ _ _ _ | .fst _ _ _ | .snd _ _ _ | .liftTy _ _ | .lift _
   | .lower _ | .prop | .isTrue _ | .trueIntro | .falseElim _
-  | .divUnchecked _ _ _ _ _ =>
+  | .divUnchecked _ _ _ _ _ _ =>
     ⟨ht, hAcc⟩
 termination_by termSize t
 decreasing_by all_goals (dsimp only [termSize]; omega)
@@ -623,7 +628,11 @@ decreasing_by all_goals (dsimp only [termSize]; omega)
 private theorem eraseBinOp_int {op : CoreBinOp} (ty : IntType)
     (hInt : IsIntBinOp op) :
     binOpRetTy ty (eraseBinOp op) = .int ty := by
-  cases hInt; rfl
+  cases hInt <;> rfl
+
+private theorem eraseDivOp_int (op : CoreDivOp) (ty : IntType) :
+    binOpRetTy ty (eraseDivOp op) = .int ty := by
+  cases op <;> rfl
 
 private theorem eraseBinOp_cmp {op : CoreBinOp} (ty : IntType)
     (hCmp : IsCmpBinOp op) :
@@ -790,13 +799,12 @@ mutual
       simp only [(mult_ne_zero_beq hm2).1, mult_zero_beq.1,
         Bool.false_eq_true, ↓reduceIte] at hEr
       exact eraseExpr_hasType hP hEr
-    | @divUnchecked _ ty _ _ _ _ hL hR =>
+    | @divUnchecked _ op ty _ _ _ _ hL hR =>
       unfold eraseExpr at hEr
       unpack_bind hEr => rl, hLEr
       unpack_bind hEr => rr, hREr
       finish_ok hEr (by
-        change ExprHasType sigs bound (env.filterMap _root_.id)
-          (.bin .divUnchecked rl rr) (binOpRetTy ty .divUnchecked)
+        rw [← eraseDivOp_int op ty]
         exact .bin (eraseExpr_hasType hL hLEr) (eraseExpr_hasType hR hREr))
   termination_by 2 * termSize t
   decreasing_by
@@ -1282,11 +1290,14 @@ private theorem step_preserves_trapFree {rProg : RProgram}
   | retBinLeft => cases hState with | ret _ hk =>
     cases hk _ List.mem_cons_self with | binLeft _ hOp hR =>
       exact .eval _ hR (mem_cons_all (.binRight _ hOp) (mem_tail_all hk))
-  | retBinWrappingAdd | retBinEq | retBinNe | retBinLt | retBinLe
+  | retBinWrappingAdd | retBinWrappingSub | retBinWrappingMul
+  | retBinEq | retBinNe | retBinLt | retBinLe
   | retPairRight | retFst | retSnd =>
     cases hState with | ret _ hk => exact .ret _ (mem_tail_all hk)
   | retBinDivUncheckedOk | retBinDivUncheckedZero
-  | retBinDivUncheckedOverflow =>
+  | retBinDivUncheckedOverflow
+  | retBinRemUncheckedOk | retBinRemUncheckedZero
+  | retBinRemUncheckedOverflow =>
     cases hState with | ret _ hk =>
       cases hk _ List.mem_cons_self with | binRight _ hOp => cases hOp
   | callEmpty hLt _ => cases hState with | eval _ _ hk =>

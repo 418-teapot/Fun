@@ -1043,10 +1043,18 @@ mutual
             obtain ⟨_, _, hRR, hTR, hVR⟩ := hEvR
             exact ⟨.bool b, SEval.ofRaw (.primBinCmp (op :=
               op0) hEval hRL hTL hVL hRR hTR hVR)⟩⟩
-      cases op with
-      | wrappingAdd =>
-        simp only [Except.ok.injEq] at h2; subst h2
-        refine Or.inr (Or.inr ⟨SemTy.int ty, SemVal.mkInt (lv + rv), hIntTy,
+      have hInt : ∀ (op0 : CoreBinOp) (res : BitVec ty.width.bits),
+          evalPureCVal op0 ⟨ty, lv⟩ ⟨ty, rv⟩ = .intLit ⟨ty, res⟩ →
+          tyVal = .intTy ty →
+          ∃ (T : SemTy prog) (sv : SemVal T),
+            (∀ sEnv ρ, S sEnv ρ → EvalTySem prog Δ lvl ρ tyVal T) ∧
+            (tyVal = .space 2 ∨ ∃ (s : TySort) (code : SortedCode prog s),
+              SemTyEquiv T (SemTy.ofSorted code)) ∧
+            (∀ sEnv ρ, S sEnv ρ → ∃ c,
+              SEval prog Δ sEnv (.primBin op0 ty l r) T sv c) := by
+        intro op0 res hEval hTyEq
+        subst hTyEq
+        refine ⟨SemTy.int ty, SemVal.mkInt res, hIntTy,
           Or.inr ⟨.s0, _, SemTyEquiv.refl _⟩,
           fun sEnv ρ hS => by
             obtain ⟨cL, hEvL⟩ := hSEvL sEnv ρ hS
@@ -1055,8 +1063,24 @@ mutual
             have hCR : cR = .intLit ⟨ty, rv⟩ := hEvR.toRel; subst hCR
             obtain ⟨_, _, hRL, hTL, hVL⟩ := hEvL
             obtain ⟨_, _, hRR, hTR, hVR⟩ := hEvR
-            exact ⟨.intLit ⟨ty, lv + rv⟩,
-              SEval.ofRaw (.primBinAdd hRL hTL hVL hRR hTR hVR)⟩⟩)
+            exact ⟨.intLit ⟨ty, res⟩, SEval.ofRaw (.primBinInt (op :=
+              op0) hEval hRL hTL hVL hRR hTR hVR)⟩⟩
+      cases op with
+      | wrappingAdd =>
+        simp only [Except.ok.injEq] at h2
+        exact Or.inr (Or.inr (hInt .wrappingAdd (lv + rv)
+          (by simp [evalPureCVal, IntVal.wrappingAdd?, IntVal.castBits])
+          h2.symm))
+      | wrappingSub =>
+        simp only [Except.ok.injEq] at h2
+        exact Or.inr (Or.inr (hInt .wrappingSub (lv - rv)
+          (by simp [evalPureCVal, IntVal.wrappingSub?, IntVal.castBits])
+          h2.symm))
+      | wrappingMul =>
+        simp only [Except.ok.injEq] at h2
+        exact Or.inr (Or.inr (hInt .wrappingMul (lv * rv)
+          (by simp [evalPureCVal, IntVal.wrappingMul?, IntVal.castBits])
+          h2.symm))
       | eq =>
         simp only [Except.ok.injEq] at h2
         exact Or.inr (Or.inr (hCmp .eq (IntVal.mk ty lv == IntVal.mk ty rv)
@@ -1075,7 +1099,7 @@ mutual
         exact Or.inr (Or.inr (hCmp .le
           (if ty.signed then BitVec.sle lv rv else BitVec.ule lv rv)
           (by simp [evalPureCVal, IntVal.le?, IntVal.castBits]) h2.symm))
-    | .divUnchecked ty l r nzProof noOvProof =>
+    | .divUnchecked op ty l r nzProof noOvProof =>
       subst hTerm; unfold inferTerm at hInfer
       obtain ⟨_, hChkL, h1⟩ := except_bind_ok hInfer
       obtain ⟨_, hChkR, h2⟩ := except_bind_ok h1
@@ -1153,8 +1177,7 @@ mutual
           svNov.down.down.down.down.1
         simpa using hB
       refine Or.inr (Or.inr ⟨SemTy.int ty,
-        SemVal.mkInt (if ty.signed then BitVec.sdiv lv rv
-          else BitVec.udiv lv rv),
+        SemVal.mkInt (evalBitVecDivOp op ty lv rv),
         hIntTy, Or.inr ⟨.s0, _, SemTyEquiv.refl _⟩,
         fun sEnv ρ hS => by
           obtain ⟨cL, hEvL⟩ := hSEvL sEnv ρ hS
@@ -1167,8 +1190,7 @@ mutual
           obtain ⟨_, _, hRR, hTR, hVR⟩ := hEvR
           obtain ⟨_, _, hRNz, hTNz, hVNz⟩ := hEvNz
           obtain ⟨_, _, hRNov, hTNov, hVNov⟩ := hEvNov
-          exact ⟨.intLit ⟨ty, if ty.signed then BitVec.sdiv lv rv
-              else BitVec.udiv lv rv⟩,
+          exact ⟨.intLit ⟨ty, evalBitVecDivOp op ty lv rv⟩,
             SEval.ofRaw (.divUnchecked hRL hTL hVL hRR hTR hVR
               hRNz hTNz hVNz hRNov hTNov hVNov hNz hOv)⟩⟩)
     | .ann inner tyTerm =>

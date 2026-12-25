@@ -460,10 +460,32 @@ public theorem coreBinOp_bne_false {op1 op2 : CoreBinOp}
     (h : ¬ (op1 != op2) = true) : op1 = op2 := by
   cases op1 <;> cases op2 <;> first | rfl | exact False.elim (h rfl)
 
-private theorem evalPureCVal_wrappingAdd_ne_bool {a b : IntVal} {res : Bool}
-    (h : evalPureCVal .wrappingAdd a b = .bool res) (hTy : a.ty = b.ty) :
+public theorem coreDivOp_bne_false {op1 op2 : CoreDivOp}
+    (h : ¬ (op1 != op2) = true) : op1 = op2 := by
+  cases op1 <;> cases op2 <;> first | rfl | exact False.elim (h rfl)
+
+private theorem evalPureCVal_int_ne_bool {op : CoreBinOp} {a1 b1 a2 b2 : IntVal}
+    {iRes : IntVal} {bRes : Bool}
+    (h1 : evalPureCVal op a1 b1 = .intLit iRes) (hT1 : a1.ty = b1.ty)
+    (h2 : evalPureCVal op a2 b2 = .bool bRes) (hT2 : a2.ty = b2.ty) :
     False := by
-  simp [evalPureCVal, IntVal.wrappingAdd?_eq_some hTy] at h
+  cases op <;> simp [evalPureCVal, IntVal.wrappingAdd?_eq_some,
+    IntVal.wrappingSub?_eq_some, IntVal.wrappingMul?_eq_some,
+    IntVal.eq?_eq_some, IntVal.ne?_eq_some, IntVal.lt?_eq_some,
+    IntVal.le?_eq_some, hT1, hT2] at h1 h2
+
+private theorem evalPureCVal_int_valTy {op : CoreBinOp} {ty : IntType}
+    {a b iRes : IntVal} (h : evalPureCVal op a b = .intLit iRes)
+    (hT : a.ty = b.ty) : coreBinOpValTy ty op = .intTy ty := by
+  cases op <;> simp [evalPureCVal, coreBinOpValTy, IntVal.eq?_eq_some,
+    IntVal.ne?_eq_some, IntVal.lt?_eq_some, IntVal.le?_eq_some, hT] at h ⊢
+
+private theorem evalPureCVal_bool_valTy {op : CoreBinOp} {ty : IntType}
+    {a b : IntVal} {bRes : Bool} (h : evalPureCVal op a b = .bool bRes)
+    (hT : a.ty = b.ty) : coreBinOpValTy ty op = .boolTy := by
+  cases op <;> simp [evalPureCVal, coreBinOpValTy,
+    IntVal.wrappingAdd?_eq_some, IntVal.wrappingSub?_eq_some,
+    IntVal.wrappingMul?_eq_some, hT] at h ⊢
 
 public theorem evalTySem_not_nonTy {prog : CProgram} {Δ : DefTable prog}
     {lvl : Nat} {ρ : Nat → SemEntry prog} {v : Val} {T : SemTy prog}
@@ -1533,16 +1555,17 @@ mutual
                         Or.inr hResTySem⟩
               | _ => cases h1
         | _ => simp [convNeutral] at hConv
-      | @primBinAdd ty1 l1 r1 lv1 rv1 Tl1 Tr1 sl1 sr1
+      | @primBinInt op1 ty1 l1 r1 lv1 rv1 res1 Tl1 Tr1 sl1 sr1 hOp1
           hL1 hTl1 hVl1 hR1 hTr1 hVr1 =>
         cases hN2 with
-        | @primBinAdd ty2 l2 r2 lv2 rv2 Tl2 Tr2 sl2 sr2
+        | @primBinInt op2 ty2 l2 r2 lv2 rv2 res2 Tl2 Tr2 sl2 sr2 hOp2
             hL2 hTl2 hVl2 hR2 hTr2 hVr2 =>
           unfold convNeutral at hConv; dsimp only at hConv
           split at hConv
           · cases hConv
           · rename_i hCond
             simp only [Bool.or_eq_true, not_or] at hCond
+            have hOp := coreBinOp_bne_false hCond.1; subst hOp
             have hTyEq : ty1 = ty2 := by simpa [bne_iff_ne] using hCond.2
             subst hTyEq
             obtain ⟨lOk, hLConv, h1⟩ := except_bind_ok hConv
@@ -1567,8 +1590,12 @@ mutual
                   (conv_sound_val hDefValid hEnv hRConv (Or.inr hIntTy)
                     ⟨_, _, hR1, hTr1, hVr1⟩ ⟨_, _, hR2, hTr2, hVr2⟩))
                 subst hLvEq; subst hRvEq
+                cases CVal.intLit.inj (hOp1.symm.trans hOp2)
+                have hIntTy' : EvalTySem prog Δ lvl ρ (coreBinOpValTy ty1 op1)
+                    (SemTy.int ty1) := by
+                  rw [evalPureCVal_int_valTy hOp1 rfl]; exact hIntTy
                 exact Or.inr ⟨SemTyEquiv.refl _, SemValEquiv.refl _ _,
-                  Or.inr hIntTy⟩
+                  Or.inr hIntTy'⟩
         | @primBinCmp op2 _ _ _ _ _ _ _ _ _ _ hOp2 _ _ _ _ _ _ =>
           unfold convNeutral at hConv; dsimp only at hConv
           split at hConv
@@ -1576,19 +1603,19 @@ mutual
           · rename_i hOpEq
             simp only [Bool.or_eq_true, not_or] at hOpEq
             have hOp := coreBinOp_bne_false hOpEq.1; subst hOp
-            exact False.elim (evalPureCVal_wrappingAdd_ne_bool hOp2 rfl)
+            exact False.elim (evalPureCVal_int_ne_bool hOp1 rfl hOp2 rfl)
         | _ => simp [convNeutral] at hConv
       | @primBinCmp op1 ty1 l1 r1 lv1 rv1 b1 Tl1 Tr1 sl1 sr1
           hOp1 hL1 hTl1 hVl1 hR1 hTr1 hVr1 =>
         cases hN2 with
-        | @primBinAdd _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
+        | @primBinInt op2 _ _ _ _ _ _ _ _ _ _ hOp2 _ _ _ _ _ _ =>
           unfold convNeutral at hConv; dsimp only at hConv
           split at hConv
           · cases hConv
           · rename_i hOpEq
             simp only [Bool.or_eq_true, not_or] at hOpEq
             have hOp := coreBinOp_bne_false hOpEq.1; subst hOp
-            exact False.elim (evalPureCVal_wrappingAdd_ne_bool hOp1 rfl)
+            exact False.elim (evalPureCVal_int_ne_bool hOp2 rfl hOp1 rfl)
         | @primBinCmp op2 ty2 l2 r2 lv2 rv2 b2 Tl2 Tr2 sl2 sr2
             hOp2 hL2 hTl2 hVl2 hR2 hTr2 hVr2 =>
           unfold convNeutral at hConv; dsimp only at hConv
@@ -1625,28 +1652,26 @@ mutual
                 subst hbEq
                 have hBoolTy : EvalTySem prog Δ lvl ρ (coreBinOpValTy ty1 op1)
                   SemTy.bool := by
-                  cases op1 with
-                  | wrappingAdd =>
-                    exact False.elim
-                      (evalPureCVal_wrappingAdd_ne_bool hOp1 rfl)
-                  | _ =>
-                    exact .sort (EvalValSem.ofRaw .boolTy)
-                      (SortedCode.unpack_pack _)
+                  rw [evalPureCVal_bool_valTy hOp1 rfl]
+                  exact .sort (EvalValSem.ofRaw .boolTy)
+                    (SortedCode.unpack_pack _)
                 exact Or.inr ⟨SemTyEquiv.refl _, SemValEquiv.refl _ _,
                   Or.inr hBoolTy⟩
         | _ => simp [convNeutral] at hConv
-      | @divUnchecked ty1 l1 r1 nz1 nov1 lv1 rv1 Tl1 Tr1 Tnz1 Tnov1
+      | @divUnchecked op1 ty1 l1 r1 nz1 nov1 lv1 rv1 Tl1 Tr1 Tnz1 Tnov1
           sl1 sr1 snz1 snov1 nzSv1 novSv1 cNz1 cNov1
           hL1 hTl1 hVl1 hR1 hTr1 hVr1 _ _ _ _ _ _ _ _ =>
         cases hN2 with
-        | @divUnchecked ty2 l2 r2 nz2 nov2 lv2 rv2 Tl2 Tr2 Tnz2 Tnov2
+        | @divUnchecked op2 ty2 l2 r2 nz2 nov2 lv2 rv2 Tl2 Tr2 Tnz2 Tnov2
             sl2 sr2 snz2 snov2 nzSv2 novSv2 cNz2 cNov2
             hL2 hTl2 hVl2 hR2 hTr2 hVr2 _ _ _ _ _ _ _ _ =>
           unfold convNeutral at hConv; dsimp only at hConv
           split at hConv
           · cases hConv
-          · rename_i hTyEq
-            have hEq : ty1 = ty2 := by simpa [bne_iff_ne] using hTyEq
+          · rename_i hCond
+            simp only [Bool.or_eq_true, not_or] at hCond
+            have hOp := coreDivOp_bne_false hCond.1; subst hOp
+            have hEq : ty1 = ty2 := by simpa [bne_iff_ne] using hCond.2
             subst hEq
             obtain ⟨lOk, hLConv, h1⟩ := except_bind_ok hConv
             cases lOk

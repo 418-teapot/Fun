@@ -30,7 +30,7 @@ noncomputable section
       | .isTrue b | .falseElim b =>
     termSpaceLe k b
   | .letIn _ ty v b => termSpaceLe k ty ∧ termSpaceLe k v ∧ termSpaceLe k b
-  | .divUnchecked _ l r nz noOv =>
+  | .divUnchecked _ _ l r nz noOv =>
     termSpaceLe k l ∧ termSpaceLe k r ∧ termSpaceLe k nz ∧ termSpaceLe k noOv
 
 public theorem termSpaceLe_of_maxSort {k : Nat} :
@@ -73,7 +73,7 @@ public theorem termSpaceLe_of_maxSort {k : Nat} :
   | letIn _ ty v b ihty ihv ihb =>
     intro h; simp only [termMaxSort, Nat.max_le] at h
     exact ⟨ihty h.2.1, ihv h.2.2.1, ihb h.2.2.2⟩
-  | divUnchecked _ l r nz noOv ihl ihr ihnz ihnov =>
+  | divUnchecked _ _ l r nz noOv ihl ihr ihnz ihnov =>
     intro h; simp only [termMaxSort, Nat.max_le] at h
     exact ⟨ihl h.1, ihr h.2.1, ihnz h.2.2.1, ihnov h.2.2.2⟩
 
@@ -188,10 +188,10 @@ mutual
     | snd {m1 m2 p} : NeuSpaceLe k lvl p → NeuSpaceLe k lvl (.snd m1 m2 p)
     | lower {v} : NeuSpaceLe k lvl v → NeuSpaceLe k lvl (.lower v)
     | falseElim {p} : ValSpaceLe k lvl p → NeuSpaceLe k lvl (.falseElim p)
-    | divUnchecked {ty l r nz noOv} :
+    | divUnchecked {op ty l r nz noOv} :
         ValSpaceLe k lvl l → ValSpaceLe k lvl r →
         ValSpaceLe k lvl nz → ValSpaceLe k lvl noOv →
-        NeuSpaceLe k lvl (.divUnchecked ty l r nz noOv)
+        NeuSpaceLe k lvl (.divUnchecked op ty l r nz noOv)
 
   public inductive ValListSpaceLe (k lvl : Nat) : List Val → Prop where
     | nil : ValListSpaceLe k lvl []
@@ -413,9 +413,10 @@ mutual
     | app hF hTf hVf hA hTa hVa hC =>
       cases hSp with | app hSF hSA =>
       exact .app (hF.strengthen hSF) hTf hVf (hA.strengthen hSA) hTa hVa hC
-    | primBinAdd hL hTl hVl hR hTr hVr =>
+    | primBinInt hOp hL hTl hVl hR hTr hVr =>
       cases hSp with | primBin hSL hSR =>
-      exact .primBinAdd (hL.strengthen hSL) hTl hVl (hR.strengthen hSR) hTr hVr
+      exact .primBinInt hOp (hL.strengthen hSL) hTl hVl (hR.strengthen hSR) hTr
+        hVr
     | primBinCmp hOp hL hTl hVl hR hTr hVr =>
       cases hSp with | primBin hSL hSR =>
       exact .primBinCmp hOp (hL.strengthen hSL) hTl hVl (hR.strengthen hSR) hTr
@@ -674,7 +675,7 @@ mutual
         exact ValSpaceLe.evalPrimBin
           (eval_valSpaceLe hProg hEnv hT.1 hLv)
           (eval_valSpaceLe hProg hEnv hT.2 hRv)
-      | divUnchecked ty l r nz noOv =>
+      | divUnchecked op ty l r nz noOv =>
         unfold Fun.Core.eval at hEv; dsimp only at hEv
         obtain ⟨lv, hLv, h1⟩ := except_bind_ok hEv
         obtain ⟨rv, hRv, h2⟩ := except_bind_ok h1
@@ -949,7 +950,7 @@ mutual
         subst h2
         exact ⟨fun _ hn => (by cases hn),
           Or.inl (by first | exact .intTy | exact .boolTy)⟩)
-    | .divUnchecked _ _ _ _ _ =>
+    | .divUnchecked _ _ _ _ _ _ =>
       subst hTerm; unfold inferTerm at hInf
       obtain ⟨_, _, h1⟩ := except_bind_ok hInf
       obtain ⟨_, _, h2⟩ := except_bind_ok h1

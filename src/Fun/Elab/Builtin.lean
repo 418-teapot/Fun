@@ -32,6 +32,8 @@ public def preludeTypeVal : String -> Option BuiltinType
 
 public def preludeBinOp : String -> Option CoreBinOp
   | "wrapping_add" => some .wrappingAdd
+  | "wrapping_sub" => some .wrappingSub
+  | "wrapping_mul" => some .wrappingMul
   | _              => none
 
 public def isPreludeFunc (name : String) : Bool :=

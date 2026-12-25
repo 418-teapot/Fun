@@ -46,7 +46,8 @@ mutual
     | snd          (m1 m2 : Mult) (pair : Neutral)
     | lower        (val : Neutral)
     | falseElim    (proof : Val)
-    | divUnchecked (ty : IntType) (left right nzProof noOvProof : Val)
+    | divUnchecked (op : CoreDivOp) (ty : IntType)
+        (left right nzProof noOvProof : Val)
     deriving Repr
 
   public structure Closure where
@@ -149,6 +150,14 @@ public def defaultFuel : Nat := 100000
       match op with
       | .wrappingAdd =>
         match IntVal.wrappingAdd? a b with
+        | some res => .intLit res
+        | none => .neu (.primBin op ty lv rv)
+      | .wrappingSub =>
+        match IntVal.wrappingSub? a b with
+        | some res => .intLit res
+        | none => .neu (.primBin op ty lv rv)
+      | .wrappingMul =>
+        match IntVal.wrappingMul? a b with
         | some res => .intLit res
         | none => .neu (.primBin op ty lv rv)
       | .eq =>
@@ -296,7 +305,7 @@ mutual
       | .falseElim p => do
         let pv <- eval fuel prog env p
         .ok (.neu (.falseElim pv))
-      | .divUnchecked ty l r nzProof noOvProof => do
+      | .divUnchecked op ty l r nzProof noOvProof => do
         let lv <- eval fuel prog env l
         let rv <- eval fuel prog env r
         let nzv <- eval fuel prog env nzProof
@@ -305,12 +314,15 @@ mutual
         | .intLit a, .intLit b =>
           if a.ty == ty && b.ty == ty && !b.isZero &&
               !IntVal.isDivOverflow a b then
-            match IntVal.div? a b with
+            let res := match op with
+              | .div => IntVal.div? a b
+              | .rem => IntVal.rem? a b
+            match res with
             | some q => .ok (.intLit q)
-            | none => .ok (.neu (.divUnchecked ty lv rv nzv novv))
+            | none => .ok (.neu (.divUnchecked op ty lv rv nzv novv))
           else
-            .ok (.neu (.divUnchecked ty lv rv nzv novv))
-        | _, _ => .ok (.neu (.divUnchecked ty lv rv nzv novv))
+            .ok (.neu (.divUnchecked op ty lv rv nzv novv))
+        | _, _ => .ok (.neu (.divUnchecked op ty lv rv nzv novv))
   termination_by (fuel, (0 : Nat))
 end
 
@@ -419,12 +431,12 @@ mutual
       | .falseElim p => do
         let qp <- quote fuel prog lvl p
         .ok (.falseElim qp)
-      | .divUnchecked ty l r nz noOv => do
+      | .divUnchecked op ty l r nz noOv => do
         let qL <- quote fuel prog lvl l
         let qR <- quote fuel prog lvl r
         let qNz <- quote fuel prog lvl nz
         let qNoOv <- quote fuel prog lvl noOv
-        .ok (.divUnchecked ty qL qR qNz qNoOv)
+        .ok (.divUnchecked op ty qL qR qNz qNoOv)
   termination_by fuel
 end
 
@@ -647,8 +659,9 @@ mutual
         let pOk <- conv fuel prog tyEnv (.isTrue (.boolLit false)) p1 p2
         if !pOk then .ok none
         else .ok (some .neverTy)
-      | .divUnchecked ty1 l1 r1 nz1 nov1, .divUnchecked ty2 l2 r2 nz2 nov2 =>
-        if ty1 != ty2 then .ok none
+      | .divUnchecked op1 ty1 l1 r1 nz1 nov1,
+        .divUnchecked op2 ty2 l2 r2 nz2 nov2 =>
+        if op1 != op2 || ty1 != ty2 then .ok none
         else do
           let lOk <- conv fuel prog tyEnv (.intTy ty1) l1 l2
           if !lOk then .ok none

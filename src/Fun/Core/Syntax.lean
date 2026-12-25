@@ -59,6 +59,8 @@ public instance : BEq PiKind where
 
 public inductive CoreBinOp where
   | wrappingAdd
+  | wrappingSub
+  | wrappingMul
   | eq
   | ne
   | lt
@@ -68,11 +70,24 @@ public inductive CoreBinOp where
 public instance : BEq CoreBinOp where
   beq
     | .wrappingAdd, .wrappingAdd => true
+    | .wrappingSub, .wrappingSub => true
+    | .wrappingMul, .wrappingMul => true
     | .eq, .eq => true
     | .ne, .ne => true
     | .lt, .lt => true
     | .le, .le => true
     | _, _ => false
+
+public inductive CoreDivOp where
+  | div
+  | rem
+  deriving Repr, DecidableEq
+
+public instance : BEq CoreDivOp := instBEqOfDecidableEq
+
+public instance : LawfulBEq CoreDivOp where
+  eq_of_beq h := of_decide_eq_true h
+  rfl := decide_eq_true rfl
 
 public inductive CoreTrapReason where
   | divideByZero
@@ -132,7 +147,8 @@ public inductive Term where
   | isTrue       (cond : Term)
   | trueIntro
   | falseElim    (proof : Term)
-  | divUnchecked (ty : IntType) (left right nzProof noOvProof : Term)
+  | divUnchecked (op : CoreDivOp) (ty : IntType)
+      (left right nzProof noOvProof : Term)
   deriving Repr, BEq
 
 public structure CCapField where
@@ -260,7 +276,7 @@ end CoreError
   | .prop | .trueIntro => 1
   | .isTrue c => 1 + termSize c
   | .falseElim p => 1 + termSize p
-  | .divUnchecked _ l r nz noOv =>
+  | .divUnchecked _ _ l r nz noOv =>
     1 + termSize l + termSize r + termSize nz + termSize noOv
 
 public theorem termSize_pos (t : Term) : 0 < termSize t := by
@@ -312,7 +328,7 @@ public theorem termSize_pos (t : Term) : 0 < termSize t := by
     isNoCapTerm prog capMask a && isNoCapTerm prog capMask b
   | .fst _ _ p | .snd _ _ p | .liftTy _ p | .lift p | .lower p
   | .isTrue p | .falseElim p => isNoCapTerm prog capMask p
-  | .divUnchecked _ l r nz noOv =>
+  | .divUnchecked _ _ l r nz noOv =>
     isNoCapTerm prog capMask l && isNoCapTerm prog capMask r &&
       isNoCapTerm prog capMask nz && isNoCapTerm prog capMask noOv
 

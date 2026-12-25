@@ -149,6 +149,77 @@ public def runTests : IO Bool := do
       (.int (IntVal.zero .u64))))
     (.ok (u64Val 0)))
 
+  ok := ok && (<- assertEq "wrappingSub u64 0 - 1 = u64Max"
+    (evalBody (.bin .wrappingSub (u64Expr 0) (u64Expr 1)))
+    (.ok (.int (IntVal.u64 u64Max))))
+
+  ok := ok && (<- assertEq "remUnchecked u64 20 % 6 = 2"
+    (evalBody (.bin .remUnchecked (u64Expr 20) (u64Expr 6)))
+    (.ok (u64Val 2)))
+
+  match IntVal.ofInt? .u8 0, IntVal.ofInt? .u8 1,
+        IntVal.ofInt? .u8 255, IntVal.ofInt? .u8 16 with
+  | some u8Zero, some u8One, some u8Max, some u8Sixteen =>
+    ok := ok && (<- assertEq "u8 wrappingSub 0 - 1 = 255"
+      (evalBody (.bin .wrappingSub (.int u8Zero) (.int u8One)))
+      (.ok (.int u8Max)))
+    ok := ok && (<- assertEq "u8 wrappingMul 16 * 16 = 0"
+      (evalBody (.bin .wrappingMul (.int u8Sixteen) (.int u8Sixteen)))
+      (.ok (.int u8Zero)))
+  | _, _, _, _ =>
+    IO.eprintln "[Runtime FAIL] u8 extra literal construction failed"
+    ok := false
+
+  match IntVal.ofInt? .s8 (-128), IntVal.ofInt? .s8 127,
+        IntVal.ofInt? .s8 1, IntVal.ofInt? .s8 (-1),
+        IntVal.ofInt? .s8 0, IntVal.ofInt? .s8 (-7),
+        IntVal.ofInt? .s8 7, IntVal.ofInt? .s8 2,
+        IntVal.ofInt? .s8 (-2), IntVal.ofInt? .s8 10,
+        IntVal.ofInt? .s8 (-3), IntVal.ofInt? .s8 (-30) with
+  | some s8Min, some s8Max, some s8One, some s8NegOne,
+    some s8Zero, some s8NegSeven, some s8Seven, some s8Two,
+    some s8NegTwo, some s8Ten, some s8NegThree, some s8NegThirty =>
+    ok := ok && (<- assertEq "s8 wrappingSub -128 - 1 = 127"
+      (evalBody (.bin .wrappingSub (.int s8Min) (.int s8One)))
+      (.ok (.int s8Max)))
+    ok := ok && (<- assertEq "s8 wrappingMul -128 * -1 = -128"
+      (evalBody (.bin .wrappingMul (.int s8Min) (.int s8NegOne)))
+      (.ok (.int s8Min)))
+    ok := ok && (<- assertEq "s8 wrappingMul 10 * -3 = -30"
+      (evalBody (.bin .wrappingMul (.int s8Ten) (.int s8NegThree)))
+      (.ok (.int s8NegThirty)))
+    ok := ok && (<- assertEq "s8 remUnchecked -7 % 2 = -1"
+      (evalBody (.bin .remUnchecked (.int s8NegSeven) (.int s8Two)))
+      (.ok (.int s8NegOne)))
+    ok := ok && (<- assertEq "s8 remUnchecked 7 % -2 = 1"
+      (evalBody (.bin .remUnchecked (.int s8Seven) (.int s8NegTwo)))
+      (.ok (.int s8One)))
+    ok := ok && (<- assertEq "s8 remUnchecked -7 % -2 = -1"
+      (evalBody (.bin .remUnchecked (.int s8NegSeven) (.int s8NegTwo)))
+      (.ok (.int s8NegOne)))
+    ok := ok && (<- assertEq "s8 remUnchecked -7 % 0 traps divideByZero"
+      (evalBody (.bin .remUnchecked (.int s8NegSeven) (.int s8Zero)))
+      (.error .divideByZero))
+    ok := ok && (<- assertEq "s8 MIN % -1 traps overflow"
+      (evalBody (.bin .remUnchecked (.int s8Min) (.int s8NegOne)))
+      (.error .overflow))
+  | _, _, _, _, _, _, _, _, _, _, _, _ =>
+    IO.eprintln "[Runtime FAIL] s8 extra literal construction failed"
+    ok := false
+
+  ok := ok && (<- assertEq "s64 MIN % -1 traps overflow"
+    (evalBody (.bin .remUnchecked (.int s64Min) (.int s64NegOne)))
+    (.error .overflow))
+  ok := ok && (<- assertEq "remUnchecked type mismatch does not trap"
+    (evalBody (.bin .remUnchecked (.int (IntVal.zero .u8))
+      (.int (IntVal.zero .u64))))
+    (.ok (u64Val 0)))
+
+  ok := ok && (<- assertEq "RBinOp.dump wrappingSub/wrappingMul/remUnchecked"
+    (RBinOp.dump .wrappingSub, RBinOp.dump .wrappingMul,
+      RBinOp.dump .remUnchecked)
+    ("wrapping_sub", "wrapping_mul", "rem_unchecked"))
+
   if ok then
     IO.println "[Runtime] tests passed."
   return ok

@@ -8,6 +8,8 @@ open Fun.Core
 
 private def coreBinOpName : CoreBinOp -> String
   | .wrappingAdd => "wrapping_add"
+  | .wrappingSub => "wrapping_sub"
+  | .wrappingMul => "wrapping_mul"
   | .eq          => "eq"
   | .ne          => "ne"
   | .lt          => "lt"
@@ -47,11 +49,22 @@ mutual
         let sStr := formatNeutral fuel ctx scrut
         let bStr := formatValAux fuel ctx body
         s!"(unit_rec {sStr} {bStr})"
-    | .boolRec _ scrut _ _ =>
+    | .boolRec _ scrut thenCl elseCl =>
       match fuel with
       | 0 => "bool_rec"
       | fuel + 1 =>
-        s!"(bool_rec {formatNeutral fuel ctx scrut})"
+        let sStr := formatNeutral fuel ctx scrut
+        match applyClosure defaultFuel ctx.prog thenCl .trueIntro,
+            applyClosure defaultFuel ctx.prog elseCl .trueIntro with
+        | .ok (.boolLit true), .ok elseV =>
+          s!"(or {sStr} {formatValAux fuel ctx elseV})"
+        | .ok thenV, .ok (.boolLit false) =>
+          s!"(and {sStr} {formatValAux fuel ctx thenV})"
+        | .ok thenV, .ok elseV =>
+          let tStr := formatValAux fuel ctx thenV
+          let eStr := formatValAux fuel ctx elseV
+          s!"(if {sStr} {tStr} {eStr})"
+        | _, _ => s!"(bool_rec {sStr})"
     | .neverRec _ scrut =>
       match fuel with
       | 0 => "never_rec"
@@ -70,13 +83,16 @@ mutual
       match fuel with
       | 0 => "lower"
       | fuel + 1 => s!"(lower {formatNeutral fuel ctx v})"
-    | .divUnchecked _ l r _ _ =>
+    | .divUnchecked op _ l r _ _ =>
+      let opName := match op with
+        | .div => "div_unchecked"
+        | .rem => "rem_unchecked"
       match fuel with
-      | 0 => "div_unchecked"
+      | 0 => opName
       | fuel + 1 =>
         let lStr := formatValAux fuel ctx l
         let rStr := formatValAux fuel ctx r
-        s!"(div_unchecked {lStr} {rStr})"
+        s!"({opName} {lStr} {rStr})"
     | .falseElim _ => "false_elim"
   termination_by fuel
 

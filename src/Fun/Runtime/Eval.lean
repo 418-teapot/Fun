@@ -6,6 +6,20 @@ namespace Fun.Runtime
 
 open Fun.Common
 
+@[expose] public def evalDivRem (isRem : Bool) (a b : IntVal) :
+    Except Trap Value :=
+  if a.ty == b.ty then
+    if b.isZero then
+      .error .divideByZero
+    else if IntVal.isDivOverflow a b then
+      .error .overflow
+    else
+      match if isRem then IntVal.rem? a b else IntVal.div? a b with
+      | some res => .ok (.int res)
+      | none => .ok (.int (IntVal.zero .u64))
+  else
+    .ok (.int (IntVal.zero .u64))
+
 mutual
   /-- Well-founded evaluator over `(bound, sizeOf expr)` with no fuel and
       no `partial`. Evaluates subexpressions strictly left-to-right and
@@ -41,18 +55,16 @@ mutual
         match IntVal.wrappingAdd? a b with
         | some res => .ok (.int res)
         | none => .ok (.int (IntVal.zero .u64))
-      | .divUnchecked, .int a, .int b =>
-        if a.ty == b.ty then
-          if b.isZero then
-            .error .divideByZero
-          else if IntVal.isDivOverflow a b then
-            .error .overflow
-          else
-            match IntVal.div? a b with
-            | some q => .ok (.int q)
-            | none => .ok (.int (IntVal.zero .u64))
-        else
-          .ok (.int (IntVal.zero .u64))
+      | .wrappingSub, .int a, .int b =>
+        match IntVal.wrappingSub? a b with
+        | some res => .ok (.int res)
+        | none => .ok (.int (IntVal.zero .u64))
+      | .wrappingMul, .int a, .int b =>
+        match IntVal.wrappingMul? a b with
+        | some res => .ok (.int res)
+        | none => .ok (.int (IntVal.zero .u64))
+      | .divUnchecked, .int a, .int b => evalDivRem false a b
+      | .remUnchecked, .int a, .int b => evalDivRem true a b
       | .eq, .int a, .int b =>
         match IntVal.eq? a b with
         | some res => .ok (.bool res)

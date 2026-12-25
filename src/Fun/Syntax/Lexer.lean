@@ -41,7 +41,9 @@ public inductive TokenKind where
   | arrow
   | plus
   | minus
+  | star
   | slash
+  | percent
   | eof
   deriving Repr, BEq, DecidableEq
 
@@ -82,7 +84,9 @@ public def describe : TokenKind -> String
   | .arrow      => "`->`"
   | .plus       => "`+`"
   | .minus      => "`-`"
+  | .star       => "`*`"
   | .slash      => "`/`"
+  | .percent    => "`%`"
   | .eof        => "end of file"
 
 end TokenKind
@@ -188,7 +192,9 @@ private def singleCharKind? : Char -> Option TokenKind
   | ',' => some .comma
   | ';' => some .semi
   | '+' => some .plus
+  | '*' => some .star
   | '/' => some .slash
+  | '%' => some .percent
   | ':' => some .colon
   | '.' => some .dot
   | _   => none

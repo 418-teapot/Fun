@@ -119,11 +119,20 @@ namespace IntVal
 @[expose] public def zero (ty : IntType) : IntVal :=
   { ty := ty, bits := 0 }
 
+@[expose] public def one (ty : IntType) : IntVal :=
+  { ty := ty, bits := 1 }
+
 @[expose] public def negOne (ty : IntType) : IntVal :=
   { ty := ty, bits := BitVec.allOnes ty.width.bits }
 
 @[expose] public def minVal (ty : IntType) : IntVal :=
   { ty := ty, bits := if ty.signed then BitVec.intMin ty.width.bits else 0 }
+
+@[expose] public def maxVal (ty : IntType) : IntVal :=
+  { ty := ty
+    bits :=
+      if ty.signed then BitVec.intMax ty.width.bits
+      else BitVec.allOnes ty.width.bits }
 
 @[expose] public def u64 (v : BitVec 64) : IntVal :=
   { ty := .u64, bits := v }
@@ -146,6 +155,15 @@ namespace IntVal
 @[expose] public def isDivOverflow (a b : IntVal) : Bool :=
   a.ty == b.ty && a.ty.signed && a.isMin && b.isNegOne
 
+@[expose] public def isAddOverflow (a b : IntVal) : Bool :=
+  a.ty == b.ty && !a.ty.inRange (a.toInt + b.toInt)
+
+@[expose] public def isSubOverflow (a b : IntVal) : Bool :=
+  a.ty == b.ty && !a.ty.inRange (a.toInt - b.toInt)
+
+@[expose] public def isMulOverflow (a b : IntVal) : Bool :=
+  a.ty == b.ty && !a.ty.inRange (a.toInt * b.toInt)
+
 @[expose] public def castBits {t1 t2 : IntType} (h : t1 = t2)
     (v : BitVec t2.width.bits) : BitVec t1.width.bits :=
   cast (congrArg (fun t => BitVec t.width.bits) h.symm) v
@@ -153,6 +171,18 @@ namespace IntVal
 @[expose] public def wrappingAdd? (a b : IntVal) : Option IntVal :=
   if h : a.ty = b.ty then
     some { ty := a.ty, bits := a.bits + castBits h b.bits }
+  else
+    none
+
+@[expose] public def wrappingSub? (a b : IntVal) : Option IntVal :=
+  if h : a.ty = b.ty then
+    some { ty := a.ty, bits := a.bits - castBits h b.bits }
+  else
+    none
+
+@[expose] public def wrappingMul? (a b : IntVal) : Option IntVal :=
+  if h : a.ty = b.ty then
+    some { ty := a.ty, bits := a.bits * castBits h b.bits }
   else
     none
 
@@ -191,6 +221,15 @@ namespace IntVal
   else
     none
 
+@[expose] public def rem? (a b : IntVal) : Option IntVal :=
+  if h : a.ty = b.ty then
+    let bb := castBits h b.bits
+    let r :=
+      if a.ty.signed then BitVec.srem a.bits bb else BitVec.umod a.bits bb
+    some { ty := a.ty, bits := r }
+  else
+    none
+
 public theorem ofInt?_ty {ty : IntType} {n : Int} {v : IntVal}
     (h : ofInt? ty n = some v) : v.ty = ty := by
   unfold ofInt? at h
@@ -200,9 +239,13 @@ public theorem ofInt?_ty {ty : IntType} {n : Int} {v : IntVal}
 
 public theorem zero_ty (ty : IntType) : (zero ty).ty = ty := rfl
 
+public theorem one_ty (ty : IntType) : (one ty).ty = ty := rfl
+
 public theorem negOne_ty (ty : IntType) : (negOne ty).ty = ty := rfl
 
 public theorem minVal_ty (ty : IntType) : (minVal ty).ty = ty := rfl
+
+public theorem maxVal_ty (ty : IntType) : (maxVal ty).ty = ty := rfl
 
 public theorem u64_ty (v : BitVec 64) : (u64 v).ty = .u64 := rfl
 
@@ -230,6 +273,30 @@ public theorem wrappingAdd?_ty {a b res : IntVal}
   { cases h; rfl }
   { simp at h }
 
+public theorem wrappingSub?_eq_some {a b : IntVal} (h : a.ty = b.ty) :
+    a.wrappingSub? b =
+      some { ty := a.ty, bits := a.bits - castBits h b.bits } := by
+  simp [wrappingSub?, h]
+
+public theorem wrappingSub?_ty {a b res : IntVal}
+    (h : a.wrappingSub? b = some res) : res.ty = a.ty := by
+  unfold wrappingSub? at h
+  split at h
+  { cases h; rfl }
+  { simp at h }
+
+public theorem wrappingMul?_eq_some {a b : IntVal} (h : a.ty = b.ty) :
+    a.wrappingMul? b =
+      some { ty := a.ty, bits := a.bits * castBits h b.bits } := by
+  simp [wrappingMul?, h]
+
+public theorem wrappingMul?_ty {a b res : IntVal}
+    (h : a.wrappingMul? b = some res) : res.ty = a.ty := by
+  unfold wrappingMul? at h
+  split at h
+  { cases h; rfl }
+  { simp at h }
+
 public theorem div?_eq_some {a b : IntVal} (h : a.ty = b.ty) :
     a.div? b =
       some {
@@ -243,6 +310,23 @@ public theorem div?_eq_some {a b : IntVal} (h : a.ty = b.ty) :
 public theorem div?_ty {a b res : IntVal}
     (h : a.div? b = some res) : res.ty = a.ty := by
   unfold div? at h
+  split at h
+  { cases h; rfl }
+  { simp at h }
+
+public theorem rem?_eq_some {a b : IntVal} (h : a.ty = b.ty) :
+    a.rem? b =
+      some {
+        ty := a.ty
+        bits :=
+          if a.ty.signed then BitVec.srem a.bits (castBits h b.bits)
+          else BitVec.umod a.bits (castBits h b.bits)
+      } := by
+  simp [rem?, h]
+
+public theorem rem?_ty {a b res : IntVal}
+    (h : a.rem? b = some res) : res.ty = a.ty := by
+  unfold rem? at h
   split at h
   { cases h; rfl }
   { simp at h }

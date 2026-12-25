@@ -15,10 +15,16 @@ open Fun.Runtime
 
 @[expose] public def eraseBinOp : CoreBinOp -> RBinOp
   | .wrappingAdd => .wrappingAdd
+  | .wrappingSub => .wrappingSub
+  | .wrappingMul => .wrappingMul
   | .eq => .eq
   | .ne => .ne
   | .lt => .lt
   | .le => .le
+
+@[expose] public def eraseDivOp : CoreDivOp -> RBinOp
+  | .div => .divUnchecked
+  | .rem => .remUnchecked
 
 @[expose] public def eraseVarAux (origIx ix kept : Nat) :
     List Bool -> Except CoreError Nat
@@ -70,7 +76,7 @@ public theorem collectAppSpine_bound (t : Term) (acc : List Term) :
   | .sigma _ _ _ _ | .pair _ _ _ _ | .fst _ _ _ | .snd _ _ _
   | .liftTy _ _ | .lift _ | .lower _
   | .prop | .isTrue _ | .trueIntro | .falseElim _
-  | .divUnchecked _ _ _ _ _ => by
+  | .divUnchecked _ _ _ _ _ _ => by
     simp [collectAppSpine]
 
 mutual
@@ -175,10 +181,10 @@ mutual
         .ok (.snd rp)
     | .lift v => eraseExpr prog bound mask v
     | .lower v => eraseExpr prog bound mask v
-    | .divUnchecked _ l r _ _ => do
+    | .divUnchecked op _ l r _ _ => do
       let rl <- eraseExpr prog bound mask l
       let rr <- eraseExpr prog bound mask r
-      .ok (.bin .divUnchecked rl rr)
+      .ok (.bin (eraseDivOp op) rl rr)
   termination_by 2 * termSize t
   decreasing_by
     all_goals

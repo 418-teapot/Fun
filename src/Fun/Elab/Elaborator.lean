@@ -106,7 +106,7 @@ private def termHasFreeVar (depth : Nat) : Term -> Bool
   | .letIn _ ty v b =>
     termHasFreeVar depth ty || termHasFreeVar depth v ||
       termHasFreeVar (depth + 1) b
-  | .divUnchecked _ l r nz noOv =>
+  | .divUnchecked _ _ l r nz noOv =>
     termHasFreeVar depth l || termHasFreeVar depth r ||
       termHasFreeVar depth nz || termHasFreeVar depth noOv
 
@@ -155,8 +155,8 @@ private def shiftTerm (delta cutoff : Nat) : Term -> Term
   | .isTrue c => .isTrue (shiftTerm delta cutoff c)
   | .trueIntro => .trueIntro
   | .falseElim p => .falseElim (shiftTerm delta cutoff p)
-  | .divUnchecked ty l r nz noOv =>
-    .divUnchecked ty (shiftTerm delta cutoff l) (shiftTerm delta cutoff r)
+  | .divUnchecked op ty l r nz noOv =>
+    .divUnchecked op ty (shiftTerm delta cutoff l) (shiftTerm delta cutoff r)
       (shiftTerm delta cutoff nz) (shiftTerm delta cutoff noOv)
 
 private def isBareIntLit : SExpr -> Bool
@@ -200,6 +200,17 @@ private def mkAndSnd (cP cQ hAnd : Term) : Term :=
     Term.pair .many .zero .unitLit
       (.lam (falseElimProp (.isTrue (shiftTerm 2 0 cQ)) (.var 0)))
   Term.app (.snd .many .zero (.boolRec motive cP thenBr elseBr)) hAnd
+
+-- From `hP : isTrue cP` and `hQ : isTrue cQ`, prove
+-- `isTrue (if cP then cQ else false)`.
+private def mkAndIntro (cP cQ hP hQ : Term) : Term :=
+  let andTerm :=
+    Term.boolRec .boolTy (.var 2) (shiftTerm 4 0 cQ) (.boolLit false)
+  let piTy := Term.pi .pure .zero (.isTrue (.var 1)) (.isTrue andTerm)
+  let motive := Term.sigma .many .zero .unitTy piTy
+  let thenBr := Term.pair .many .zero .unitLit (.lam (shiftTerm 2 0 hQ))
+  let elseBr := Term.pair .many .zero .unitLit (.lam (.var 0))
+  Term.app (.snd .many .zero (.boolRec motive cP thenBr elseBr)) hP
 
 -- From `hP : isTrue cP`, prove `isTrue (if cP then true else cQ)`.
 private def mkOrIntroL (cP cQ hP : Term) : Term :=
@@ -293,11 +304,37 @@ private def findProofAux (ctx : ElabCtx) (loc : Loc) (targetPred : Val)
       | _ => findProofAux ctx loc targetPred rest (ix + 1)
     | _ => findProofAux ctx loc targetPred rest (ix + 1)
 
-private def findProof (ctx : ElabCtx) (loc : Loc) (targetPred : Val) :
-    Except FunError Term :=
+private def findProofFuel (fuel : Nat) (ctx : ElabCtx) (loc : Loc)
+    (targetPred : Val) : Except FunError Term :=
   match targetPred with
   | .boolLit true => .ok .trueIntro
-  | _ => findProofAux ctx loc targetPred ctx.locals 0
+  | _ =>
+    match findProofAux ctx loc targetPred ctx.locals 0 with
+    | .ok p => .ok p
+    | .error err =>
+      match fuel with
+      | 0 => .error err
+      | fuel + 1 =>
+        match targetPred with
+        | .neu (.boolRec { env := _, body := .boolTy } s thenCl
+            { env := _, body := .boolLit false }) => do
+          let qCheckVal <- ctx.applyCl loc thenCl (.neu (.var ctx.lvl))
+          let cQCheck <- ctx.quoteVal loc (ctx.lvl + 1) qCheckVal
+          if termHasFreeVar 0 cQCheck then
+            .error err
+          else do
+            let cP <- ctx.quoteVal loc ctx.lvl (.neu s)
+            let qVal <- ctx.applyCl loc thenCl .trueIntro
+            let cQ <- ctx.quoteVal loc ctx.lvl qVal
+            let hP <- findProofFuel fuel ctx loc (.neu s)
+            let hQ <- findProofFuel fuel ctx loc qVal
+            .ok (mkAndIntro cP cQ hP hQ)
+        | _ => .error err
+termination_by fuel
+
+private def findProof (ctx : ElabCtx) (loc : Loc) (targetPred : Val) :
+    Except FunError Term :=
+  findProofFuel 8 ctx loc targetPred
 
 private def coerceToExpected (ctx : ElabCtx) (loc : Loc) (term : Term)
     (actualTy expectedTy : Val) : Except FunError Term := do
@@ -363,8 +400,8 @@ private def checkIsTrap (ctx : ElabCtx) (loc : Loc) (t : Term)
   if !isTrap then
     .error (FunError.elabError loc errMsg)
 
-private def elabDivAt (ctx : ElabCtx) (loc : Loc) (ty : IntType)
-    (cl cr : Term) : Except FunError Term := do
+private def elabDivRemAt (ctx : ElabCtx) (loc : Loc) (op : CoreDivOp)
+    (ty : IntType) (cl cr : Term) : Except FunError Term := do
   let lVal <- ctx.evalTerm loc cl
   let rVal <- ctx.evalTerm loc cr
   let nzProof <- findProof ctx loc (neZeroVal ty rVal)
@@ -377,9 +414,12 @@ private def elabDivAt (ctx : ElabCtx) (loc : Loc) (ty : IntType)
       | .ok p => .ok p
       | .error err =>
         let capMask := ctx.locals.map (fun b => b.isCap)
+        let opWord := match op with
+          | .div => "division"
+          | .rem => "remainder"
         match target with
         | .boolLit false =>
-          let msg := s!"signed division overflow for `{ty.name}`"
+          let msg := s!"signed {opWord} overflow for `{ty.name}`"
           .error (FunError.elabError loc msg)
         | .neu (.boolRec _ _ _ _) =>
           if isNoCapTerm ctx.prog capMask cl &&
@@ -409,16 +449,229 @@ private def elabDivAt (ctx : ElabCtx) (loc : Loc) (ty : IntType)
                   let lPred := ctx.formatVal lNeMinVal
                   let rPred := ctx.formatVal rNeNegOneVal
                   let msg :=
-                    s!"cannot prove signed division no-overflow contract: " ++
+                    s!"cannot prove signed {opWord} no-overflow contract: " ++
                     s!"need `{lPred}` or `{rPred}`"
                   .error (FunError.elabError loc msg)
           else
             let msg :=
-              s!"cannot prove signed division no-overflow contract for " ++
+              s!"cannot prove signed {opWord} no-overflow contract for " ++
               s!"`{ty.name}`"
             .error (FunError.elabError loc msg)
         | _ => .error err
-  .ok (.divUnchecked ty cl cr nzProof noOvProof)
+  .ok (.divUnchecked op ty cl cr nzProof noOvProof)
+
+private inductive ArithOp where
+  | add
+  | sub
+  | mul
+  deriving BEq, DecidableEq
+
+private def ArithOp.toCore : ArithOp -> CoreBinOp
+  | .add => .wrappingAdd
+  | .sub => .wrappingSub
+  | .mul => .wrappingMul
+
+private def ArithOp.word : ArithOp -> String
+  | .add => "addition"
+  | .sub => "subtraction"
+  | .mul => "multiplication"
+
+private def isIntLitVal (ty : IntType) : Val -> Option IntVal
+  | .intLit v => if v.ty == ty then some v else none
+  | _ => none
+
+private def isLitZero (ty : IntType) (v : Val) : Bool :=
+  match isIntLitVal ty v with
+  | some a => a.isZero
+  | none => false
+
+private def isLitZeroOrOne (ty : IntType) (v : Val) : Bool :=
+  match isIntLitVal ty v with
+  | some a => a.isZero || a == IntVal.one ty
+  | none => false
+
+private def isArithOverflow (op : ArithOp) (a b : IntVal) : Bool :=
+  match op with
+  | .add => IntVal.isAddOverflow a b
+  | .sub => IntVal.isSubOverflow a b
+  | .mul => IntVal.isMulOverflow a b
+
+private def isTrivialArith (op : ArithOp) (ty : IntType)
+    (lVal rVal : Val) : Bool :=
+  match op with
+  | .add => isLitZero ty lVal || isLitZero ty rVal
+  | .sub =>
+    isLitZero ty rVal ||
+      (!ty.signed &&
+        match isIntLitVal ty lVal with
+        | some a => a == IntVal.maxVal ty
+        | none => false)
+  | .mul => isLitZeroOrOne ty lVal || isLitZeroOrOne ty rVal
+
+private def wrapIntUnchecked (wrapOp : CoreBinOp) (ty : IntType)
+    (predTerm proof cl cr : Term) : Term :=
+  let body := Term.primBin wrapOp ty (shiftTerm 1 0 cl) (shiftTerm 1 0 cr)
+  .letIn .zero (.isTrue predTerm) proof body
+
+private def tryProveArithPred (ctx : ElabCtx) (loc : Loc)
+    (wrapOp : CoreBinOp) (ty : IntType) (cl cr predTerm : Term) :
+    Except FunError Term := do
+  let predVal <- ctx.evalTerm loc predTerm
+  let proof <- findProof ctx loc predVal
+  .ok (wrapIntUnchecked wrapOp ty predTerm proof cl cr)
+
+private def arithConstPred (op : ArithOp) (ty : IntType) (x : Term)
+    (c : IntVal) : Term :=
+  let leT := fun a b => Term.primBin .le ty a b
+  let neT := fun a b => Term.primBin .ne ty a b
+  let maxV := IntVal.maxVal ty
+  let minV := IntVal.minVal ty
+  match op with
+  | .add =>
+    if !ty.signed || c.toInt > 0 then
+      let b := (IntVal.wrappingSub? maxV c).getD (IntVal.zero ty)
+      leT x (.intLit b)
+    else
+      let b := (IntVal.wrappingSub? minV c).getD (IntVal.zero ty)
+      leT (.intLit b) x
+  | .sub =>
+    if !ty.signed then
+      leT (.intLit c) x
+    else if c.toInt > 0 then
+      let b := (IntVal.wrappingAdd? minV c).getD (IntVal.zero ty)
+      leT (.intLit b) x
+    else
+      let b := (IntVal.wrappingAdd? maxV c).getD (IntVal.zero ty)
+      leT x (.intLit b)
+  | .mul =>
+    if !ty.signed then
+      let b := (IntVal.div? maxV c).getD (IntVal.zero ty)
+      leT x (.intLit b)
+    else if c.isNegOne then
+      neT x (.intLit minV)
+    else if c.toInt >= 2 then
+      let lo := (IntVal.div? minV c).getD (IntVal.zero ty)
+      let hi := (IntVal.div? maxV c).getD (IntVal.zero ty)
+      .boolRec .boolTy (leT (.intLit lo) x)
+        (shiftTerm 1 0 (leT x (.intLit hi))) (.boolLit false)
+    else
+      let lo := (IntVal.div? maxV c).getD (IntVal.zero ty)
+      let hi := (IntVal.div? minV c).getD (IntVal.zero ty)
+      .boolRec .boolTy (leT (.intLit lo) x)
+        (shiftTerm 1 0 (leT x (.intLit hi))) (.boolLit false)
+
+private def arithGeneralPred (op : ArithOp) (ty : IntType)
+    (a b : Term) : Term :=
+  let leT := fun x y => Term.primBin .le ty x y
+  let eqT := fun x y => Term.primBin .eq ty x y
+  let neT := fun x y => Term.primBin .ne ty x y
+  let wAdd := fun x y => Term.primBin .wrappingAdd ty x y
+  let wSub := fun x y => Term.primBin .wrappingSub ty x y
+  let wMul := fun x y => Term.primBin .wrappingMul ty x y
+  let maxLit := Term.intLit (IntVal.maxVal ty)
+  let minLit := Term.intLit (IntVal.minVal ty)
+  let zeroLit := Term.intLit (IntVal.zero ty)
+  let negOneLit := Term.intLit (IntVal.negOne ty)
+  match op with
+  | .add =>
+    if !ty.signed then
+      leT a (wSub maxLit b)
+    else
+      let a1 := shiftTerm 1 0 a
+      let b1 := shiftTerm 1 0 b
+      .boolRec .boolTy (leT zeroLit b)
+        (leT a1 (wSub maxLit b1)) (leT (wSub minLit b1) a1)
+  | .sub =>
+    if !ty.signed then
+      leT b a
+    else
+      let a1 := shiftTerm 1 0 a
+      let b1 := shiftTerm 1 0 b
+      .boolRec .boolTy (leT zeroLit b)
+        (leT (wAdd minLit b1) a1) (leT a1 (wAdd maxLit b1))
+  | .mul =>
+    if !ty.signed then
+      let a1 := shiftTerm 1 0 a
+      let b1 := shiftTerm 1 0 b
+      let divMax := Term.divUnchecked .div ty maxLit b1 (.var 0) .trueIntro
+      .boolRec .boolTy (eqT b zeroLit) (.boolLit true) (leT a1 divMax)
+    else
+      let a2 := shiftTerm 2 0 a
+      let b2 := shiftTerm 2 0 b
+      let prod2 := wMul a2 b2
+      let noOv := mkOrIntroR (neT prod2 minLit) (neT b2 negOneLit) (.var 0)
+      let divProd := Term.divUnchecked .div ty prod2 b2 (.var 1) noOv
+      let inner :=
+        .boolRec .boolTy (eqT (shiftTerm 1 0 b) negOneLit)
+          (neT a2 minLit) (eqT divProd a2)
+      .boolRec .boolTy (eqT b zeroLit) (.boolLit true) inner
+
+private def elabCheckedArithAt (ctx : ElabCtx) (loc : Loc) (op : ArithOp)
+    (ty : IntType) (cl cr : Term) : Except FunError Term := do
+  let lVal <- ctx.evalTerm loc cl
+  let rVal <- ctx.evalTerm loc cr
+  let wrapOp := op.toCore
+  match isIntLitVal ty lVal, isIntLitVal ty rVal with
+  | some a, some b =>
+    if isArithOverflow op a b then
+      let msg := s!"integer {op.word} overflow for `{ty.name}`"
+      .error (FunError.elabError loc msg)
+    else
+      .ok (.primBin wrapOp ty cl cr)
+  | _, _ =>
+    if isTrivialArith op ty lVal rVal then
+      .ok (.primBin wrapOp ty cl cr)
+    else
+      let capMask := ctx.locals.map (fun b => b.isCap)
+      if !isNoCapTerm ctx.prog capMask cl ||
+          !isNoCapTerm ctx.prog capMask cr then
+        let msg :=
+          "cannot prove overflow contract for capability expression; " ++
+          "bind it with `let` first"
+        .error (FunError.elabError loc msg)
+      else
+        match isIntLitVal ty rVal with
+        | some c =>
+          let pred := arithConstPred op ty cl c
+          tryProveArithPred ctx loc wrapOp ty cl cr pred
+        | none =>
+          match isIntLitVal ty lVal with
+          | some c =>
+            if op != .sub then
+              let pred := arithConstPred op ty cr c
+              tryProveArithPred ctx loc wrapOp ty cl cr pred
+            else if ty.signed && c.isZero then
+              let pred := Term.primBin .ne ty cr (.intLit (IntVal.minVal ty))
+              tryProveArithPred ctx loc wrapOp ty cl cr pred
+            else
+              let pred := arithGeneralPred op ty cl cr
+              tryProveArithPred ctx loc wrapOp ty cl cr pred
+          | none =>
+            let pred := arithGeneralPred op ty cl cr
+            match tryProveArithPred ctx loc wrapOp ty cl cr pred with
+            | .ok t => .ok t
+            | .error err =>
+              if op != .sub then
+                let commPred := arithGeneralPred op ty cr cl
+                match tryProveArithPred ctx loc wrapOp ty cl cr commPred with
+                | .ok t => .ok t
+                | .error _ => .error err
+              else
+                .error err
+
+private def isCheckedBinOp : BinOp -> Bool
+  | .add | .sub | .mul | .div | .rem => true
+  | _ => false
+
+private def elabCheckedBinAt (ctx : ElabCtx) (loc : Loc) (op : BinOp)
+    (ty : IntType) (cl cr : Term) : Except FunError Term :=
+  match op with
+  | .add => elabCheckedArithAt ctx loc .add ty cl cr
+  | .sub => elabCheckedArithAt ctx loc .sub ty cl cr
+  | .mul => elabCheckedArithAt ctx loc .mul ty cl cr
+  | .div => elabDivRemAt ctx loc .div ty cl cr
+  | .rem => elabDivRemAt ctx loc .rem ty cl cr
+  | _ => .error (FunError.elabError loc "internal non-arithmetic binop")
 
 private structure IntPairRes where
   ty : IntType
@@ -525,12 +778,9 @@ mutual
       }
     | .bin loc op l r =>
       match op with
-      | .add =>
-        let msg := "infix `+` is not enabled; use `wrapping_add`"
-        .error (FunError.elabError loc msg)
-      | .div => do
+      | .add | .sub | .mul | .div | .rem => do
         let pair <- elabIntPair ctx loc l r
-        let term <- elabDivAt ctx loc pair.ty pair.cl pair.cr
+        let term <- elabCheckedBinAt ctx loc op pair.ty pair.cl pair.cr
         .ok { term, ty := .intTy pair.ty }
       | .eq => do
         let pair <- elabIntPair ctx loc l r
@@ -870,17 +1120,21 @@ mutual
           s!"type mismatch: expected `{ctx.formatVal expected}`, " ++
           "got integer literal"
         .error (FunError.elabError loc msg)
-    | .bin loc .div l r =>
-      match _hExp : expected with
-      | .intTy ty => do
-        let cl <- check ctx l (.intTy ty)
-        let cr <- check ctx r (.intTy ty)
-        elabDivAt ctx loc ty cl cr
-      | .sigma .many .zero fstTy sndCl => do
-        let cVal <- check ctx (.bin loc .div l r) fstTy
-        packRefinement ctx loc cVal sndCl
-      | _ => do
-        let res <- infer ctx (.bin loc .div l r)
+    | .bin loc op l r =>
+      if isCheckedBinOp op then
+        match _hExp : expected with
+        | .intTy ty => do
+          let cl <- check ctx l (.intTy ty)
+          let cr <- check ctx r (.intTy ty)
+          elabCheckedBinAt ctx loc op ty cl cr
+        | .sigma .many .zero fstTy sndCl => do
+          let cVal <- check ctx (.bin loc op l r) fstTy
+          packRefinement ctx loc cVal sndCl
+        | _ => do
+          let res <- infer ctx (.bin loc op l r)
+          coerceToExpected ctx loc res.term res.ty expected
+      else do
+        let res <- infer ctx (.bin loc op l r)
         coerceToExpected ctx loc res.term res.ty expected
     | .call loc name args =>
       match preludeBinOp name with

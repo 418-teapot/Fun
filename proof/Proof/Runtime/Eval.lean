@@ -16,7 +16,8 @@ public inductive RTy where
   deriving Repr, BEq, DecidableEq
 
 @[expose] public def binOpRetTy (ty : IntType) : RBinOp → RTy
-  | .wrappingAdd | .divUnchecked => .int ty
+  | .wrappingAdd | .wrappingSub | .wrappingMul
+  | .divUnchecked | .remUnchecked => .int ty
   | .eq | .ne | .lt | .le => .bool
 
 public structure FuncSig where
@@ -244,12 +245,26 @@ mutual
           · rw [IntVal.wrappingAdd?_eq_some hTy] at hEval
             cases hEval
             exact .int (by simp [ha])
-          · simp only [hTy, ↓reduceIte] at hEval
+          · rw [IntVal.wrappingSub?_eq_some hTy] at hEval
+            cases hEval
+            exact .int (by simp [ha])
+          · rw [IntVal.wrappingMul?_eq_some hTy] at hEval
+            cases hEval
+            exact .int (by simp [ha])
+          · simp only [evalDivRem, hTy, beq_self_eq_true, ↓reduceIte] at hEval
             split at hEval
             · simp at hEval
             · split at hEval
               · simp at hEval
               · rw [IntVal.div?_eq_some hTy] at hEval
+                cases hEval
+                exact .int (by simp [ha])
+          · simp only [evalDivRem, hTy, beq_self_eq_true, ↓reduceIte] at hEval
+            split at hEval
+            · simp at hEval
+            · split at hEval
+              · simp at hEval
+              · rw [IntVal.rem?_eq_some hTy] at hEval
                 cases hEval
                 exact .int (by simp [ha])
           · rw [IntVal.eq?_eq_some hTy] at hEval
@@ -487,7 +502,17 @@ mutual
               (ihL.trans (.step .retBinLeft
                 (ihR.trans (.single
                   (.retBinWrappingAdd (IntVal.wrappingAdd?_eq_some hTy))))))
-          · simp only [hTy, beq_self_eq_true, ↓reduceIte]
+          · rw [IntVal.wrappingSub?_eq_some hTy]
+            exact .step .bin
+              (ihL.trans (.step .retBinLeft
+                (ihR.trans (.single
+                  (.retBinWrappingSub (IntVal.wrappingSub?_eq_some hTy))))))
+          · rw [IntVal.wrappingMul?_eq_some hTy]
+            exact .step .bin
+              (ihL.trans (.step .retBinLeft
+                (ihR.trans (.single
+                  (.retBinWrappingMul (IntVal.wrappingMul?_eq_some hTy))))))
+          · simp only [evalDivRem, hTy, beq_self_eq_true, ↓reduceIte]
             by_cases hZero : b.isZero = true
             · simp only [hZero, ↓reduceIte]
               exact .step .bin
@@ -507,6 +532,26 @@ mutual
                     (ihR.trans (.single
                       (.retBinDivUncheckedOk hTy hZero hOv
                         (IntVal.div?_eq_some hTy))))))
+          · simp only [evalDivRem, hTy, beq_self_eq_true, ↓reduceIte]
+            by_cases hZero : b.isZero = true
+            · simp only [hZero, ↓reduceIte]
+              exact .step .bin
+                (ihL.trans (.step .retBinLeft
+                  (ihR.trans (.single (.retBinRemUncheckedZero hTy hZero)))))
+            · simp only [hZero]
+              by_cases hOv : IntVal.isDivOverflow a b = true
+              · simp only [hOv, ↓reduceIte]
+                exact .step .bin
+                  (ihL.trans (.step .retBinLeft
+                    (ihR.trans (.single
+                      (.retBinRemUncheckedOverflow hTy hZero hOv)))))
+              · simp only [hOv]
+                rw [IntVal.rem?_eq_some hTy]
+                exact .step .bin
+                  (ihL.trans (.step .retBinLeft
+                    (ihR.trans (.single
+                      (.retBinRemUncheckedOk hTy hZero hOv
+                        (IntVal.rem?_eq_some hTy))))))
           · rw [IntVal.eq?_eq_some hTy]
             exact .step .bin
               (ihL.trans (.step .retBinLeft

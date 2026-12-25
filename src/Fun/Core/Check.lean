@@ -251,7 +251,7 @@ mutual
       checkTerm fuel prog bound stage allowCap ctx left (.intTy ty)
       checkTerm fuel prog bound stage allowCap ctx right (.intTy ty)
       match op with
-      | .wrappingAdd => .ok (.intTy ty)
+      | .wrappingAdd | .wrappingSub | .wrappingMul => .ok (.intTy ty)
       | .eq | .ne | .lt | .le => .ok .boolTy
     | .sigma m1 m2 a b =>
       if stage != .erased then
@@ -337,7 +337,7 @@ mutual
         checkTerm fuel prog bound .erased false ctx p
           (.isTrue (.boolLit false))
         .ok .neverTy
-    | .divUnchecked ty l r nzProof noOvProof => do
+    | .divUnchecked _ ty l r nzProof noOvProof => do
       checkTerm fuel prog bound stage allowCap ctx l (.intTy ty)
       checkTerm fuel prog bound stage allowCap ctx r (.intTy ty)
       let lVal <- eval fuel prog ctx.env l

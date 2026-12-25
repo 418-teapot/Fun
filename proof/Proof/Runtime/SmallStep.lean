@@ -70,6 +70,14 @@ public inductive Step (prog : RProgram) : State → State → Prop where
     a.wrappingAdd? b = some res →
     Step prog (.ret (.int b) (.binRight .wrappingAdd (.int a) :: k))
       (.ret (.int res) k)
+  | retBinWrappingSub {a b res : IntVal} {k : List Frame} :
+    a.wrappingSub? b = some res →
+    Step prog (.ret (.int b) (.binRight .wrappingSub (.int a) :: k))
+      (.ret (.int res) k)
+  | retBinWrappingMul {a b res : IntVal} {k : List Frame} :
+    a.wrappingMul? b = some res →
+    Step prog (.ret (.int b) (.binRight .wrappingMul (.int a) :: k))
+      (.ret (.int res) k)
   | retBinDivUncheckedOk {a b res : IntVal} {k : List Frame} :
     a.ty = b.ty →
     ¬ b.isZero = true →
@@ -87,6 +95,24 @@ public inductive Step (prog : RProgram) : State → State → Prop where
     ¬ b.isZero = true →
     IntVal.isDivOverflow a b = true →
     Step prog (.ret (.int b) (.binRight .divUnchecked (.int a) :: k))
+      (.trap .overflow k)
+  | retBinRemUncheckedOk {a b res : IntVal} {k : List Frame} :
+    a.ty = b.ty →
+    ¬ b.isZero = true →
+    ¬ IntVal.isDivOverflow a b = true →
+    a.rem? b = some res →
+    Step prog (.ret (.int b) (.binRight .remUnchecked (.int a) :: k))
+      (.ret (.int res) k)
+  | retBinRemUncheckedZero {a b : IntVal} {k : List Frame} :
+    a.ty = b.ty →
+    b.isZero = true →
+    Step prog (.ret (.int b) (.binRight .remUnchecked (.int a) :: k))
+      (.trap .divideByZero k)
+  | retBinRemUncheckedOverflow {a b : IntVal} {k : List Frame} :
+    a.ty = b.ty →
+    ¬ b.isZero = true →
+    IntVal.isDivOverflow a b = true →
+    Step prog (.ret (.int b) (.binRight .remUnchecked (.int a) :: k))
       (.trap .overflow k)
   | retBinEq {a b : IntVal} {res : Bool} {k : List Frame} :
     a.eq? b = some res →
@@ -178,6 +204,16 @@ public theorem step_deterministic {prog : RProgram} {s s1 s2 : State}
     rw [hA] at hB
     cases hB
     rfl
+  case retBinWrappingSub.retBinWrappingSub =>
+    rename_i hA _ hB
+    rw [hA] at hB
+    cases hB
+    rfl
+  case retBinWrappingMul.retBinWrappingMul =>
+    rename_i hA _ hB
+    rw [hA] at hB
+    cases hB
+    rfl
   case retBinDivUncheckedOk.retBinDivUncheckedOk =>
     rename_i hRes1 _ _ _ _ hRes2
     rw [hRes1] at hRes2
@@ -189,6 +225,17 @@ public theorem step_deterministic {prog : RProgram} {s s1 s2 : State}
   case retBinDivUncheckedZero.retBinDivUncheckedOverflow => contradiction
   case retBinDivUncheckedOverflow.retBinDivUncheckedOk => contradiction
   case retBinDivUncheckedOverflow.retBinDivUncheckedZero => contradiction
+  case retBinRemUncheckedOk.retBinRemUncheckedOk =>
+    rename_i hRes1 _ _ _ _ hRes2
+    rw [hRes1] at hRes2
+    cases hRes2
+    rfl
+  case retBinRemUncheckedOk.retBinRemUncheckedZero => contradiction
+  case retBinRemUncheckedOk.retBinRemUncheckedOverflow => contradiction
+  case retBinRemUncheckedZero.retBinRemUncheckedOk => contradiction
+  case retBinRemUncheckedZero.retBinRemUncheckedOverflow => contradiction
+  case retBinRemUncheckedOverflow.retBinRemUncheckedOk => contradiction
+  case retBinRemUncheckedOverflow.retBinRemUncheckedZero => contradiction
   case retBinEq.retBinEq =>
     rename_i hA _ hB
     rw [hA] at hB

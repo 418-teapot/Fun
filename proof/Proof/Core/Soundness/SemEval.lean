@@ -197,17 +197,18 @@ public inductive SEvalRaw (prog : CProgram) (Δ : DefTable prog) :
       (hRel : Tv.toSemType.valRel cV sv) :
       SEvalRaw prog Δ (⟨Tv, sv, cV, hRel⟩ :: sEnv) body Tb sb cB →
       SEvalRaw prog Δ sEnv (.letIn m ty val body) Tb sb cB
-  | primBinAdd {sEnv : List (SemEntry prog)} {ty : IntType} {l r : Term}
-      {lv rv : BitVec ty.width.bits} {Tl Tr : SemTy prog} {sl : SemVal Tl}
-      {sr : SemVal Tr} :
+  | primBinInt {sEnv : List (SemEntry prog)} {op : CoreBinOp} {ty : IntType}
+      {l r : Term} {lv rv res : BitVec ty.width.bits}
+      {Tl Tr : SemTy prog} {sl : SemVal Tl} {sr : SemVal Tr} :
+      evalPureCVal op ⟨ty, lv⟩ ⟨ty, rv⟩ = .intLit ⟨ty, res⟩ →
       SEvalRaw prog Δ sEnv l Tl sl (.intLit ⟨ty, lv⟩) →
       SemTyEquiv Tl (SemTy.int ty) →
         SemValEquiv Tl (SemTy.int ty) sl (SemVal.mkInt lv) →
       SEvalRaw prog Δ sEnv r Tr sr (.intLit ⟨ty, rv⟩) →
       SemTyEquiv Tr (SemTy.int ty) →
         SemValEquiv Tr (SemTy.int ty) sr (SemVal.mkInt rv) →
-      SEvalRaw prog Δ sEnv (.primBin .wrappingAdd ty l r) (SemTy.int ty)
-        (SemVal.mkInt (lv + rv)) (.intLit ⟨ty, lv + rv⟩)
+      SEvalRaw prog Δ sEnv (.primBin op ty l r) (SemTy.int ty)
+        (SemVal.mkInt res) (.intLit ⟨ty, res⟩)
   | primBinCmp {sEnv : List (SemEntry prog)} {op : CoreBinOp} {ty : IntType}
       {l r : Term} {lv rv : BitVec ty.width.bits} {b : Bool}
       {Tl Tr : SemTy prog} {sl : SemVal Tl} {sr : SemVal Tr} :
@@ -220,8 +221,8 @@ public inductive SEvalRaw (prog : CProgram) (Δ : DefTable prog) :
         SemValEquiv Tr (SemTy.int ty) sr (SemVal.mkInt rv) →
       SEvalRaw prog Δ sEnv (.primBin op ty l r) SemTy.bool (SemVal.mkBool b)
         (.bool b)
-  | divUnchecked {sEnv : List (SemEntry prog)} {ty : IntType}
-      {l r nz noOv : Term} {lv rv : BitVec ty.width.bits}
+  | divUnchecked {sEnv : List (SemEntry prog)} {op : CoreDivOp}
+      {ty : IntType} {l r nz noOv : Term} {lv rv : BitVec ty.width.bits}
       {Tl Tr Tnz Tnov : SemTy prog}
       {sl : SemVal Tl} {sr : SemVal Tr} {snz : SemVal Tnz} {snov : SemVal Tnov}
       {nzSv : SemVal (SemTy.prop (SemProp.isTrue (!(IntVal.isZero ⟨ty, rv⟩))))}
@@ -245,11 +246,9 @@ public inductive SEvalRaw (prog : CProgram) (Δ : DefTable prog) :
         (!IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩))) snov novSv →
       (IntVal.mk ty rv).isZero = false →
       IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩ = false →
-      SEvalRaw prog Δ sEnv (.divUnchecked ty l r nz noOv) (SemTy.int ty)
-        (SemVal.mkInt (if ty.signed then BitVec.sdiv lv rv
-          else BitVec.udiv lv rv))
-        (.intLit ⟨ty, if ty.signed then BitVec.sdiv lv rv
-          else BitVec.udiv lv rv⟩)
+      SEvalRaw prog Δ sEnv (.divUnchecked op ty l r nz noOv) (SemTy.int ty)
+        (SemVal.mkInt (evalBitVecDivOp op ty lv rv))
+        (.intLit ⟨ty, evalBitVecDivOp op ty lv rv⟩)
   | sigma {sEnv : List (SemEntry prog)} {m1 m2 : Mult} {sA sB : TySort}
       {hA : sA ≠ .prop} {aTerm bTerm : Term}
       {A : SortedCode prog sA} {B : SemVal (SemTy.ofSorted A) →
@@ -485,22 +484,15 @@ public theorem SEvalRaw.toCEval {prog : CProgram} {Δ : DefTable prog}
   | lam => exact .lam _ _
   | app _ _ _ _ _ _ hBody ihFn ihArg => exact .app ihFn ihArg hBody
   | letIn _ _ _ _ _ ihV ihB => exact .letIn ihV ihB
-  | @primBinAdd _ ty _ _ lv rv _ _ _ _ _ _ _ _ _ _ ihL ihR =>
-    have hP := CEval.primBin (op := .wrappingAdd) (ty := ty) rfl rfl ihL ihR
-    have hAdd : evalPureCVal .wrappingAdd ⟨ty, lv⟩ ⟨ty, rv⟩ =
-        .intLit ⟨ty, lv + rv⟩ := by
-      simp [evalPureCVal, IntVal.wrappingAdd?, IntVal.castBits]
-    rw [hAdd] at hP; exact hP
+  | @primBinInt _ op ty _ _ lv rv _ _ _ _ _ hOp _ _ _ _ _ _ ihL ihR =>
+    have hP := CEval.primBin (op := op) (ty := ty) rfl rfl ihL ihR
+    rw [hOp] at hP; exact hP
   | @primBinCmp _ op ty _ _ lv rv _ _ _ _ _ hOp _ _ _ _ _ _ ihL ihR =>
     have hP := CEval.primBin (op := op) (ty := ty) rfl rfl ihL ihR
     rw [hOp] at hP; exact hP
-  | @divUnchecked _ ty _ _ _ _ lv rv _ _ _ _ _ _ _ _ _ _ _ _ hL _ _ hR _ _
+  | @divUnchecked _ op ty _ _ _ _ lv rv _ _ _ _ _ _ _ _ _ _ _ _ hL _ _ hR _ _
       _ _ _ _ _ _ hZ hOv ihL ihR _ _ =>
-    have hDiv : IntVal.div? ⟨ty, lv⟩ ⟨ty, rv⟩ =
-        some ⟨ty, if ty.signed then BitVec.sdiv lv rv
-          else BitVec.udiv lv rv⟩ := by
-      simp [IntVal.div?, IntVal.castBits]
-    exact .divUnchecked rfl rfl hZ hOv hDiv ihL ihR
+    exact .divUnchecked rfl rfl hZ hOv (evalCoreDivOp_eq_some op lv rv) ihL ihR
   | sigma _ _ _ _ _ _ ihA _ => exact .sigma ihA
   | pair _ _ _ _ _ _ ihA ihB => exact .pair ihA ihB
   | fst _ _ _ ihP => exact .fst ihP
@@ -554,7 +546,7 @@ public theorem SEvalRaw.toRel {prog : CProgram} {Δ : DefTable prog}
     have hEq := CEval_det hBody hEv'
     subst hEq; exact hRel'
   | letIn _ _ _ _ _ _ ihB => exact ihB
-  | primBinAdd | primBinCmp | divUnchecked => rfl
+  | primBinInt | primBinCmp | divUnchecked => rfl
   | @pair _ m1 m2 _ _ hA _ _ A B _ _ _ _ a b cA cB _ hTa hVa _ hTb hVb ihA
       ihB =>
     refine (SortedCode.mkSigma_valRel _ _).mpr ?_
@@ -620,8 +612,8 @@ public theorem SEvalRaw.mono {prog : CProgram} {Δ1 Δ2 : DefTable prog}
   | app _ hTf hVf _ hTa hVa hBody ihFn ihArg =>
     exact .app ihFn hTf hVf ihArg hTa hVa hBody
   | letIn _ hT hV hRel _ ihV ihB => exact .letIn ihV hT hV hRel ihB
-  | primBinAdd _ hTl hVl _ hTr hVr ihL ihR =>
-    exact .primBinAdd ihL hTl hVl ihR hTr hVr
+  | primBinInt hOp _ hTl hVl _ hTr hVr ihL ihR =>
+    exact .primBinInt hOp ihL hTl hVl ihR hTr hVr
   | primBinCmp hOp _ hTl hVl _ hTr hVr ihL ihR =>
     exact .primBinCmp hOp ihL hTl hVl ihR hTr hVr
   | divUnchecked _ hTl hVl _ hTr hVr _ hTnz hVnz _ hTnov hVnov hNz hNoOv
@@ -836,16 +828,18 @@ mutual
         CEval prog (cA :: cl.env) cl.body cRes →
         EvalNeuSem prog Δ lvl ρ (.app fn arg)
           (SemTy.ofSorted (B a)) (SortedCode.mkPi_app f a) cRes
-    | primBinAdd {ty : IntType} {l r : Val} {lv rv : BitVec ty.width.bits}
+    | primBinInt {op : CoreBinOp} {ty : IntType} {l r : Val}
+        {lv rv res : BitVec ty.width.bits}
         {Tl Tr : SemTy prog} {sl : SemVal Tl} {sr : SemVal Tr} :
+        evalPureCVal op ⟨ty, lv⟩ ⟨ty, rv⟩ = .intLit ⟨ty, res⟩ →
         EvalValSemRaw prog Δ lvl ρ l Tl sl (.intLit ⟨ty, lv⟩) →
         SemTyEquiv Tl (SemTy.int ty) →
           SemValEquiv Tl (SemTy.int ty) sl (SemVal.mkInt lv) →
         EvalValSemRaw prog Δ lvl ρ r Tr sr (.intLit ⟨ty, rv⟩) →
         SemTyEquiv Tr (SemTy.int ty) →
           SemValEquiv Tr (SemTy.int ty) sr (SemVal.mkInt rv) →
-        EvalNeuSem prog Δ lvl ρ (.primBin .wrappingAdd ty l r)
-          (SemTy.int ty) (SemVal.mkInt (lv + rv)) (.intLit ⟨ty, lv + rv⟩)
+        EvalNeuSem prog Δ lvl ρ (.primBin op ty l r)
+          (SemTy.int ty) (SemVal.mkInt res) (.intLit ⟨ty, res⟩)
     | primBinCmp {op : CoreBinOp} {ty : IntType} {l r : Val}
         {lv rv : BitVec ty.width.bits} {b : Bool}
         {Tl Tr : SemTy prog} {sl : SemVal Tl} {sr : SemVal Tr} :
@@ -858,7 +852,7 @@ mutual
           SemValEquiv Tr (SemTy.int ty) sr (SemVal.mkInt rv) →
         EvalNeuSem prog Δ lvl ρ (.primBin op ty l r)
           SemTy.bool (SemVal.mkBool b) (.bool b)
-    | divUnchecked {ty : IntType} {l r nz noOv : Val}
+    | divUnchecked {op : CoreDivOp} {ty : IntType} {l r nz noOv : Val}
         {lv rv : BitVec ty.width.bits} {Tl Tr Tnz Tnov : SemTy prog}
         {sl : SemVal Tl} {sr : SemVal Tr}
         {snz : SemVal Tnz} {snov : SemVal Tnov}
@@ -885,12 +879,10 @@ mutual
           (!IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩))) snov novSv →
         (IntVal.mk ty rv).isZero = false →
         IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩ = false →
-        EvalNeuSem prog Δ lvl ρ (.divUnchecked ty l r nz noOv)
+        EvalNeuSem prog Δ lvl ρ (.divUnchecked op ty l r nz noOv)
           (SemTy.int ty)
-          (SemVal.mkInt (if ty.signed then BitVec.sdiv lv rv
-            else BitVec.udiv lv rv))
-          (.intLit ⟨ty, if ty.signed then BitVec.sdiv lv rv
-            else BitVec.udiv lv rv⟩)
+          (SemVal.mkInt (evalBitVecDivOp op ty lv rv))
+          (.intLit ⟨ty, evalBitVecDivOp op ty lv rv⟩)
     | unitRec {mEnv : List Val} {mBody : Term} {sEnv : List (SemEntry prog)}
         {scrut : Neutral} {Ts Tb : SemTy prog} {s0 : SemVal Ts} {b0 : SemVal Tb}
         {bodyV : Val} {cB : CVal}
@@ -1108,8 +1100,9 @@ mutual
     | defRef hDef hP hD hB => exact .defRef hDef hP hD hB
     | app hFn hTf hVf hArg hTa hVa hCEv =>
       exact .app (hFn.weaken hLe hAg) hTf hVf (hArg.weaken hLe hAg) hTa hVa hCEv
-    | primBinAdd hL hTl hVl hR hTr hVr =>
-      exact .primBinAdd (hL.weaken hLe hAg) hTl hVl (hR.weaken hLe hAg) hTr hVr
+    | primBinInt hOp hL hTl hVl hR hTr hVr =>
+      exact .primBinInt hOp (hL.weaken hLe hAg) hTl hVl (hR.weaken hLe hAg) hTr
+        hVr
     | primBinCmp hOp hL hTl hVl hR hTr hVr =>
       exact .primBinCmp hOp (hL.weaken hLe hAg) hTl hVl (hR.weaken hLe hAg) hTr
         hVr
@@ -1254,26 +1247,19 @@ mutual
       have hEq := CEval_det hCEv hCEv'
       subst hEq
       exact ⟨.app hEvFn hEvA hCEv, hRelRes⟩
-    | @primBinAdd ty _ _ lv rv _ _ _ _ hL _ _ hR _ _ =>
-      have hEv := EvalNeu.primBin (op := .wrappingAdd) (ty := ty) rfl rfl
+    | @primBinInt op ty _ _ lv rv _ _ _ _ _ hOp hL _ _ hR _ _ =>
+      have hEv := EvalNeu.primBin (op := op) (ty := ty) rfl rfl
         hL.toEvalVal.1 hR.toEvalVal.1
-      have hAdd : evalPureCVal .wrappingAdd ⟨ty, lv⟩ ⟨ty, rv⟩ =
-          .intLit ⟨ty, lv + rv⟩ := by
-        simp [evalPureCVal, IntVal.wrappingAdd?, IntVal.castBits]
-      rw [hAdd] at hEv
+      rw [hOp] at hEv
       exact ⟨hEv, rfl⟩
     | @primBinCmp op ty _ _ lv rv _ _ _ _ _ hOp hL _ _ hR _ _ =>
       have hEv := EvalNeu.primBin (op := op) (ty := ty) rfl rfl
         hL.toEvalVal.1 hR.toEvalVal.1
       rw [hOp] at hEv
       exact ⟨hEv, rfl⟩
-    | @divUnchecked ty _ _ _ _ lv rv _ _ _ _ _ _ _ _ _ _ _ _ hL _ _ hR _ _
+    | @divUnchecked op ty _ _ _ _ lv rv _ _ _ _ _ _ _ _ _ _ _ _ hL _ _ hR _ _
         _ _ _ _ _ _ hZ hOv =>
-      have hDiv : IntVal.div? ⟨ty, lv⟩ ⟨ty, rv⟩ =
-          some ⟨ty, if ty.signed then BitVec.sdiv lv rv
-            else BitVec.udiv lv rv⟩ := by
-        simp [IntVal.div?, IntVal.castBits]
-      exact ⟨.divUnchecked rfl rfl hZ hOv hDiv
+      exact ⟨.divUnchecked rfl rfl hZ hOv (evalCoreDivOp_eq_some op lv rv)
         hL.toEvalVal.1 hR.toEvalVal.1, rfl⟩
     | unitRec _ _ hS _ hB hTb hVb =>
       exact ⟨.unitRec hS.toEvalVal.1 hB.toEvalVal.1,
@@ -1421,6 +1407,14 @@ public theorem evalValSem_boolNotVal {prog : CProgram} {Δ : DefTable prog}
           have hAdd :=
             IntVal.wrappingAdd?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
           simp [evalPureCVal, hAdd] at hOp
+        | wrappingSub =>
+          have hSub :=
+            IntVal.wrappingSub?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
+          simp [evalPureCVal, hSub] at hOp
+        | wrappingMul =>
+          have hMul :=
+            IntVal.wrappingMul?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
+          simp [evalPureCVal, hMul] at hOp
         | eq =>
           rw [evalPureCVal_eq_iff_beq
             (a := IntVal.mk ty lv) (b := IntVal.mk ty rv) rfl] at hOp
@@ -1865,7 +1859,7 @@ mutual
           (EvalValListSem.consSem (eval_sound_sem hDefValid hValEv hEnv ⟨_, _,
             hVal, hTv, hVv⟩) hEnv)
           (SEval.ofRaw hBody)
-      | @primBinAdd _ ty _ _ lv rv _ _ _ _ hL hTl hVl hR hTr hVr =>
+      | @primBinInt _ op ty _ _ lv rv res _ _ _ _ hOp hL hTl hVl hR hTr hVr =>
         unfold Fun.Core.eval at hEval
         obtain ⟨lV, hLEv, h1⟩ := except_bind_ok hEval
         obtain ⟨rV, hREv, h2⟩ := except_bind_ok h1
@@ -1876,23 +1870,51 @@ mutual
           cases rV with
           | intLit b' =>
             cases hEL.toEvalVal.1; cases hER.toEvalVal.1
-            have hAdd : IntVal.wrappingAdd? ⟨ty, lv⟩ ⟨ty, rv⟩ =
-                some ⟨ty, lv + rv⟩ := by
-              simp [IntVal.wrappingAdd?, IntVal.castBits]
-            simp only [evalPrimBin, beq_self_eq_true, Bool.and_self, ↓reduceIte,
-              hAdd, Except.ok.injEq] at h2
-            subst h2
-            exact EvalValSem.ofRaw (.intLit _)
+            simp only [evalPrimBin, beq_self_eq_true, Bool.and_self,
+              ↓reduceIte] at h2
+            cases op with
+            | wrappingAdd =>
+              have hAdd :=
+                IntVal.wrappingAdd?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
+              rw [hAdd] at h2
+              simp only [evalPureCVal, hAdd, CVal.intLit.injEq] at hOp
+              cases hOp; cases h2; exact EvalValSem.ofRaw (.intLit _)
+            | wrappingSub =>
+              have hSub :=
+                IntVal.wrappingSub?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
+              rw [hSub] at h2
+              simp only [evalPureCVal, hSub, CVal.intLit.injEq] at hOp
+              cases hOp; cases h2; exact EvalValSem.ofRaw (.intLit _)
+            | wrappingMul =>
+              have hMul :=
+                IntVal.wrappingMul?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
+              rw [hMul] at h2
+              simp only [evalPureCVal, hMul, CVal.intLit.injEq] at hOp
+              cases hOp; cases h2; exact EvalValSem.ofRaw (.intLit _)
+            | eq =>
+              simp [evalPureCVal,
+                IntVal.eq?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl] at hOp
+            | ne =>
+              simp [evalPureCVal,
+                IntVal.ne?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl] at hOp
+            | lt =>
+              simp [evalPureCVal,
+                IntVal.lt?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl] at hOp
+            | le =>
+              simp [evalPureCVal,
+                IntVal.le?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl] at hOp
           | _ =>
             simp only [Except.ok.injEq] at h2; subst h2
             obtain ⟨_, _, hRL, hTL, hVL⟩ := hEL
             obtain ⟨_, _, hRR, hTR, hVR⟩ := hER
-            exact EvalValSem.ofRaw (.neu (.primBinAdd hRL hTL hVL hRR hTR hVR))
+            exact EvalValSem.ofRaw (.neu (.primBinInt hOp hRL hTL hVL hRR hTR
+              hVR))
         | _ =>
           simp only [Except.ok.injEq] at h2; subst h2
           obtain ⟨_, _, hRL, hTL, hVL⟩ := hEL
           obtain ⟨_, _, hRR, hTR, hVR⟩ := hER
-          exact EvalValSem.ofRaw (.neu (.primBinAdd hRL hTL hVL hRR hTR hVR))
+          exact EvalValSem.ofRaw (.neu (.primBinInt hOp hRL hTL hVL hRR hTR
+            hVR))
       | @primBinCmp _ op ty _ _ lv rv b _ _ _ _ hOp hL hTl hVl hR hTr hVr =>
         unfold Fun.Core.eval at hEval
         obtain ⟨lV, hLEv, h1⟩ := except_bind_ok hEval
@@ -1910,6 +1932,12 @@ mutual
             · have hAdd :=
                 IntVal.wrappingAdd?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
               simp [evalPureCVal, hAdd] at hOp
+            · have hSub :=
+                IntVal.wrappingSub?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
+              simp [evalPureCVal, hSub] at hOp
+            · have hMul :=
+                IntVal.wrappingMul?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
+              simp [evalPureCVal, hMul] at hOp
             · have hEq :=
                 IntVal.eq?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
               rw [hEq] at h2
@@ -1942,7 +1970,7 @@ mutual
           obtain ⟨_, _, hRR, hTR, hVR⟩ := hER
           exact EvalValSem.ofRaw (.neu (.primBinCmp hOp hRL hTL hVL hRR hTR
             hVR))
-      | @divUnchecked _ ty _ _ _ _ lv rv _ _ _ _ _ _ _ _ _ _ _ _ hL hTl hVl
+      | @divUnchecked _ op ty _ _ _ _ lv rv _ _ _ _ _ _ _ _ _ _ _ _ hL hTl hVl
           hR hTr hVr hNz hTnz hVnz hNov hTnov hVnov hZ hOv =>
         unfold Fun.Core.eval at hEval
         obtain ⟨lV, hLEv, h1⟩ := except_bind_ok hEval
@@ -1962,13 +1990,21 @@ mutual
             have hCond : (ty == ty && ty == ty && !(IntVal.mk ty rv).isZero &&
                 !IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩) = true := by
               simp [hZ, hOv]
-            have hDiv : IntVal.div? ⟨ty, lv⟩ ⟨ty, rv⟩ =
-                some ⟨ty, if ty.signed then BitVec.sdiv lv rv
-                  else BitVec.udiv lv rv⟩ := by
-              simp [IntVal.div?, IntVal.castBits]
-            simp only [hCond, ↓reduceIte, hDiv, Except.ok.injEq] at h4
-            subst h4
-            exact EvalValSem.ofRaw (.intLit _)
+            cases op with
+            | div =>
+              have hDiv : IntVal.div? ⟨ty, lv⟩ ⟨ty, rv⟩ =
+                  some ⟨ty, evalBitVecDivOp .div ty lv rv⟩ := by
+                simp [evalBitVecDivOp, IntVal.div?, IntVal.castBits]
+              simp only [hCond, ↓reduceIte, hDiv, Except.ok.injEq] at h4
+              subst h4
+              exact EvalValSem.ofRaw (.intLit _)
+            | rem =>
+              have hRem : IntVal.rem? ⟨ty, lv⟩ ⟨ty, rv⟩ =
+                  some ⟨ty, evalBitVecDivOp .rem ty lv rv⟩ := by
+                simp [evalBitVecDivOp, IntVal.rem?, IntVal.castBits]
+              simp only [hCond, ↓reduceIte, hRem, Except.ok.injEq] at h4
+              subst h4
+              exact EvalValSem.ofRaw (.intLit _)
           | _ =>
             cases h4
             obtain ⟨_, _, hRL, hTL, hVL⟩ := hEL

@@ -249,11 +249,12 @@ public inductive HasType (fuel : Nat) (prog : CProgram) (bound : Nat) :
       (v : IntVal) :
     HasType fuel prog bound stage allowCap ctx (.intLit v) (.intTy v.ty)
   | primWrapping {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
-      (ty : IntType) {left right : Term} :
+      {op : CoreBinOp} (ty : IntType) {left right : Term} :
+    IsIntBinOp op →
     HasType fuel prog bound stage allowCap ctx left (.intTy ty) →
     HasType fuel prog bound stage allowCap ctx right (.intTy ty) →
     HasType fuel prog bound stage allowCap ctx
-      (.primBin .wrappingAdd ty left right) (.intTy ty)
+      (.primBin op ty left right) (.intTy ty)
   | primCmp {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
       {op : CoreBinOp} (ty : IntType) {left right : Term} :
     IsCmpBinOp op →
@@ -332,7 +333,8 @@ public inductive HasType (fuel : Nat) (prog : CProgram) (bound : Nat) :
     HasType fuel prog bound .erased false ctx p (.isTrue (.boolLit false)) →
     HasType fuel prog bound .erased allowCap ctx (.falseElim p) .neverTy
   | divUnchecked {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
-      (ty : IntType) {l r nz noOv : Term} {lVal rVal : Val} :
+      (op : CoreDivOp) (ty : IntType) {l r nz noOv : Term}
+      {lVal rVal : Val} :
     HasType fuel prog bound stage allowCap ctx l (.intTy ty) →
     HasType fuel prog bound stage allowCap ctx r (.intTy ty) →
     eval fuel prog ctx.env l = .ok lVal →
@@ -342,7 +344,7 @@ public inductive HasType (fuel : Nat) (prog : CProgram) (bound : Nat) :
     HasType fuel prog bound .erased false ctx noOv
       (.isTrue (divNoOvVal ty lVal rVal)) →
     HasType fuel prog bound stage allowCap ctx
-      (.divUnchecked ty l r nz noOv) (.intTy ty)
+      (.divUnchecked op ty l r nz noOv) (.intTy ty)
   | conv {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
       {t : Term} {actual expected : Val} :
     HasType fuel prog bound stage allowCap ctx t actual →
@@ -766,7 +768,12 @@ mutual
       unpack_unit hOk => hL
       unpack_unit hOk => hR
       cases op <;> simp only [Except.ok.injEq] at hOk <;> subst hOk
-      · exact .primWrapping ty (checkTerm_sound hL) (checkTerm_sound hR)
+      · exact .primWrapping ty (by constructor)
+          (checkTerm_sound hL) (checkTerm_sound hR)
+      · exact .primWrapping ty (by constructor)
+          (checkTerm_sound hL) (checkTerm_sound hR)
+      · exact .primWrapping ty (by constructor)
+          (checkTerm_sound hL) (checkTerm_sound hR)
       · exact .primCmp ty (by constructor)
           (checkTerm_sound hL) (checkTerm_sound hR)
       · exact .primCmp ty (by constructor)
@@ -846,7 +853,7 @@ mutual
       subst hTerm; erased_only hOk
       unpack_unit hOk => hP
       finish_ok hOk (.falseElim (checkTerm_sound hP))
-    | .divUnchecked ty l r nz noOv =>
+    | .divUnchecked op ty l r nz noOv =>
       subst hTerm
       unfold inferTerm at hOk
       unpack_unit hOk => hL
@@ -855,7 +862,7 @@ mutual
       unpack_bind hOk => rVal, hREv
       unpack_unit hOk => hNz
       unpack_unit hOk => hNoOv
-      finish_ok hOk (.divUnchecked ty (checkTerm_sound hL)
+      finish_ok hOk (.divUnchecked op ty (checkTerm_sound hL)
         (checkTerm_sound hR) hLEv hREv (checkTerm_sound hNz)
         (checkTerm_sound hNoOv))
   termination_by (termSize t, (0 : Nat))
@@ -1138,8 +1145,11 @@ private theorem hasType_pure_aux {fuel : Nat} {prog : CProgram} {bound : Nat}
     refine .letIn (ihTy rfl) (ihVal ?_) (ihBody hPure); split <;> simp [hPure]
   | letProp _ _ _ _ _ ihTy ihVal ihBody =>
     exact .letIn (ihTy rfl) (ihVal rfl) (ihBody hPure)
-  | primWrapping ty _ _ ihL ihR =>
-    exact .primBin .wrappingAdd ty (ihL hPure) (ihR hPure)
+  | primWrapping ty hOp _ _ ihL ihR =>
+    cases hOp
+    · exact .primBin .wrappingAdd ty (ihL hPure) (ihR hPure)
+    · exact .primBin .wrappingSub ty (ihL hPure) (ihR hPure)
+    · exact .primBin .wrappingMul ty (ihL hPure) (ihR hPure)
   | primCmp ty hOp _ _ ihL ihR =>
     cases hOp
     · exact .primBin .eq ty (ihL hPure) (ihR hPure)
@@ -1157,8 +1167,8 @@ private theorem hasType_pure_aux {fuel : Nat} {prog : CProgram} {bound : Nat}
   | lower _ ihV => exact .lower (ihV hPure)
   | isTrue _ ihC => exact .isTrue (ihC rfl)
   | falseElim _ ihP => exact .falseElim (ihP rfl)
-  | divUnchecked ty _ _ _ _ _ _ ihL ihR ihNz ihNoOv =>
-    exact .divUnchecked ty (ihL hPure) (ihR hPure) (ihNz rfl) (ihNoOv rfl)
+  | divUnchecked op ty _ _ _ _ _ _ ihL ihR ihNz ihNoOv =>
+    exact .divUnchecked op ty (ihL hPure) (ihR hPure) (ihNz rfl) (ihNoOv rfl)
   | conv _ _ ih => exact ih hPure
   | _ =>
     first
@@ -1280,8 +1290,8 @@ public theorem hasType_fuel_mono {f1 f2 : Nat} {prog : CProgram}
   | snd _ hM hPE hF hCl ihP =>
     exact .snd ihP hM (eval_fuel_mono hle hPE) hF
       (applyClosure_fuel_mono hle hCl)
-  | divUnchecked ty _ _ hLE hRE _ _ ihL ihR ihNz ihNoOv =>
-    exact .divUnchecked ty ihL ihR (eval_fuel_mono hle hLE)
+  | divUnchecked op ty _ _ hLE hRE _ _ ihL ihR ihNz ihNoOv =>
+    exact .divUnchecked op ty ihL ihR (eval_fuel_mono hle hLE)
       (eval_fuel_mono hle hRE) ihNz ihNoOv
   | conv _ hConv ih => exact .conv ih (conv_fuel_mono hle hConv)
   | _ => constructor! <;> assumption

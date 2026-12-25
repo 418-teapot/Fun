@@ -7,7 +7,8 @@
 // CHECK-SAME: (>= (var x) (num 20))) (bool true)
 // CHECK-SAME: (if (<= (var x) (num 15)) (bool false) (bool true)))){{$}}
 // CHECK-NEXT: {{^}}  (fun main () (var u64)
-// CHECK-SAME: (+ (+ (num 1) (/ (/ (num 2) (num 3)) (num 4))) (num 5))){{$}}
+// CHECK-SAME: (- (- (+ (num 1) (% (/ (* (num 2) (num 3)) (num 4)) (num 5)))
+// CHECK-SAME: (num 6)) (num 7))){{$}}
 // CHECK-NEXT: {{^}}){{$}}
 // CHECK-NOT: {{.}}
 
@@ -24,5 +25,5 @@ fun check(x: u64) -> bool {
 // header comment
 fun main() -> u64 {
   // inline
-  1 + 2 / 3 / 4 + 5
+  1 + 2 * 3 / 4 % 5 - 6 - 7
 }

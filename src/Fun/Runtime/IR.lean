@@ -8,7 +8,10 @@ open Fun.Common
 
 public inductive RBinOp where
   | wrappingAdd
+  | wrappingSub
+  | wrappingMul
   | divUnchecked
+  | remUnchecked
   | eq
   | ne
   | lt
@@ -19,7 +22,10 @@ namespace RBinOp
 
 @[expose] public def dump : RBinOp -> String
   | .wrappingAdd  => "wrapping_add"
+  | .wrappingSub  => "wrapping_sub"
+  | .wrappingMul  => "wrapping_mul"
   | .divUnchecked => "div_unchecked"
+  | .remUnchecked => "rem_unchecked"
   | .eq           => "eq"
   | .ne           => "ne"
   | .lt           => "lt"

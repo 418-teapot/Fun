@@ -125,8 +125,8 @@ private def cmpOpOfKind : TokenKind -> Option BinOp
 
 private inductive Prec where
   | unary
-  | div
-  | add
+  | mul
+  | sum
   | cmp
   | and
   | or
@@ -134,8 +134,8 @@ private inductive Prec where
 
 private def Prec.rank : Prec -> Nat
   | .unary => 0
-  | .div   => 1
-  | .add   => 2
+  | .mul   => 1
+  | .sum   => 2
   | .cmp   => 3
   | .and   => 4
   | .or    => 5
@@ -143,9 +143,9 @@ private def Prec.rank : Prec -> Nat
 private def Prec.next : Prec -> Prec
   | .or    => .and
   | .and   => .cmp
-  | .cmp   => .add
-  | .add   => .div
-  | .div   => .unary
+  | .cmp   => .sum
+  | .sum   => .mul
+  | .mul   => .unary
   | .unary => .unary
 
 private theorem Prec.next_rank_lt {lvl : Prec}
@@ -155,11 +155,14 @@ private theorem Prec.next_rank_lt {lvl : Prec}
 
 private def binOpForLevel (lvl : Prec) (k : TokenKind) : Option BinOp :=
   match lvl, k with
-  | .or,  .orOr   => some .or
-  | .and, .andAnd => some .and
-  | .add, .plus   => some .add
-  | .div, .slash  => some .div
-  | _,    _       => none
+  | .or,  .orOr    => some .or
+  | .and, .andAnd  => some .and
+  | .sum, .plus    => some .add
+  | .sum, .minus   => some .sub
+  | .mul, .star    => some .mul
+  | .mul, .slash   => some .div
+  | .mul, .percent => some .rem
+  | _,    _        => none
 
 private def parseCommaListTail {A : Type} (tokens : Array Token) (start : Nat)
     (pos : Nat) (hStart : start <= pos) (hPos : pos <= tokens.size)
@@ -220,10 +223,10 @@ mutual
     if hU : lvl == .unary then
       parseUnary tokens pos hPos
     else if hC : lvl == .cmp then
-      let first <- parsePrec tokens pos hPos .add
+      let first <- parsePrec tokens pos hPos .sum
       match consumeMap? tokens first.next cmpOpOfKind with
       | some op =>
-        let rhs <- parsePrec tokens op.next op.hBnd .add
+        let rhs <- parsePrec tokens op.next op.hBnd .sum
         let nextTok := peekAt tokens rhs.next
         if (cmpOpOfKind nextTok.kind).isSome then
           .error (FunError.parse nextTok.loc

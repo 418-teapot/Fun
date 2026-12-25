@@ -8,7 +8,10 @@ open Fun.Common
 
 public inductive BinOp where
   | add
+  | sub
+  | mul
   | div
+  | rem
   | eq
   | ne
   | lt
@@ -23,7 +26,10 @@ namespace BinOp
 
 @[expose] public def dump : BinOp -> String
   | .add => "+"
+  | .sub => "-"
+  | .mul => "*"
   | .div => "/"
+  | .rem => "%"
   | .eq  => "=="
   | .ne  => "!="
   | .lt  => "<"
