@@ -1,6 +1,10 @@
 module
 
+public import Fun.Common.Int
+
 namespace Fun.Runtime
+
+open Fun.Common
 
 public inductive RBinOp where
   | wrappingAdd
@@ -47,7 +51,7 @@ end Trap
 /-- Untyped Runtime IR expressions (0-multiplicity terms erased,
     de Bruijn indexed). -/
 public inductive RExpr where
-  | num   (value : BitVec 64)
+  | int   (value : IntVal)
   | bool  (value : Bool)
   | unit
   | trap  (reason : Trap)
@@ -66,7 +70,7 @@ namespace RExpr
 
 mutual
   public def dump : RExpr -> String
-    | .num v => s!"(num {v.toNat})"
+    | .int v => s!"(int {v.ty.name} {v.toDecimalString})"
     | .bool b => s!"(bool {b})"
     | .unit => "(unit)"
     | .trap reason => s!"(trap {reason.dump})"
@@ -120,7 +124,7 @@ public def dump (p : RProgram) : String :=
 end RProgram
 
 public inductive Value where
-  | u64  (v : BitVec 64)
+  | int  (value : IntVal)
   | bool (v : Bool)
   | unit
   | pair (fst snd : Value)
@@ -129,7 +133,7 @@ public inductive Value where
 namespace Value
 
 @[expose] public def showValue : Value -> String
-  | .u64 v => s!"Value.u64 {v.toNat}"
+  | .int v => s!"Value.{v.ty.name} {v.toDecimalString}"
   | .bool b => s!"Value.bool {b}"
   | .unit => "Value.unit"
   | .pair a b => s!"Value.pair ({showValue a}, {showValue b})"

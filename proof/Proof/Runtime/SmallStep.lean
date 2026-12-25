@@ -4,6 +4,7 @@ public import Fun.Runtime.IR
 
 namespace Proof.Runtime
 
+open Fun.Common
 open Fun.Runtime
 
 public inductive Frame where
@@ -29,8 +30,8 @@ public inductive State where
 /-- Independent CEK small-step spec with explicit frames: strict
     left-to-right, no fallback rules, `trapBubble` propagates all `Trap`s. -/
 public inductive Step (prog : RProgram) : State → State → Prop where
-  | num {env : List Value} {v : BitVec 64} {k : List Frame} :
-    Step prog (.eval env (.num v) k) (.ret (.u64 v) k)
+  | int {env : List Value} {v : IntVal} {k : List Frame} :
+    Step prog (.eval env (.int v) k) (.ret (.int v) k)
   | bool {env : List Value} {b : Bool} {k : List Frame} :
     Step prog (.eval env (.bool b) k) (.ret (.bool b) k)
   | unit {env : List Value} {k : List Frame} :
@@ -65,28 +66,44 @@ public inductive Step (prog : RProgram) : State → State → Prop where
       {k : List Frame} :
     Step prog (.ret lv (.binLeft op env r :: k))
       (.eval env r (.binRight op lv :: k))
-  | retBinWrappingAdd {a b : BitVec 64} {k : List Frame} :
-    Step prog (.ret (.u64 b) (.binRight .wrappingAdd (.u64 a) :: k))
-      (.ret (.u64 (a + b)) k)
-  | retBinDivUncheckedOk {a b : BitVec 64} {k : List Frame} :
-    b ≠ 0 →
-    Step prog (.ret (.u64 b) (.binRight .divUnchecked (.u64 a) :: k))
-      (.ret (.u64 (a / b)) k)
-  | retBinDivUncheckedZero {a : BitVec 64} {k : List Frame} :
-    Step prog (.ret (.u64 0) (.binRight .divUnchecked (.u64 a) :: k))
+  | retBinWrappingAdd {a b res : IntVal} {k : List Frame} :
+    a.wrappingAdd? b = some res →
+    Step prog (.ret (.int b) (.binRight .wrappingAdd (.int a) :: k))
+      (.ret (.int res) k)
+  | retBinDivUncheckedOk {a b res : IntVal} {k : List Frame} :
+    a.ty = b.ty →
+    ¬ b.isZero = true →
+    ¬ IntVal.isDivOverflow a b = true →
+    a.div? b = some res →
+    Step prog (.ret (.int b) (.binRight .divUnchecked (.int a) :: k))
+      (.ret (.int res) k)
+  | retBinDivUncheckedZero {a b : IntVal} {k : List Frame} :
+    a.ty = b.ty →
+    b.isZero = true →
+    Step prog (.ret (.int b) (.binRight .divUnchecked (.int a) :: k))
       (.trap .divideByZero k)
-  | retBinEq {a b : BitVec 64} {k : List Frame} :
-    Step prog (.ret (.u64 b) (.binRight .eq (.u64 a) :: k))
-      (.ret (.bool (a == b)) k)
-  | retBinNe {a b : BitVec 64} {k : List Frame} :
-    Step prog (.ret (.u64 b) (.binRight .ne (.u64 a) :: k))
-      (.ret (.bool (a != b)) k)
-  | retBinLt {a b : BitVec 64} {k : List Frame} :
-    Step prog (.ret (.u64 b) (.binRight .lt (.u64 a) :: k))
-      (.ret (.bool (BitVec.ult a b)) k)
-  | retBinLe {a b : BitVec 64} {k : List Frame} :
-    Step prog (.ret (.u64 b) (.binRight .le (.u64 a) :: k))
-      (.ret (.bool (BitVec.ule a b)) k)
+  | retBinDivUncheckedOverflow {a b : IntVal} {k : List Frame} :
+    a.ty = b.ty →
+    ¬ b.isZero = true →
+    IntVal.isDivOverflow a b = true →
+    Step prog (.ret (.int b) (.binRight .divUnchecked (.int a) :: k))
+      (.trap .overflow k)
+  | retBinEq {a b : IntVal} {res : Bool} {k : List Frame} :
+    a.eq? b = some res →
+    Step prog (.ret (.int b) (.binRight .eq (.int a) :: k))
+      (.ret (.bool res) k)
+  | retBinNe {a b : IntVal} {res : Bool} {k : List Frame} :
+    a.ne? b = some res →
+    Step prog (.ret (.int b) (.binRight .ne (.int a) :: k))
+      (.ret (.bool res) k)
+  | retBinLt {a b : IntVal} {res : Bool} {k : List Frame} :
+    a.lt? b = some res →
+    Step prog (.ret (.int b) (.binRight .lt (.int a) :: k))
+      (.ret (.bool res) k)
+  | retBinLe {a b : IntVal} {res : Bool} {k : List Frame} :
+    a.le? b = some res →
+    Step prog (.ret (.int b) (.binRight .le (.int a) :: k))
+      (.ret (.bool res) k)
   | callEmpty {env : List Value} {targetId : Nat} {k : List Frame}
       (h : targetId < prog.funcs.size) :
     (prog.funcs[targetId]).arity = 0 →
@@ -156,12 +173,42 @@ public theorem step_deterministic {prog : RProgram} {s s1 s2 : State}
     rw [hv1] at hv2
     cases hv2
     rfl
-  case retBinDivUncheckedOk.retBinDivUncheckedZero =>
-    rename_i hb
-    exact False.elim (hb rfl)
-  case retBinDivUncheckedZero.retBinDivUncheckedOk =>
-    rename_i hb
-    exact False.elim (hb rfl)
+  case retBinWrappingAdd.retBinWrappingAdd =>
+    rename_i hA _ hB
+    rw [hA] at hB
+    cases hB
+    rfl
+  case retBinDivUncheckedOk.retBinDivUncheckedOk =>
+    rename_i hRes1 _ _ _ _ hRes2
+    rw [hRes1] at hRes2
+    cases hRes2
+    rfl
+  case retBinDivUncheckedOk.retBinDivUncheckedZero => contradiction
+  case retBinDivUncheckedOk.retBinDivUncheckedOverflow => contradiction
+  case retBinDivUncheckedZero.retBinDivUncheckedOk => contradiction
+  case retBinDivUncheckedZero.retBinDivUncheckedOverflow => contradiction
+  case retBinDivUncheckedOverflow.retBinDivUncheckedOk => contradiction
+  case retBinDivUncheckedOverflow.retBinDivUncheckedZero => contradiction
+  case retBinEq.retBinEq =>
+    rename_i hA _ hB
+    rw [hA] at hB
+    cases hB
+    rfl
+  case retBinNe.retBinNe =>
+    rename_i hA _ hB
+    rw [hA] at hB
+    cases hB
+    rfl
+  case retBinLt.retBinLt =>
+    rename_i hA _ hB
+    rw [hA] at hB
+    cases hB
+    rfl
+  case retBinLe.retBinLe =>
+    rename_i hA _ hB
+    rw [hA] at hB
+    cases hB
+    rfl
 
 public theorem finalState_irreducible {prog : RProgram}
     {res : Except Trap Value} {s' : State} :

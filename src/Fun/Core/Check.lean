@@ -56,9 +56,9 @@ mutual
         .ok (.space (lvl + 1))
     | .cap =>
       .error (.typeError "Cap is a sort, not a term")
-    | .u64Ty =>
+    | .intTy _ =>
       if stage != .erased then
-        .error (.typeError "u64 type not allowed at runtime")
+        .error (.typeError "int type not allowed at runtime")
       else
         .ok (.space 0)
     | .unitTy =>
@@ -246,12 +246,12 @@ mutual
     | .letIn mult ty val body => do
       let ctx' <- checkLetHeader fuel prog bound stage allowCap ctx mult ty val
       inferTerm fuel prog bound stage allowCap ctx' body
-    | .u64Lit _ => .ok .u64Ty
-    | .primBin op left right => do
-      checkTerm fuel prog bound stage allowCap ctx left .u64Ty
-      checkTerm fuel prog bound stage allowCap ctx right .u64Ty
+    | .intLit v => .ok (.intTy v.ty)
+    | .primBin op ty left right => do
+      checkTerm fuel prog bound stage allowCap ctx left (.intTy ty)
+      checkTerm fuel prog bound stage allowCap ctx right (.intTy ty)
       match op with
-      | .wrappingAdd => .ok .u64Ty
+      | .wrappingAdd => .ok (.intTy ty)
       | .eq | .ne | .lt | .le => .ok .boolTy
     | .sigma m1 m2 a b =>
       if stage != .erased then
@@ -330,12 +330,23 @@ mutual
         .error (.typeError "trueIntro not allowed at runtime")
       else
         .ok (.isTrue (.boolLit true))
-    | .divUnchecked l r p => do
-      checkTerm fuel prog bound stage allowCap ctx l .u64Ty
-      checkTerm fuel prog bound stage allowCap ctx r .u64Ty
+    | .falseElim p =>
+      if stage != .erased then
+        .error (.typeError "falseElim not allowed at runtime")
+      else do
+        checkTerm fuel prog bound .erased false ctx p
+          (.isTrue (.boolLit false))
+        .ok .neverTy
+    | .divUnchecked ty l r nzProof noOvProof => do
+      checkTerm fuel prog bound stage allowCap ctx l (.intTy ty)
+      checkTerm fuel prog bound stage allowCap ctx r (.intTy ty)
+      let lVal <- eval fuel prog ctx.env l
       let rVal <- eval fuel prog ctx.env r
-      checkTerm fuel prog bound .erased false ctx p (.isTrue (neZeroVal rVal))
-      .ok .u64Ty
+      checkTerm fuel prog bound .erased false ctx nzProof
+        (.isTrue (neZeroVal ty rVal))
+      checkTerm fuel prog bound .erased false ctx noOvProof
+        (.isTrue (divNoOvVal ty lVal rVal))
+      .ok (.intTy ty)
   termination_by (termSize t, (0 : Nat))
   decreasing_by
     all_goals
@@ -485,9 +496,9 @@ end
     | .space 0 => do
       let retVal <- eval fuel prog ctx.env d.retTy
       if idx == prog.mainId then do
-        let isU64 <- conv fuel prog ctx.tyEnv (.space 0) retVal .u64Ty
-        if !isU64 then
-          .error (.typeError "main return type must be u64")
+        match retVal with
+        | .intTy _ => .ok ()
+        | _ => .error (.typeError "main return type must be an integer type")
       checkTerm fuel prog idx .runtime (d.piKind == .cap) ctx d.body retVal
     | _ => .error (.typeError "return type must be in Type 0")
 

@@ -34,7 +34,7 @@ mutual
       | 0 => "<term>"
       | fuel + 1 =>
         s!"({formatNeutral fuel ctx fn} {formatValAux fuel ctx arg})"
-    | .primBin op l r =>
+    | .primBin op _ l r =>
       let opName := coreBinOpName op
       match fuel with
       | 0 => opName
@@ -70,20 +70,21 @@ mutual
       match fuel with
       | 0 => "lower"
       | fuel + 1 => s!"(lower {formatNeutral fuel ctx v})"
-    | .divUnchecked l r _ =>
+    | .divUnchecked _ l r _ _ =>
       match fuel with
       | 0 => "div_unchecked"
       | fuel + 1 =>
         let lStr := formatValAux fuel ctx l
         let rStr := formatValAux fuel ctx r
         s!"(div_unchecked {lStr} {rStr})"
+    | .falseElim _ => "false_elim"
   termination_by fuel
 
   private def formatValAux (fuel : Nat) (ctx : ElabCtx) : Val -> String
     | .space 0 => "Type"
     | .space n => s!"Space {n}"
     | .cap => "Cap"
-    | .u64Ty => "u64"
+    | .intTy ty => ty.name
     | .unitTy => "unit"
     | .unitLit => "()"
     | .boolTy => "bool"
@@ -96,7 +97,7 @@ mutual
       | none => s!"Cap#{id}"
     | .pi _ _ _ _ => "<pi>"
     | .lam _ => "<lam>"
-    | .u64Lit n => s!"{n.toNat}"
+    | .intLit v => v.toDecimalString
     | .sigma m1 m2 fstTy sndCl =>
       match fuel with
       | 0 => "<sigma>"

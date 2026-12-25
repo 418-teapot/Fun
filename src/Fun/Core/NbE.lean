@@ -4,13 +4,15 @@ public import Fun.Core.Syntax
 
 namespace Fun.Core
 
+open Fun.Common
+
 mutual
   /-- NbE semantic domain using de Bruijn levels (`0` is the outermost
       binder) to avoid shifting during `quote` and `conv`. -/
   public inductive Val where
     | space   (lvl : Nat)
     | cap
-    | u64Ty
+    | intTy   (ty : IntType)
     | unitTy
     | unitLit
     | boolTy
@@ -19,7 +21,7 @@ mutual
     | capRef  (capId : Nat)
     | pi      (kind : PiKind) (mult : Mult) (dom : Val) (cod : Closure)
     | lam     (body : Closure)
-    | u64Lit  (value : BitVec 64)
+    | intLit  (value : IntVal)
     | sigma   (m1 m2 : Mult) (fstTy : Val) (sndTy : Closure)
     | pair    (m1 m2 : Mult) (fst snd : Val)
     | liftTy  (delta : Nat) (ty : Val)
@@ -34,7 +36,7 @@ mutual
     | var          (lvl : Nat)
     | defRef       (id : Nat)
     | app          (fn : Neutral) (arg : Val)
-    | primBin      (op : CoreBinOp) (left right : Val)
+    | primBin      (op : CoreBinOp) (ty : IntType) (left right : Val)
     | unitRec      (motive : Closure) (scrutinee : Neutral) (body : Val)
     | boolRec      (motive : Closure) (scrutinee : Neutral)
         (thenBranch elseBranch : Closure)
@@ -43,7 +45,8 @@ mutual
     | fst          (m1 m2 : Mult) (pair : Neutral)
     | snd          (m1 m2 : Mult) (pair : Neutral)
     | lower        (val : Neutral)
-    | divUnchecked (left right proof : Val)
+    | falseElim    (proof : Val)
+    | divUnchecked (ty : IntType) (left right nzProof noOvProof : Val)
     deriving Repr
 
   public structure Closure where
@@ -75,10 +78,10 @@ public def defaultFuel : Nat := 100000
 
 @[expose] public def boolNotVal : Val -> Val
   | .boolLit b => .boolLit (!b)
-  | .neu (.primBin .eq l r) => .neu (.primBin .ne l r)
-  | .neu (.primBin .ne l r) => .neu (.primBin .eq l r)
-  | .neu (.primBin .lt l r) => .neu (.primBin .le r l)
-  | .neu (.primBin .le l r) => .neu (.primBin .lt r l)
+  | .neu (.primBin .eq ty l r) => .neu (.primBin .ne ty l r)
+  | .neu (.primBin .ne ty l r) => .neu (.primBin .eq ty l r)
+  | .neu (.primBin .lt ty l r) => .neu (.primBin .le ty r l)
+  | .neu (.primBin .le ty l r) => .neu (.primBin .lt ty r l)
   | .neu (.boolRec { env := _, body := .boolTy } s
       { env := _, body := .boolLit false }
       { env := _, body := .boolLit true }) => .neu s
@@ -88,9 +91,34 @@ public def defaultFuel : Nat := 100000
       { env := [], body := .boolLit true })
   | v => v
 
-@[expose] public def neZeroVal : Val -> Val
-  | .u64Lit n => .boolLit (n != 0)
-  | v => .neu (.primBin .ne v (.u64Lit 0))
+@[expose] public def neIntVal (ty : IntType) (v : Val) (c : IntVal) : Val :=
+  match v with
+  | .intLit n =>
+    match IntVal.ne? n c with
+    | some b => .boolLit b
+    | none => .neu (.primBin .ne ty (.intLit n) (.intLit c))
+  | _ => .neu (.primBin .ne ty v (.intLit c))
+
+@[expose] public def neZeroVal (ty : IntType) (v : Val) : Val :=
+  neIntVal ty v (IntVal.zero ty)
+
+@[expose] public def divNoOvVal (ty : IntType) (lVal rVal : Val) : Val :=
+  if !ty.signed then
+    .boolLit true
+  else
+    let lNeMin := neIntVal ty lVal (IntVal.minVal ty)
+    let rNeNegOne := neIntVal ty rVal (IntVal.negOne ty)
+    match rNeNegOne, lNeMin with
+    | .boolLit true, _ => .boolLit true
+    | _, .boolLit true => .boolLit true
+    | .boolLit false, v => v
+    | v, .boolLit false => v
+    | _, .neu n =>
+      .neu (.boolRec { env := [], body := .boolTy } n
+        { env := [], body := .boolLit true }
+        { env := [rVal],
+          body := .primBin .ne ty (.var 1) (.intLit (IntVal.negOne ty)) })
+    | _, _ => .boolLit false
 
 /-- Path premise bound in a `boolRec` branch; falls back to trivial `true`
     when the scrutinee may touch capabilities, preserving `isTrue` purity. -/
@@ -109,9 +137,39 @@ public def defaultFuel : Nat := 100000
   else
     none
 
-@[expose] public def coreBinOpValTy : CoreBinOp -> Val
+@[expose] public def coreBinOpValTy (ty : IntType) : CoreBinOp -> Val
   | .eq | .ne | .lt | .le => .boolTy
-  | _ => .u64Ty
+  | _ => .intTy ty
+
+@[expose] public def evalPrimBin (op : CoreBinOp) (ty : IntType)
+    (lv rv : Val) : Val :=
+  match lv, rv with
+  | .intLit a, .intLit b =>
+    if a.ty == ty && b.ty == ty then
+      match op with
+      | .wrappingAdd =>
+        match IntVal.wrappingAdd? a b with
+        | some res => .intLit res
+        | none => .neu (.primBin op ty lv rv)
+      | .eq =>
+        match IntVal.eq? a b with
+        | some res => .boolLit res
+        | none => .neu (.primBin op ty lv rv)
+      | .ne =>
+        match IntVal.ne? a b with
+        | some res => .boolLit res
+        | none => .neu (.primBin op ty lv rv)
+      | .lt =>
+        match IntVal.lt? a b with
+        | some res => .boolLit res
+        | none => .neu (.primBin op ty lv rv)
+      | .le =>
+        match IntVal.le? a b with
+        | some res => .boolLit res
+        | none => .neu (.primBin op ty lv rv)
+    else
+      .neu (.primBin op ty lv rv)
+  | _, _ => .neu (.primBin op ty lv rv)
 
 mutual
   @[expose] public def applyClosure (fuel : Nat) (prog : CProgram)
@@ -141,7 +199,7 @@ mutual
       match t with
       | .space lvl => .ok (.space lvl)
       | .cap => .ok .cap
-      | .u64Ty => .ok .u64Ty
+      | .intTy ty => .ok (.intTy ty)
       | .unitTy => .ok .unitTy
       | .unitLit => .ok .unitLit
       | .unitRec motive scrut body => do
@@ -203,17 +261,11 @@ mutual
       | .letIn _ _ val body => do
         let v <- eval fuel prog env val
         eval fuel prog (v :: env) body
-      | .u64Lit value => .ok (.u64Lit value)
-      | .primBin op left right => do
+      | .intLit value => .ok (.intLit value)
+      | .primBin op ty left right => do
         let lv <- eval fuel prog env left
         let rv <- eval fuel prog env right
-        match op, lv, rv with
-        | .wrappingAdd, .u64Lit a, .u64Lit b => .ok (.u64Lit (a + b))
-        | .eq, .u64Lit a, .u64Lit b => .ok (.boolLit (a == b))
-        | .ne, .u64Lit a, .u64Lit b => .ok (.boolLit (a != b))
-        | .lt, .u64Lit a, .u64Lit b => .ok (.boolLit (BitVec.ult a b))
-        | .le, .u64Lit a, .u64Lit b => .ok (.boolLit (BitVec.ule a b))
-        | _, _, _ => .ok (.neu (.primBin op lv rv))
+        .ok (evalPrimBin op ty lv rv)
       | .sigma m1 m2 fstTy sndTy => do
         let fv <- eval fuel prog env fstTy
         .ok (.sigma m1 m2 fv { env := env, body := sndTy })
@@ -241,15 +293,24 @@ mutual
         let cv <- eval fuel prog env c
         .ok (.isTrue cv)
       | .trueIntro => .ok .trueIntro
-      | .divUnchecked l r p => do
+      | .falseElim p => do
+        let pv <- eval fuel prog env p
+        .ok (.neu (.falseElim pv))
+      | .divUnchecked ty l r nzProof noOvProof => do
         let lv <- eval fuel prog env l
         let rv <- eval fuel prog env r
-        let pv <- eval fuel prog env p
+        let nzv <- eval fuel prog env nzProof
+        let novv <- eval fuel prog env noOvProof
         match lv, rv with
-        | .u64Lit a, .u64Lit b =>
-          if b != 0 then .ok (.u64Lit (a / b))
-          else .ok (.neu (.divUnchecked lv rv pv))
-        | _, _ => .ok (.neu (.divUnchecked lv rv pv))
+        | .intLit a, .intLit b =>
+          if a.ty == ty && b.ty == ty && !b.isZero &&
+              !IntVal.isDivOverflow a b then
+            match IntVal.div? a b with
+            | some q => .ok (.intLit q)
+            | none => .ok (.neu (.divUnchecked ty lv rv nzv novv))
+          else
+            .ok (.neu (.divUnchecked ty lv rv nzv novv))
+        | _, _ => .ok (.neu (.divUnchecked ty lv rv nzv novv))
   termination_by (fuel, (0 : Nat))
 end
 
@@ -264,7 +325,7 @@ mutual
       match v with
       | .space n => .ok (.space n)
       | .cap => .ok .cap
-      | .u64Ty => .ok .u64Ty
+      | .intTy ty => .ok (.intTy ty)
       | .unitTy => .ok .unitTy
       | .unitLit => .ok .unitLit
       | .boolTy => .ok .boolTy
@@ -280,7 +341,7 @@ mutual
         let bodyVal <- applyClosure fuel prog cl (.neu (.var lvl))
         let qBody <- quote fuel prog (lvl + 1) bodyVal
         .ok (.lam qBody)
-      | .u64Lit value => .ok (.u64Lit value)
+      | .intLit value => .ok (.intLit value)
       | .sigma m1 m2 fstTy sndCl => do
         let qFst <- quote fuel prog lvl fstTy
         let sndVal <- applyClosure fuel prog sndCl (.neu (.var lvl))
@@ -318,10 +379,10 @@ mutual
         let qFn <- quoteNeutral fuel prog lvl fn
         let qArg <- quote fuel prog lvl arg
         .ok (.app qFn qArg)
-      | .primBin op left right => do
+      | .primBin op ty left right => do
         let qL <- quote fuel prog lvl left
         let qR <- quote fuel prog lvl right
-        .ok (.primBin op qL qR)
+        .ok (.primBin op ty qL qR)
       | .unitRec motive scrut body => do
         let mVal <- applyClosure fuel prog motive (.neu (.var lvl))
         let qMotive <- quote fuel prog (lvl + 1) mVal
@@ -355,11 +416,15 @@ mutual
       | .lower val => do
         let qVal <- quoteNeutral fuel prog lvl val
         .ok (.lower qVal)
-      | .divUnchecked l r p => do
+      | .falseElim p => do
+        let qp <- quote fuel prog lvl p
+        .ok (.falseElim qp)
+      | .divUnchecked ty l r nz noOv => do
         let qL <- quote fuel prog lvl l
         let qR <- quote fuel prog lvl r
-        let qP <- quote fuel prog lvl p
-        .ok (.divUnchecked qL qR qP)
+        let qNz <- quote fuel prog lvl nz
+        let qNoOv <- quote fuel prog lvl noOv
+        .ok (.divUnchecked ty qL qR qNz qNoOv)
   termination_by fuel
 end
 
@@ -399,14 +464,14 @@ mutual
         match v1, v2 with
         | .space l1, .space l2 => .ok (l1 == l2)
         | .cap, .cap => .ok true
-        | .u64Ty, .u64Ty => .ok true
+        | .intTy t1, .intTy t2 => .ok (t1 == t2)
         | .unitTy, .unitTy => .ok true
         | .unitLit, .unitLit => .ok true
         | .boolTy, .boolTy => .ok true
         | .boolLit b1, .boolLit b2 => .ok (b1 == b2)
         | .neverTy, .neverTy => .ok true
         | .capRef id1, .capRef id2 => .ok (id1 == id2)
-        | .u64Lit a, .u64Lit b => .ok (a == b)
+        | .intLit a, .intLit b => .ok (a == b)
         | .pi k1 m1 d1 c1, .pi k2 m2 d2 c2 =>
           if k1 != k2 || m1 != m2 then
             .ok false
@@ -491,15 +556,15 @@ mutual
             let resTy <- applyClosure fuel prog codCl a1
             .ok (some resTy)
         | some _ => .ok none
-      | .primBin op1 l1 r1, .primBin op2 l2 r2 =>
-        if op1 != op2 then .ok none
+      | .primBin op1 ty1 l1 r1, .primBin op2 ty2 l2 r2 =>
+        if op1 != op2 || ty1 != ty2 then .ok none
         else do
-          let lOk <- conv fuel prog tyEnv .u64Ty l1 l2
+          let lOk <- conv fuel prog tyEnv (.intTy ty1) l1 l2
           if !lOk then .ok none
           else do
-            let rOk <- conv fuel prog tyEnv .u64Ty r1 r2
+            let rOk <- conv fuel prog tyEnv (.intTy ty1) r1 r2
             if !rOk then .ok none
-            else .ok (some (coreBinOpValTy op1))
+            else .ok (some (coreBinOpValTy ty1 op1))
       | .unitRec m1 s1 b1, .unitRec m2 s2 b2 => do
         match <- convNeutral fuel prog tyEnv s1 s2 with
         | none => .ok none
@@ -578,16 +643,27 @@ mutual
         match <- convNeutral fuel prog tyEnv v1 v2 with
         | some (.liftTy _ innerTy) => .ok (some innerTy)
         | _ => .ok none
-      | .divUnchecked l1 r1 p1, .divUnchecked l2 r2 p2 => do
-        let lOk <- conv fuel prog tyEnv .u64Ty l1 l2
-        if !lOk then .ok none
+      | .falseElim p1, .falseElim p2 => do
+        let pOk <- conv fuel prog tyEnv (.isTrue (.boolLit false)) p1 p2
+        if !pOk then .ok none
+        else .ok (some .neverTy)
+      | .divUnchecked ty1 l1 r1 nz1 nov1, .divUnchecked ty2 l2 r2 nz2 nov2 =>
+        if ty1 != ty2 then .ok none
         else do
-          let rOk <- conv fuel prog tyEnv .u64Ty r1 r2
-          if !rOk then .ok none
+          let lOk <- conv fuel prog tyEnv (.intTy ty1) l1 l2
+          if !lOk then .ok none
           else do
-            let pOk <- conv fuel prog tyEnv (.isTrue (neZeroVal r1)) p1 p2
-            if !pOk then .ok none
-            else .ok (some .u64Ty)
+            let rOk <- conv fuel prog tyEnv (.intTy ty1) r1 r2
+            if !rOk then .ok none
+            else do
+              let nzOk <- conv fuel prog tyEnv (.isTrue (neZeroVal ty1 r1))
+                nz1 nz2
+              if !nzOk then .ok none
+              else do
+                let novOk <- conv fuel prog tyEnv
+                  (.isTrue (divNoOvVal ty1 l1 r1)) nov1 nov2
+                if !novOk then .ok none
+                else .ok (some (.intTy ty1))
       | _, _ => .ok none
   termination_by fuel
 end

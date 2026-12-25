@@ -21,12 +21,14 @@ public structure BuiltinType where
 
 public def preludeTypeVal : String -> Option BuiltinType
   | "Type"  => some { term := .space 0, ty := .space 1 }
-  | "u64"   => some { term := .u64Ty, ty := .space 0 }
   | "bool"  => some { term := .boolTy, ty := .space 0 }
   | "unit"  => some { term := .unitTy, ty := .space 0 }
   | "never" => some { term := .neverTy, ty := .space 0 }
   | "Trap"  => some { term := trapTyTerm, ty := .cap }
-  | _       => none
+  | name    =>
+    match Fun.Common.IntType.fromName name with
+    | some ty => some { term := .intTy ty, ty := .space 0 }
+    | none    => none
 
 public def preludeBinOp : String -> Option CoreBinOp
   | "wrapping_add" => some .wrappingAdd

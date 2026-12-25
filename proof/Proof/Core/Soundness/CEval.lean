@@ -5,6 +5,7 @@ public import Proof.Lower.Erase
 
 namespace Proof.Core
 
+open Fun.Common
 open Fun.Core
 open Fun.Lower
 open Fun.Runtime
@@ -17,8 +18,8 @@ open Proof.Runtime
 @[expose] public def termMaxSort : Term → Nat
   | .space lvl => lvl + 1
   | .prop => 1
-  | .cap | .u64Ty | .unitTy | .unitLit | .boolTy | .boolLit _
-  | .neverTy | .capRef _ | .u64Lit _ | .trueIntro => 0
+  | .cap | .intTy _ | .unitTy | .unitLit | .boolTy | .boolLit _
+  | .neverTy | .capRef _ | .intLit _ | .trueIntro => 0
   | .var _ | .defRef _ => 1
   | .unitRec m s b =>
     Nat.max 1 (Nat.max (termMaxSort m) (Nat.max (termMaxSort s) (termMaxSort
@@ -29,17 +30,18 @@ open Proof.Runtime
   | .neverRec m s => Nat.max 1 (Nat.max (termMaxSort m) (termMaxSort s))
   | .trapAbort _ c => termMaxSort c
   | .ann t ty => Nat.max 1 (Nat.max (termMaxSort t) (termMaxSort ty))
-  | .pi _ _ a b | .sigma _ _ a b | .pair _ _ a b | .primBin _ a b =>
+  | .pi _ _ a b | .sigma _ _ a b | .pair _ _ a b | .primBin _ _ a b =>
     Nat.max (termMaxSort a) (termMaxSort b)
   | .app a b => Nat.max 1 (Nat.max (termMaxSort a) (termMaxSort b))
-  | .lam b | .lift b | .isTrue b => termMaxSort b
+  | .lam b | .lift b | .isTrue b | .falseElim b => termMaxSort b
   | .fst _ _ b | .snd _ _ b | .lower b => Nat.max 1 (termMaxSort b)
   | .letIn _ ty v b =>
     Nat.max 1 (Nat.max (termMaxSort ty) (Nat.max (termMaxSort v) (termMaxSort
       b)))
   | .liftTy delta ty => delta + termMaxSort ty
-  | .divUnchecked l r p =>
-    Nat.max (termMaxSort l) (Nat.max (termMaxSort r) (termMaxSort p))
+  | .divUnchecked _ l r nz noOv =>
+    Nat.max (termMaxSort l)
+      (Nat.max (termMaxSort r) (Nat.max (termMaxSort nz) (termMaxSort noOv)))
 
 @[expose] public def defMaxSort (d : CDef) : Nat :=
   let paramMax := d.params.foldl (fun acc p => Nat.max acc (termMaxSort p.ty)) 0
@@ -57,7 +59,7 @@ mutual
   /-- Closed pure semantic value. -/
   public inductive CVal : Type 0 where
     | space     (lvl : Nat)
-    | u64Ty
+    | intTy     (ty : IntType)
     | unitTy
     | boolTy
     | neverTy
@@ -66,7 +68,7 @@ mutual
     | pi        (mult : Mult) (dom : CVal) (cod : CClosure)
     | sigma     (m1 m2 : Mult) (fstTy : CVal) (sndTy : CClosure)
     | liftTy    (delta : Nat) (ty : CVal)
-    | u64       (v : BitVec 64)
+    | intLit    (v : IntVal)
     | bool      (b : Bool)
     | unit
     | trueIntro
@@ -85,21 +87,81 @@ public theorem CClosure.env_mk (e : List CVal) (b : Term) :
 public theorem CClosure.body_mk (e : List CVal) (b : Term) :
     (CClosure.mk e b).body = b := by rfl
 
-/-- Evaluates a pure binary primitive on closed `BitVec 64` values. -/
-@[expose] public def evalPureCVal (op : CoreBinOp) (a b : BitVec 64) : CVal :=
+/-- Evaluates a pure binary primitive on closed `IntVal` values. -/
+@[expose] public def evalPureCVal (op : CoreBinOp) (a b : IntVal) : CVal :=
   match op with
-  | .wrappingAdd => .u64 (a + b)
-  | .eq          => .bool (a == b)
-  | .ne          => .bool (a != b)
-  | .lt          => .bool (BitVec.ult a b)
-  | .le          => .bool (BitVec.ule a b)
+  | .wrappingAdd =>
+    match a.wrappingAdd? b with
+    | some res => .intLit res
+    | none => .intLit a
+  | .eq =>
+    match a.eq? b with
+    | some res => .bool res
+    | none => .bool false
+  | .ne =>
+    match a.ne? b with
+    | some res => .bool res
+    | none => .bool false
+  | .lt =>
+    match a.lt? b with
+    | some res => .bool res
+    | none => .bool false
+  | .le =>
+    match a.le? b with
+    | some res => .bool res
+    | none => .bool false
+
+public theorem evalPureCVal_eq_iff_beq {a b : IntVal} (h : a.ty = b.ty) :
+    evalPureCVal .eq a b = .bool (a == b) := by
+  simp only [evalPureCVal, IntVal.eq?_eq_some h]
+  congr 1
+  apply Bool.eq_iff_iff.mpr
+  have hIff := IntVal.eq?_iff a b
+  rw [IntVal.eq?_eq_some h, Option.some.injEq] at hIff
+  simpa [beq_iff_eq] using hIff
+
+public theorem evalPureCVal_ne_iff_bne {a b : IntVal} (h : a.ty = b.ty) :
+    evalPureCVal .ne a b = .bool (a != b) := by
+  simp only [evalPureCVal, IntVal.ne?_eq_some h]
+  congr 1
+  apply Bool.eq_iff_iff.mpr
+  have hIff := IntVal.ne?_iff a b
+  rw [IntVal.ne?_eq_some h, Option.some.injEq] at hIff
+  simpa [bne_iff_ne, h] using hIff
+
+public theorem evalPureCVal_wrappingAdd_eq {a b res : IntVal}
+    (h : a.wrappingAdd? b = some res) :
+    evalPureCVal .wrappingAdd a b = .intLit res := by
+  simp [evalPureCVal, h]
+
+public theorem evalPureCVal_eq_eq {a b : IntVal} {res : Bool}
+    (h : a.eq? b = some res) :
+    evalPureCVal .eq a b = .bool res := by
+  simp [evalPureCVal, h]
+
+public theorem evalPureCVal_ne_eq {a b : IntVal} {res : Bool}
+    (h : a.ne? b = some res) :
+    evalPureCVal .ne a b = .bool res := by
+  simp [evalPureCVal, h]
+
+public theorem evalPureCVal_lt_eq {a b : IntVal} {res : Bool}
+    (h : a.lt? b = some res) :
+    evalPureCVal .lt a b = .bool res := by
+  simp [evalPureCVal, h]
+
+public theorem evalPureCVal_le_eq {a b : IntVal} {res : Bool}
+    (h : a.le? b = some res) :
+    evalPureCVal .le a b = .bool res := by
+  simp [evalPureCVal, h]
 
 /-- Closed big-step evaluation unfolding all pure definitions (opaque or
-    `#[unfold]`) and reducing `divUnchecked` only on non-zero divisors. -/
+    `#[unfold]`) and reducing `divUnchecked` only on non-zero, non-overflow
+    operands. -/
 public inductive CEval (prog : CProgram) : List CVal → Term → CVal → Prop where
   | space (env : List CVal) (lvl : Nat) :
     CEval prog env (.space lvl) (.space lvl)
-  | u64Ty (env : List CVal) : CEval prog env .u64Ty .u64Ty
+  | intTy (env : List CVal) (ty : IntType) :
+    CEval prog env (.intTy ty) (.intTy ty)
   | unitTy (env : List CVal) : CEval prog env .unitTy .unitTy
   | unitLit (env : List CVal) : CEval prog env .unitLit .unit
   | boolTy (env : List CVal) : CEval prog env .boolTy .boolTy
@@ -108,8 +170,8 @@ public inductive CEval (prog : CProgram) : List CVal → Term → CVal → Prop 
   | neverTy (env : List CVal) : CEval prog env .neverTy .neverTy
   | prop (env : List CVal) : CEval prog env .prop .prop
   | trueIntro (env : List CVal) : CEval prog env .trueIntro .trueIntro
-  | u64Lit (env : List CVal) (v : BitVec 64) :
-    CEval prog env (.u64Lit v) (.u64 v)
+  | intLit (env : List CVal) (v : IntVal) :
+    CEval prog env (.intLit v) (.intLit v)
   | var {env : List CVal} {ix : Nat} {c : CVal} :
     env[ix]? = some c → CEval prog env (.var ix) c
   | defRef {env : List CVal} {id : Nat} {d : CDef} {c : CVal} :
@@ -131,16 +193,23 @@ public inductive CEval (prog : CProgram) : List CVal → Term → CVal → Prop 
     CEval prog env val v →
     CEval prog (v :: env) body c →
     CEval prog env (.letIn m ty val body) c
-  | primBin {env : List CVal} {op : CoreBinOp} {l r : Term}
-      {lv rv : BitVec 64} :
-    CEval prog env l (.u64 lv) →
-    CEval prog env r (.u64 rv) →
-    CEval prog env (.primBin op l r) (evalPureCVal op lv rv)
-  | divUnchecked {env : List CVal} {l r p : Term} {lv rv : BitVec 64} :
-    CEval prog env l (.u64 lv) →
-    CEval prog env r (.u64 rv) →
-    rv ≠ 0 →
-    CEval prog env (.divUnchecked l r p) (.u64 (lv / rv))
+  | primBin {env : List CVal} {op : CoreBinOp} {ty : IntType} {l r : Term}
+      {lv rv : IntVal} :
+    lv.ty = ty →
+    rv.ty = ty →
+    CEval prog env l (.intLit lv) →
+    CEval prog env r (.intLit rv) →
+    CEval prog env (.primBin op ty l r) (evalPureCVal op lv rv)
+  | divUnchecked {env : List CVal} {ty : IntType} {l r nz noOv : Term}
+      {a b q : IntVal} :
+    a.ty = ty →
+    b.ty = ty →
+    b.isZero = false →
+    IntVal.isDivOverflow a b = false →
+    IntVal.div? a b = some q →
+    CEval prog env l (.intLit a) →
+    CEval prog env r (.intLit b) →
+    CEval prog env (.divUnchecked ty l r nz noOv) (.intLit q)
   | unitRec {env : List CVal} {m s b : Term} {c : CVal} :
     CEval prog env s .unit →
     CEval prog env b c →
@@ -182,8 +251,8 @@ public theorem CEval_det {prog : CProgram} {env : List CVal} {t : Term}
     {c1 c2 : CVal} (h1 : CEval prog env t c1) (h2 : CEval prog env t c2) :
     c1 = c2 := by
   induction h1 generalizing c2 with
-  | space | u64Ty | unitTy | unitLit | boolTy | boolLit | neverTy | prop
-  | trueIntro | u64Lit | lam =>
+  | space | intTy | unitTy | unitLit | boolTy | boolLit | neverTy | prop
+  | trueIntro | intLit | lam =>
     cases h2; rfl
   | var hGet =>
     cases h2 with
@@ -210,18 +279,20 @@ public theorem CEval_det {prog : CProgram} {env : List CVal} {t : Term}
       have hEq := ihV hV2
       subst hEq
       exact ihB hB2
-  | primBin _ _ ihL ihR =>
+  | primBin _ _ _ _ ihL ihR =>
     cases h2 with
-    | primBin hL2 hR2 =>
-      have hl := CVal.u64.inj (ihL hL2)
-      have hr := CVal.u64.inj (ihR hR2)
+    | primBin _ _ hL2 hR2 =>
+      have hl := CVal.intLit.inj (ihL hL2)
+      have hr := CVal.intLit.inj (ihR hR2)
       subst hl; subst hr; rfl
-  | divUnchecked _ _ _ ihL ihR =>
+  | divUnchecked _ _ _ _ hDiv1 _ _ ihL ihR =>
     cases h2 with
-    | divUnchecked hL2 hR2 _ =>
-      have hl := CVal.u64.inj (ihL hL2)
-      have hr := CVal.u64.inj (ihR hR2)
-      subst hl; subst hr; rfl
+    | divUnchecked _ _ _ _ hDiv2 hL2 hR2 =>
+      have hl := CVal.intLit.inj (ihL hL2)
+      have hr := CVal.intLit.inj (ihR hR2)
+      subst hl; subst hr
+      have hq := Option.some.inj (hDiv1.symm.trans hDiv2)
+      subst hq; rfl
   | unitRec _ _ _ ihB =>
     cases h2 with
     | unitRec _ hB2 => exact ihB hB2
@@ -268,7 +339,7 @@ mutual
   public inductive EvalVal (prog : CProgram) (γ : Nat → CVal) :
       Val → CVal → Prop where
     | space (lvl : Nat) : EvalVal prog γ (.space lvl) (.space lvl)
-    | u64Ty : EvalVal prog γ .u64Ty .u64Ty
+    | intTy (ty : IntType) : EvalVal prog γ (.intTy ty) (.intTy ty)
     | unitTy : EvalVal prog γ .unitTy .unitTy
     | unitLit : EvalVal prog γ .unitLit .unit
     | boolTy : EvalVal prog γ .boolTy .boolTy
@@ -276,7 +347,7 @@ mutual
     | neverTy : EvalVal prog γ .neverTy .neverTy
     | prop : EvalVal prog γ .prop .prop
     | trueIntro : EvalVal prog γ .trueIntro .trueIntro
-    | u64Lit (v : BitVec 64) : EvalVal prog γ (.u64Lit v) (.u64 v)
+    | intLit (v : IntVal) : EvalVal prog γ (.intLit v) (.intLit v)
     | pi {m : Mult} {dom : Val} {codEnv : List Val} {codBody : Term}
         {domC : CVal} {cEnv : List CVal} :
       EvalVal prog γ dom domC →
@@ -319,10 +390,12 @@ mutual
       EvalVal prog γ arg a →
       CEval prog (a :: cl.env) cl.body c →
       EvalNeu prog γ (.app fn arg) c
-    | primBin {op : CoreBinOp} {l r : Val} {lv rv : BitVec 64} :
-      EvalVal prog γ l (.u64 lv) →
-      EvalVal prog γ r (.u64 rv) →
-      EvalNeu prog γ (.primBin op l r) (evalPureCVal op lv rv)
+    | primBin {op : CoreBinOp} {ty : IntType} {l r : Val} {lv rv : IntVal} :
+      lv.ty = ty →
+      rv.ty = ty →
+      EvalVal prog γ l (.intLit lv) →
+      EvalVal prog γ r (.intLit rv) →
+      EvalNeu prog γ (.primBin op ty l r) (evalPureCVal op lv rv)
     | unitRec {m : Closure} {s : Neutral} {b : Val} {c : CVal} :
       EvalNeu prog γ s .unit →
       EvalVal prog γ b c →
@@ -348,11 +421,15 @@ mutual
     | lower {v : Neutral} {c : CVal} :
       EvalNeu prog γ v (.lift c) →
       EvalNeu prog γ (.lower v) c
-    | divUnchecked {l r p : Val} {lv rv : BitVec 64} :
-      EvalVal prog γ l (.u64 lv) →
-      EvalVal prog γ r (.u64 rv) →
-      rv ≠ 0 →
-      EvalNeu prog γ (.divUnchecked l r p) (.u64 (lv / rv))
+    | divUnchecked {ty : IntType} {l r nz noOv : Val} {a b q : IntVal} :
+      a.ty = ty →
+      b.ty = ty →
+      b.isZero = false →
+      IntVal.isDivOverflow a b = false →
+      IntVal.div? a b = some q →
+      EvalVal prog γ l (.intLit a) →
+      EvalVal prog γ r (.intLit b) →
+      EvalNeu prog γ (.divUnchecked ty l r nz noOv) (.intLit q)
 
   public inductive EvalValList (prog : CProgram) (γ : Nat → CVal) :
       List Val → List CVal → Prop where
@@ -375,48 +452,58 @@ public theorem evalVal_boolNotVal {prog : CProgram} {γ : Nat → CVal}
     cases h with
     | neu hN =>
       cases n with
-      | primBin op l r =>
-        cases op with
-        | eq =>
-          cases hN with
-          | primBin hL hR =>
-            simpa [boolNotVal, evalPureCVal, bne] using
-              EvalVal.neu (.primBin (op := .ne) hL hR)
-        | ne =>
-          cases hN with
-          | primBin hL hR =>
-            simpa [boolNotVal, evalPureCVal, bne] using
-              EvalVal.neu (.primBin (op := .eq) hL hR)
-        | lt =>
-          cases hN with
-          | primBin hL hR =>
-            have hFlip : ∀ (x y : BitVec 64),
-                (!BitVec.ult x y) = BitVec.ule y x := by
-              intro x y
-              simp only [BitVec.ult, BitVec.ule]
-              by_cases h : x.toNat < y.toNat
-              · have h2 : ¬ y.toNat ≤ x.toNat := by omega
-                simp [h, h2]
-              · have h2 : y.toNat ≤ x.toNat := by omega
-                simp [h, h2]
-            simpa [boolNotVal, evalPureCVal, hFlip] using
-              EvalVal.neu (.primBin (op := .le) hR hL)
-        | le =>
-          cases hN with
-          | primBin hL hR =>
-            have hFlip : ∀ (x y : BitVec 64),
-                (!BitVec.ule x y) = BitVec.ult y x := by
-              intro x y
-              simp only [BitVec.ult, BitVec.ule]
-              by_cases h : x.toNat ≤ y.toNat
-              · have h2 : ¬ y.toNat < x.toNat := by omega
-                simp [h, h2]
-              · have h2 : y.toNat < x.toNat := by omega
-                simp [h, h2]
-            simpa [boolNotVal, evalPureCVal, hFlip] using
-              EvalVal.neu (.primBin (op := .lt) hR hL)
-        | wrappingAdd =>
-          cases hN
+      | primBin op ty l r =>
+        generalize hRes : CVal.bool b = res at hN
+        cases hN with
+        | @primBin _ _ _ _ lv rv hlTy hrTy hL hR =>
+          have hTy := hlTy.trans hrTy.symm
+          cases op with
+          | eq =>
+            rw [evalPureCVal_eq_iff_beq hTy] at hRes
+            have hB := CVal.bool.inj hRes
+            subst hB
+            have hNe : evalPureCVal .ne lv rv = .bool (!(lv == rv)) := by
+              rw [evalPureCVal_ne_iff_bne hTy]; simp [bne]
+            simpa [boolNotVal, hNe] using
+              EvalVal.neu (.primBin (op := .ne) hlTy hrTy hL hR)
+          | ne =>
+            rw [evalPureCVal_ne_iff_bne hTy] at hRes
+            have hB := CVal.bool.inj hRes
+            subst hB
+            have hEqC : evalPureCVal .eq lv rv = .bool (!(lv != rv)) := by
+              rw [evalPureCVal_eq_iff_beq hTy]; simp [bne]
+            simpa [boolNotVal, hEqC] using
+              EvalVal.neu (.primBin (op := .eq) hlTy hrTy hL hR)
+          | lt =>
+            have hMap := IntVal.not_lt?_eq_le? lv rv
+            simp only [evalPureCVal, IntVal.lt?_eq_some hTy] at hRes
+            have hB := CVal.bool.inj hRes
+            subst hB
+            rw [IntVal.lt?_eq_some hTy, IntVal.le?_eq_some hTy.symm,
+              Option.map_some, Option.some.injEq] at hMap
+            have hLe : evalPureCVal .le rv lv =
+                .bool (!(if lv.ty.signed then BitVec.slt lv.bits
+                  (IntVal.castBits hTy rv.bits)
+                  else BitVec.ult lv.bits (IntVal.castBits hTy rv.bits))) := by
+              simp [evalPureCVal, IntVal.le?_eq_some hTy.symm, hMap]
+            simpa [boolNotVal, hLe] using
+              EvalVal.neu (.primBin (op := .le) hrTy hlTy hR hL)
+          | le =>
+            have hMap := IntVal.not_le?_eq_lt? lv rv
+            simp only [evalPureCVal, IntVal.le?_eq_some hTy] at hRes
+            have hB := CVal.bool.inj hRes
+            subst hB
+            rw [IntVal.le?_eq_some hTy, IntVal.lt?_eq_some hTy.symm,
+              Option.map_some, Option.some.injEq] at hMap
+            have hLt : evalPureCVal .lt rv lv =
+                .bool (!(if lv.ty.signed then BitVec.sle lv.bits
+                  (IntVal.castBits hTy rv.bits)
+                  else BitVec.ule lv.bits (IntVal.castBits hTy rv.bits))) := by
+              simp [evalPureCVal, IntVal.lt?_eq_some hTy.symm, hMap]
+            simpa [boolNotVal, hLt] using
+              EvalVal.neu (.primBin (op := .lt) hrTy hlTy hR hL)
+          | wrappingAdd =>
+            simp [evalPureCVal, IntVal.wrappingAdd?_eq_some hTy] at hRes
       | boolRec m s t e =>
         cases m with
         | mk mEnv mBody =>
@@ -467,17 +554,135 @@ public theorem evalVal_boolNotVal {prog : CProgram} {γ : Nat → CVal}
         · exact .neu (.boolRecTrue hN .nil (.boolLit _ false))
   | _ => cases h
 
+/-- Semantic soundness of `neIntVal` under `EvalVal`. -/
+public theorem evalVal_neIntVal {prog : CProgram} {γ : Nat → CVal}
+    {ty : IntType} {v : Val} {a c : IntVal}
+    (ha : a.ty = ty) (hc : c.ty = ty) (h : EvalVal prog γ v (.intLit a)) :
+    EvalVal prog γ (neIntVal ty v c) (.bool (a != c)) := by
+  have hTy : a.ty = c.ty := ha.trans hc.symm
+  cases v with
+  | intLit n =>
+    cases h
+    have hNe : IntVal.ne? a c = some (a != c) := by
+      cases hOpt : IntVal.ne? a c with
+      | none =>
+        rw [IntVal.ne?_eq_some hTy] at hOpt
+        cases hOpt
+      | some res =>
+        cases res
+        · have hNot : ¬ (a != c) = true := by
+            intro hB
+            have hNeq : a ≠ c := by simpa [bne] using hB
+            have hTrue := (IntVal.ne?_iff a c).mpr ⟨hTy, hNeq⟩
+            rw [hTrue] at hOpt; cases hOpt
+          have hF : (a != c) = false := Bool.eq_false_iff.mpr hNot
+          rw [hF]
+        · have hNeq := ((IntVal.ne?_iff a c).mp hOpt).2
+          have hT : (a != c) = true := by simpa [bne] using hNeq
+          rw [hT]
+    simp only [neIntVal, hNe]
+    exact .boolLit (a != c)
+  | neu n =>
+    have hNe := evalPureCVal_ne_iff_bne hTy
+    simpa [neIntVal, hNe] using
+      EvalVal.neu (.primBin (op := .ne) ha hc h (.intLit c))
+  | _ => cases h
+
 /-- Semantic soundness of `neZeroVal` under `EvalVal`. -/
 public theorem evalVal_neZeroVal {prog : CProgram} {γ : Nat → CVal}
-    {v : Val} {w : BitVec 64} (h : EvalVal prog γ v (.u64 w)) :
-    EvalVal prog γ (neZeroVal v) (.bool (w != 0)) := by
-  cases v with
-  | u64Lit n =>
-    cases h
-    exact .boolLit (w != 0)
-  | neu n =>
-    exact .neu (.primBin (op := .ne) h (.u64Lit 0))
-  | _ => cases h
+    {ty : IntType} {v : Val} {a : IntVal}
+    (ha : a.ty = ty) (h : EvalVal prog γ v (.intLit a)) :
+    EvalVal prog γ (neZeroVal ty v) (.bool (!a.isZero)) := by
+  have hNe := evalVal_neIntVal ha (IntVal.zero_ty ty) h
+  have hEqBool : (a != IntVal.zero ty) = (!a.isZero) := by
+    apply Bool.eq_iff_iff.mpr
+    have hIff := IntVal.isZero_iff a
+    rw [ha] at hIff
+    simp only [bne_iff_ne, Bool.not_eq_true', Bool.eq_false_iff, ne_eq]
+    exact not_congr hIff.symm
+  simpa [neZeroVal, hEqBool] using hNe
+
+/-- Semantic soundness of `divNoOvVal` under `EvalVal`. -/
+public theorem evalVal_divNoOvVal {prog : CProgram} {γ : Nat → CVal}
+    {ty : IntType} {lVal rVal : Val} {a b : IntVal}
+    (ha : a.ty = ty) (hb : b.ty = ty)
+    (hl : EvalVal prog γ lVal (.intLit a))
+    (hr : EvalVal prog γ rVal (.intLit b)) :
+    EvalVal prog γ (divNoOvVal ty lVal rVal)
+      (.bool (!IntVal.isDivOverflow a b)) := by
+  unfold divNoOvVal
+  cases hSgn : ty.signed with
+  | false =>
+    have hNoOv : IntVal.isDivOverflow a b = false := by
+      simp [IntVal.isDivOverflow, ha, hSgn]
+    simp [hNoOv]
+    exact .boolLit true
+  | true =>
+    have haSgn : a.ty.signed = true := ha ▸ hSgn
+    have hLMin : (a != IntVal.minVal ty) = (!a.isMin) := by
+      apply Bool.eq_iff_iff.mpr
+      have hIff := IntVal.isMin_iff a haSgn
+      rw [ha] at hIff
+      simp only [bne_iff_ne, Bool.not_eq_true', Bool.eq_false_iff, ne_eq]
+      exact not_congr hIff.symm
+    have hRNeg : (b != IntVal.negOne ty) = (!b.isNegOne) := by
+      apply Bool.eq_iff_iff.mpr
+      have hIff := IntVal.isNegOne_iff b
+      rw [hb] at hIff
+      simp only [bne_iff_ne, Bool.not_eq_true', Bool.eq_false_iff, ne_eq]
+      exact not_congr hIff.symm
+    have hOvEq : (!IntVal.isDivOverflow a b) = (!a.isMin || !b.isNegOne) := by
+      simp [IntVal.isDivOverflow, ha, hb, hSgn, Bool.not_and]
+    rw [hOvEq]
+    simp only [Bool.not_true]
+    have hL := evalVal_neIntVal ha (IntVal.minVal_ty ty) hl
+    have hR := evalVal_neIntVal hb (IntVal.negOne_ty ty) hr
+    rw [hLMin] at hL
+    rw [hRNeg] at hR
+    cases hRV : neIntVal ty rVal (IntVal.negOne ty) with
+    | boolLit rb =>
+      rw [hRV] at hR
+      cases hR
+      cases hBN : !b.isNegOne
+      · simp only [Bool.or_false]
+        cases hLV : neIntVal ty lVal (IntVal.minVal ty) with
+        | boolLit lb =>
+          rw [hLV] at hL; cases hL
+          cases !a.isMin <;> exact .boolLit _
+        | neu ln =>
+          rw [hLV] at hL; exact hL
+        | _ => rw [hLV] at hL; cases hL
+      · simp only [Bool.or_true]
+        cases hLV : neIntVal ty lVal (IntVal.minVal ty) with
+        | boolLit lb =>
+          cases lb <;> exact .boolLit true
+        | _ => exact .boolLit true
+    | neu rn =>
+      rw [hRV] at hR
+      cases hLV : neIntVal ty lVal (IntVal.minVal ty) with
+      | boolLit lb =>
+        rw [hLV] at hL; cases hL
+        cases hAN : !a.isMin
+        · simp only [Bool.false_or]; exact hR
+        · simp only [Bool.true_or]; exact .boolLit true
+      | neu ln =>
+        rw [hLV] at hL
+        cases hL with | neu hLN =>
+        cases hMin : !a.isMin
+        · simp only [Bool.false_or]
+          have hVar1 : CEval prog [.trueIntro, .intLit b] (.var 1)
+              (.intLit b) := .var rfl
+          have hBody := CEval.primBin (op := .ne) hb (IntVal.negOne_ty ty) hVar1
+            (.intLit _ (IntVal.negOne ty))
+          rw [evalPureCVal_ne_iff_bne (hb.trans (IntVal.negOne_ty ty).symm),
+            hRNeg] at hBody
+          rw [hMin] at hLN
+          exact .neu (.boolRecFalse hLN (.cons hr .nil) hBody)
+        · simp only [Bool.true_or]
+          rw [hMin] at hLN
+          exact .neu (.boolRecTrue hLN .nil (.boolLit _ true))
+      | _ => rw [hLV] at hL; cases hL
+    | _ => rw [hRV] at hR; cases hR
 
 /-- Universe-polymorphic semantic type bundling a Lean `Carrier : Type u`,
     its `CVal` element realizability relation, and surjectivity of realizers.
@@ -521,10 +726,10 @@ end SemProp
 
 namespace SemType
 
-@[expose] public def u64 : SemType.{0} where
-  Carrier := BitVec 64
-  valRel c w := c = .u64 w
-  realized w := ⟨.u64 w, rfl⟩
+@[expose] public def int (ty : IntType) : SemType.{0} where
+  Carrier := BitVec ty.width.bits
+  valRel c w := c = .intLit { ty := ty, bits := w }
+  realized w := ⟨.intLit { ty := ty, bits := w }, rfl⟩
 
 @[expose] public def bool : SemType.{0} where
   Carrier := Bool
@@ -594,7 +799,7 @@ end SemType
 
 /-- Relates closed Core values to erased runtime `Value`s. -/
 public inductive CValRtRel : CVal → Value → Prop where
-  | u64 (w : BitVec 64) : CValRtRel (.u64 w) (.u64 w)
+  | int (v : IntVal) : CValRtRel (.intLit v) (.int v)
   | bool (b : Bool) : CValRtRel (.bool b) (.bool b)
   | unit : CValRtRel .unit .unit
   | pairBoth {m1 m2 : Mult} {a b : CVal} {va vb : Value} :
@@ -921,13 +1126,13 @@ mutual
           refine ⟨rb, hRelB,
             by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hEvV, hEvB],
             fun k => .step .letIn ((hStV _).trans (.step .retLetBody (hStB k)))⟩
-    | .u64Lit v =>
+    | .intLit v =>
       subst hT
       cases hCEval
       simp only [eraseExpr, Except.ok.injEq] at hEr
       subst hEr
-      exact ⟨.u64 v, .u64 v, by simp [Fun.Runtime.evalExpr],
-        fun _ => Steps.single .num⟩
+      exact ⟨.int v, .int v, by simp [Fun.Runtime.evalExpr],
+        fun _ => Steps.single (.int)⟩
     | .unitLit =>
       subst hT
       cases hCEval
@@ -989,10 +1194,10 @@ mutual
       | ann hIn =>
         unfold eraseExpr at hEr
         exact ceval_implies_runtime_eval hErase bound hEnv hIn hEr
-    | .primBin op l r =>
+    | .primBin op ty l r =>
       subst hT
       cases hCEval with
-      | primBin hL hR =>
+      | @primBin _ _ _ _ _ lv rv hlTy hrTy hL hR =>
         unfold eraseExpr at hEr
         obtain ⟨rl, hLEr, hRest⟩ := except_bind_ok hEr
         obtain ⟨rr, hREr, hOk⟩ := except_bind_ok hRest
@@ -1002,41 +1207,52 @@ mutual
         obtain ⟨rvr, hRelR, hEvR, hStR⟩ :=
           ceval_implies_runtime_eval hErase bound hEnv hR hREr
         cases hRelL; cases hRelR
+        have hTy : lv.ty = rv.ty := hlTy.trans hrTy.symm
         cases op with
         | wrappingAdd =>
-          refine ⟨.u64 (_ + _), .u64 _,
+          have hAdd := IntVal.wrappingAdd?_eq_some hTy
+          rw [evalPureCVal_wrappingAdd_eq hAdd]
+          refine ⟨.int _, .int _,
             by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind,
-              eraseBinOp, hEvL, hEvR],
+              eraseBinOp, hEvL, hEvR, hAdd],
             fun k => .step .bin ((hStL _).trans (.step .retBinLeft
-              ((hStR _).trans (Steps.single .retBinWrappingAdd))))⟩
+              ((hStR _).trans (Steps.single (.retBinWrappingAdd hAdd)))))⟩
         | eq =>
-          refine ⟨.bool (_ == _), .bool _,
+          have hEq := IntVal.eq?_eq_some hTy
+          rw [evalPureCVal_eq_eq hEq]
+          refine ⟨.bool _, .bool _,
             by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind,
-              eraseBinOp, hEvL, hEvR],
+              eraseBinOp, hEvL, hEvR, hEq],
             fun k => .step .bin ((hStL _).trans (.step .retBinLeft
-              ((hStR _).trans (Steps.single .retBinEq))))⟩
+              ((hStR _).trans (Steps.single (.retBinEq hEq)))))⟩
         | ne =>
-          refine ⟨.bool (_ != _), .bool _,
+          have hNe := IntVal.ne?_eq_some hTy
+          rw [evalPureCVal_ne_eq hNe]
+          refine ⟨.bool _, .bool _,
             by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind,
-              eraseBinOp, hEvL, hEvR],
+              eraseBinOp, hEvL, hEvR, hNe],
             fun k => .step .bin ((hStL _).trans (.step .retBinLeft
-              ((hStR _).trans (Steps.single .retBinNe))))⟩
+              ((hStR _).trans (Steps.single (.retBinNe hNe)))))⟩
         | lt =>
-          refine ⟨.bool (BitVec.ult _ _), .bool _,
+          have hLt := IntVal.lt?_eq_some hTy
+          rw [evalPureCVal_lt_eq hLt]
+          refine ⟨.bool _, .bool _,
             by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind,
-              eraseBinOp, hEvL, hEvR],
+              eraseBinOp, hEvL, hEvR, hLt],
             fun k => .step .bin ((hStL _).trans (.step .retBinLeft
-              ((hStR _).trans (Steps.single .retBinLt))))⟩
+              ((hStR _).trans (Steps.single (.retBinLt hLt)))))⟩
         | le =>
-          refine ⟨.bool (BitVec.ule _ _), .bool _,
+          have hLe := IntVal.le?_eq_some hTy
+          rw [evalPureCVal_le_eq hLe]
+          refine ⟨.bool _, .bool _,
             by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind,
-              eraseBinOp, hEvL, hEvR],
+              eraseBinOp, hEvL, hEvR, hLe],
             fun k => .step .bin ((hStL _).trans (.step .retBinLeft
-              ((hStR _).trans (Steps.single .retBinLe))))⟩
-    | .divUnchecked l r p =>
+              ((hStR _).trans (Steps.single (.retBinLe hLe)))))⟩
+    | .divUnchecked ty l r nz noOv =>
       subst hT
       cases hCEval with
-      | @divUnchecked _ _ _ _ lv rv hL hR hNe =>
+      | @divUnchecked _ _ _ _ _ _ a b q ha hb hNz hNoOv hDiv hL hR =>
         unfold eraseExpr at hEr
         obtain ⟨rl, hLEr, hRest⟩ := except_bind_ok hEr
         obtain ⟨rr, hREr, hOk⟩ := except_bind_ok hRest
@@ -1046,11 +1262,15 @@ mutual
         obtain ⟨rvr, hRelR, hEvR, hStR⟩ :=
           ceval_implies_runtime_eval hErase bound hEnv hR hREr
         cases hRelL; cases hRelR
-        refine ⟨.u64 (lv / rv), .u64 _,
+        have hTy : a.ty = b.ty := ha.trans hb.symm
+        have hNz' : ¬ b.isZero = true := by simp [hNz]
+        have hNoOv' : ¬ IntVal.isDivOverflow a b = true := by simp [hNoOv]
+        refine ⟨.int q, .int q,
           by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hEvL,
-            hEvR]; exact hNe,
+            hEvR, hTy, hNz, hNoOv, hDiv],
           fun k => .step .bin ((hStL _).trans (.step .retBinLeft
-            ((hStR _).trans (Steps.single (.retBinDivUncheckedOk hNe)))))⟩
+            ((hStR _).trans (Steps.single
+              (.retBinDivUncheckedOk hTy hNz' hNoOv' hDiv)))))⟩
     | .pair m1 m2 a b =>
       subst hT
       cases hCEval with
@@ -1293,9 +1513,9 @@ mutual
       | _ =>
         rw [hHead] at hEr
         cases hEr
-    | .neverRec _ _ | .trapAbort _ _ =>
+    | .neverRec _ _ | .trapAbort _ _ | .falseElim _ =>
       subst hT; cases hCEval
-    | .space _ | .cap | .u64Ty | .unitTy | .boolTy | .neverTy | .capRef _
+    | .space _ | .cap | .intTy _ | .unitTy | .boolTy | .neverTy | .capRef _
     | .pi _ _ _ _ | .lam _ | .sigma _ _ _ _ | .liftTy _ _
     | .prop | .isTrue _ | .trueIntro =>
       subst hT; unfold eraseExpr at hEr; cases hEr
@@ -1424,8 +1644,8 @@ mutual
       {c1 c2 : CVal} (h1 : EvalVal prog γ v c1) (h2 : EvalVal prog γ v c2) :
       c1 = c2 := by
     cases h1 with
-    | space | u64Ty | unitTy | unitLit | boolTy | boolLit | neverTy | prop
-    | trueIntro | u64Lit =>
+    | space | intTy | unitTy | unitLit | boolTy | boolLit | neverTy | prop
+    | trueIntro | intLit =>
       cases h2; rfl
     | pi hDom1 hEnv1 =>
       cases h2 with
@@ -1473,11 +1693,11 @@ mutual
         have hA := evalVal_det hArg1 hArg2
         subst hCl; subst hA
         exact CEval_det hBody1 hBody2
-    | primBin hL1 hR1 =>
+    | primBin _ _ hL1 hR1 =>
       cases h2 with
-      | primBin hL2 hR2 =>
-        have hl := CVal.u64.inj (evalVal_det hL1 hL2)
-        have hr := CVal.u64.inj (evalVal_det hR1 hR2)
+      | primBin _ _ hL2 hR2 =>
+        have hl := CVal.intLit.inj (evalVal_det hL1 hL2)
+        have hr := CVal.intLit.inj (evalVal_det hR1 hR2)
         subst hl; subst hr; rfl
     | unitRec _ hB1 =>
       cases h2 with
@@ -1505,12 +1725,14 @@ mutual
     | lower hV1 =>
       cases h2 with
       | lower hV2 => exact CVal.lift.inj (evalNeu_det hV1 hV2)
-    | divUnchecked hL1 hR1 _ =>
+    | divUnchecked _ _ _ _ hDiv1 hL1 hR1 =>
       cases h2 with
-      | divUnchecked hL2 hR2 _ =>
-        have hl := CVal.u64.inj (evalVal_det hL1 hL2)
-        have hr := CVal.u64.inj (evalVal_det hR1 hR2)
-        subst hl; subst hr; rfl
+      | divUnchecked _ _ _ _ hDiv2 hL2 hR2 =>
+        have hl := CVal.intLit.inj (evalVal_det hL1 hL2)
+        have hr := CVal.intLit.inj (evalVal_det hR1 hR2)
+        subst hl; subst hr
+        have hq := Option.some.inj (hDiv1.symm.trans hDiv2)
+        subst hq; rfl
 
   /-- Determinism of `EvalValList`. -/
   public theorem evalValList_det {prog : CProgram} {γ : Nat → CVal}
@@ -1612,9 +1834,9 @@ mutual
       | @space _ lvl =>
         simp only [Fun.Core.eval, Except.ok.injEq] at hEval
         subst hEval; exact .space lvl
-      | u64Ty =>
+      | @intTy _ ty =>
         simp only [Fun.Core.eval, Except.ok.injEq] at hEval
-        subst hEval; exact .u64Ty
+        subst hEval; exact .intTy ty
       | unitTy =>
         simp only [Fun.Core.eval, Except.ok.injEq] at hEval
         subst hEval; exact .unitTy
@@ -1636,9 +1858,9 @@ mutual
       | trueIntro =>
         simp only [Fun.Core.eval, Except.ok.injEq] at hEval
         subst hEval; exact .trueIntro
-      | @u64Lit _ w =>
+      | @intLit _ v =>
         simp only [Fun.Core.eval, Except.ok.injEq] at hEval
-        subst hEval; exact .u64Lit w
+        subst hEval; exact .intLit v
       | @var _ ix _ hGet =>
         unfold Fun.Core.eval at hEval
         cases hV : env[ix]? with
@@ -1675,34 +1897,62 @@ mutual
         obtain ⟨valV, hValEv, hBodyEv⟩ := except_bind_ok hEval
         exact eval_sound_cval hBodyEv
           (.cons (eval_sound_cval hValEv hEnv hVal) hEnv) hBody
-      | @primBin _ op l r lv rv hL hR =>
+      | @primBin _ op ty l r lv rv hlTy hrTy hL hR =>
         unfold Fun.Core.eval at hEval
         obtain ⟨lV, hLEv, h1⟩ := except_bind_ok hEval
         obtain ⟨rV, hREv, h2⟩ := except_bind_ok h1
         have hEL := eval_sound_cval hLEv hEnv hL
         have hER := eval_sound_cval hREv hEnv hR
-        split at h2
-        · cases h2; cases hEL; cases hER; exact .u64Lit _
-        · cases h2; cases hEL; cases hER; exact .boolLit _
-        · cases h2; cases hEL; cases hER; exact .boolLit _
-        · cases h2; cases hEL; cases hER; exact .boolLit _
-        · cases h2; cases hEL; cases hER; exact .boolLit _
-        · cases h2; exact .neu (.primBin hEL hER)
-      | @divUnchecked _ l r p lv rv hL hR hNe =>
+        cases h2
+        cases lV <;> cases rV
+        all_goals first
+          | exact .neu (.primBin hlTy hrTy hEL hER)
+          | skip
+        cases hEL; cases hER
+        have hTy : lv.ty = rv.ty := hlTy.trans hrTy.symm
+        have hCond : (lv.ty == ty && rv.ty == ty) = true := by
+          simp [hlTy, hrTy]
+        simp only [evalPrimBin, hCond, ↓reduceIte]
+        cases op with
+        | wrappingAdd =>
+          rw [IntVal.wrappingAdd?_eq_some hTy]
+          simp only [evalPureCVal, IntVal.wrappingAdd?_eq_some hTy]
+          exact .intLit _
+        | eq =>
+          rw [IntVal.eq?_eq_some hTy]
+          simp only [evalPureCVal, IntVal.eq?_eq_some hTy]
+          exact .boolLit _
+        | ne =>
+          rw [IntVal.ne?_eq_some hTy]
+          simp only [evalPureCVal, IntVal.ne?_eq_some hTy]
+          exact .boolLit _
+        | lt =>
+          rw [IntVal.lt?_eq_some hTy]
+          simp only [evalPureCVal, IntVal.lt?_eq_some hTy]
+          exact .boolLit _
+        | le =>
+          rw [IntVal.le?_eq_some hTy]
+          simp only [evalPureCVal, IntVal.le?_eq_some hTy]
+          exact .boolLit _
+      | @divUnchecked _ ty l r nz noOv a b q ha hb hNz hNoOv hDiv hL hR =>
         unfold Fun.Core.eval at hEval
         obtain ⟨lV, hLEv, h1⟩ := except_bind_ok hEval
         obtain ⟨rV, hREv, h2⟩ := except_bind_ok h1
-        obtain ⟨pV, _, h3⟩ := except_bind_ok h2
+        obtain ⟨nzV, _, h3⟩ := except_bind_ok h2
+        obtain ⟨novV, _, h4⟩ := except_bind_ok h3
         have hEL := eval_sound_cval hLEv hEnv hL
         have hER := eval_sound_cval hREv hEnv hR
-        split at h3
-        · cases hEL; cases hER
-          have hBne : (rv != 0) = true := by simp [bne]; exact hNe
-          simp only [hBne, ↓reduceIte, Except.ok.injEq] at h3
-          subst h3
-          exact .u64Lit (lv / rv)
-        · cases h3
-          exact .neu (.divUnchecked hEL hER hNe)
+        cases lV <;> cases rV
+        all_goals first
+          | (cases h4; exact .neu (.divUnchecked ha hb hNz hNoOv hDiv hEL hER))
+          | skip
+        cases hEL; cases hER
+        have hCond : (a.ty == ty && b.ty == ty && !b.isZero &&
+            !IntVal.isDivOverflow a b) = true := by
+          simp [ha, hb, hNz, hNoOv]
+        simp only [hCond, ↓reduceIte, hDiv, Except.ok.injEq] at h4
+        subst h4
+        exact .intLit q
       | unitRec hS hB =>
         unfold Fun.Core.eval at hEval
         obtain ⟨sV, hSEv, h1⟩ := except_bind_ok hEval

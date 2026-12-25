@@ -4,6 +4,7 @@ public import Proof.Core.Soundness.SemEval
 
 namespace Proof.Core
 
+open Fun.Common
 open Fun.Core
 
 noncomputable section
@@ -230,12 +231,13 @@ public theorem evalTySem_inv_space {prog : CProgram} {Δ : DefTable prog}
 
 public theorem evalTySem_inv_base {prog : CProgram} {Δ : DefTable prog}
     {lvl : Nat} {ρ : Nat → SemEntry prog} {T : SemTy prog} :
-    (EvalTySem prog Δ lvl ρ .u64Ty T → SemTyEquiv SemTy.u64 T) ∧
+    (∀ ty, EvalTySem prog Δ lvl ρ (.intTy ty) T →
+      SemTyEquiv (SemTy.int ty) T) ∧
     (EvalTySem prog Δ lvl ρ .unitTy T → SemTyEquiv SemTy.unit T) ∧
     (EvalTySem prog Δ lvl ρ .boolTy T → SemTyEquiv SemTy.bool T) ∧
     (EvalTySem prog Δ lvl ρ .neverTy T → SemTyEquiv SemTy.never T) ∧
     (EvalTySem prog Δ lvl ρ .prop T → SemTyEquiv SemTy.propTy T) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨fun ty => ?_, ?_, ?_, ?_, ?_⟩
   all_goals
     intro h
     cases h with
@@ -317,10 +319,10 @@ public theorem evalValSem_isSort_of_tyForm {prog : CProgram} {Δ : DefTable prog
     {lvl : Nat} {ρ : Nat → SemEntry prog} {v : Val} {T : SemTy prog}
     {sv : SemVal T} {c : CVal}
     (hNotProp : ¬ IsPropTy T)
-    (hTyForm : (∃ n, v = .space n) ∨ v = .u64Ty ∨ v = .unitTy ∨ v = .boolTy ∨
-      v = .neverTy ∨ v = .prop ∨ (∃ c0, v = .isTrue c0) ∨
-      (∃ k m d cl, v = .pi k m d cl) ∨ (∃ m1 m2 f cl, v = .sigma m1 m2 f cl) ∨
-      (∃ d t, v = .liftTy d t))
+    (hTyForm : (∃ n, v = .space n) ∨ (∃ ty, v = .intTy ty) ∨
+      v = .unitTy ∨ v = .boolTy ∨ v = .neverTy ∨ v = .prop ∨
+      (∃ c0, v = .isTrue c0) ∨ (∃ k m d cl, v = .pi k m d cl) ∨
+      (∃ m1 m2 f cl, v = .sigma m1 m2 f cl) ∨ (∃ d t, v = .liftTy d t))
     (h : EvalValSem prog Δ lvl ρ v T sv c) :
     ∃ (s : TySort) (q : SemVal (SemTy.sortTy s)),
       SemTyEquiv (SemTy.sortTy s) T ∧ SemValEquiv (SemTy.sortTy s) T q sv ∧
@@ -331,7 +333,7 @@ public theorem evalValSem_isSort_of_tyForm {prog : CProgram} {Δ : DefTable prog
   | space0 => exact ⟨.s1, _, hT, hV, EvalValSem.ofRaw .space0⟩
   | space1 => exact ⟨.s2, _, hT, hV, EvalValSem.ofRaw .space1⟩
   | prop => exact ⟨.s1, _, hT, hV, EvalValSem.ofRaw .prop⟩
-  | u64Ty => exact ⟨.s0, _, hT, hV, EvalValSem.ofRaw .u64Ty⟩
+  | intTy ty => exact ⟨.s0, _, hT, hV, EvalValSem.ofRaw (.intTy ty)⟩
   | unitTy => exact ⟨.s0, _, hT, hV, EvalValSem.ofRaw .unitTy⟩
   | boolTy => exact ⟨.s0, _, hT, hV, EvalValSem.ofRaw .boolTy⟩
   | neverTy => exact ⟨.s0, _, hT, hV, EvalValSem.ofRaw .neverTy⟩
@@ -344,8 +346,8 @@ public theorem evalValSem_isSort_of_tyForm {prog : CProgram} {Δ : DefTable prog
   | liftTy hTy hTt hVt => exact ⟨_, _, hT, hV,
       EvalValSem.ofRaw (.liftTy hTy hTt hVt)⟩
   | _ =>
-    rcases hTyForm with ⟨_, h⟩ | h | h | h | h | h | ⟨_, h⟩ | ⟨_, _, _, _,
-      h⟩ | ⟨_, _, _, _, h⟩ | ⟨_, _, h⟩ <;>
+    rcases hTyForm with ⟨_, h⟩ | ⟨_, h⟩ | h | h | h | h | ⟨_, h⟩ |
+      ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, h⟩ | ⟨_, _, h⟩ <;>
       cases h
 
 @[expose] public def SEnvValid (prog : CProgram) (Δ : DefTable prog)
@@ -393,15 +395,16 @@ public theorem EvalValSem.freshVar {prog : CProgram} {Δ : DefTable prog}
   rw [updateAssign_self] at hVar
   exact hVar
 
-public theorem evalValSem_inv_u64Lit {prog : CProgram} {Δ : DefTable prog}
-    {lvl : Nat} {ρ : Nat → SemEntry prog} {w : BitVec 64} {T : SemTy prog}
+public theorem evalValSem_inv_intLit {prog : CProgram} {Δ : DefTable prog}
+    {lvl : Nat} {ρ : Nat → SemEntry prog} {v : IntVal} {T : SemTy prog}
     {sv : SemVal T} {c : CVal} (hNotProp : ¬ IsPropTy T)
-    (h : EvalValSem prog Δ lvl ρ (.u64Lit w) T sv c) :
-    SemTyEquiv SemTy.u64 T ∧ SemValEquiv SemTy.u64 T (SemVal.mkU64 w) sv := by
+    (h : EvalValSem prog Δ lvl ρ (.intLit v) T sv c) :
+    SemTyEquiv (SemTy.int v.ty) T ∧
+    SemValEquiv (SemTy.int v.ty) T (SemVal.mkInt v.bits) sv := by
   obtain ⟨T0, sv0, hRaw, hT, hV⟩ := h
   cases hRaw with
   | ofProp _ _ => exact False.elim (hNotProp ⟨_, SemTyEquiv.symm hT⟩)
-  | u64Lit => exact ⟨hT, hV⟩
+  | intLit => exact ⟨hT, hV⟩
 
 public theorem evalValSem_inv_boolLit {prog : CProgram} {Δ : DefTable prog}
     {lvl : Nat} {ρ : Nat → SemEntry prog} {b : Bool} {T : SemTy prog}
@@ -457,10 +460,15 @@ public theorem coreBinOp_bne_false {op1 op2 : CoreBinOp}
     (h : ¬ (op1 != op2) = true) : op1 = op2 := by
   cases op1 <;> cases op2 <;> first | rfl | exact False.elim (h rfl)
 
+private theorem evalPureCVal_wrappingAdd_ne_bool {a b : IntVal} {res : Bool}
+    (h : evalPureCVal .wrappingAdd a b = .bool res) (hTy : a.ty = b.ty) :
+    False := by
+  simp [evalPureCVal, IntVal.wrappingAdd?_eq_some hTy] at h
+
 public theorem evalTySem_not_nonTy {prog : CProgram} {Δ : DefTable prog}
     {lvl : Nat} {ρ : Nat → SemEntry prog} {v : Val} {T : SemTy prog}
     (hNonTy : v = .cap ∨ v = .unitLit ∨ (∃ b, v = .boolLit b) ∨
-      (∃ id, v = .capRef id) ∨ (∃ cl, v = .lam cl) ∨ (∃ w, v = .u64Lit w) ∨
+      (∃ id, v = .capRef id) ∨ (∃ cl, v = .lam cl) ∨ (∃ w, v = .intLit w) ∨
       (∃ m1 m2 a b, v = .pair m1 m2 a b) ∨ (∃ a, v = .lift a) ∨ v = .trueIntro)
     (h : EvalTySem prog Δ lvl ρ v T) : False := by
   have hBase : ∀ {s : TySort} {c : Layer2Code prog},
@@ -492,7 +500,7 @@ public theorem evalTySem_not_nonTy {prog : CProgram} {Δ : DefTable prog}
     | ofProp _ _ => exact not_isPropTy_sortTy s ⟨_, SemTyEquiv.symm hT⟩
     | unitLit => cases s <;> exact hT
     | boolLit _ => cases s <;> exact hT
-    | u64Lit _ => cases s <;> exact hT
+    | intLit _ => cases s <;> exact hT
     | trueIntro => exact not_isPropTy_sortTy s ⟨_, SemTyEquiv.symm hT⟩
     | @lam sA sB _ _ _ A B _ _ _ _ =>
       by_cases hAll : ∀ a, ((layer2 prog).asProp (B a).toCode).isSome
@@ -561,11 +569,13 @@ mutual
             hE2⟩ <;>
             first | exact SemTyEquiv.trans (SemTyEquiv.symm hE1) hE2 | omega
         | _ => simp [conv] at hConv
-      | u64Ty =>
+      | intTy ty1 =>
         cases v2 with
-        | u64Ty =>
-          exact SemTyEquiv.trans (SemTyEquiv.symm (evalTySem_inv_base.1 hT1))
-            (evalTySem_inv_base.1 hT2)
+        | intTy ty2 =>
+          simp only [conv, Except.ok.injEq, beq_iff_eq] at hConv; subst hConv
+          exact SemTyEquiv.trans
+            (SemTyEquiv.symm (evalTySem_inv_base.1 ty1 hT1))
+            (evalTySem_inv_base.1 ty1 hT2)
         | _ => simp [conv] at hConv
       | unitTy =>
         cases v2 with
@@ -798,7 +808,7 @@ mutual
       | lam cl =>
           exact False.elim (evalTySem_not_nonTy (Or.inr (Or.inr (Or.inr (Or.inr
           (Or.inl ⟨cl, rfl⟩))))) hT1)
-      | u64Lit w =>
+      | intLit w =>
           exact False.elim (evalTySem_not_nonTy (Or.inr (Or.inr (Or.inr (Or.inr
           (Or.inr (Or.inl ⟨w, rfl⟩)))))) hT1)
       | pair m1 m2 a b =>
@@ -829,15 +839,15 @@ mutual
       | zero => simp [conv] at hConv
       | succ fuel' =>
         have hTypeForm :
-            ((∃ n, v1 = .space n) ∨ v1 = .u64Ty ∨ v1 = .unitTy ∨ v1 = .boolTy ∨
-              v1 = .neverTy ∨ v1 = .prop ∨ (∃ c0, v1 = .isTrue c0) ∨
-              (∃ k m d cl, v1 = .pi k m d cl) ∨ (∃ m1 m2 f cl,
-                v1 = .sigma m1 m2 f cl) ∨
+            ((∃ n, v1 = .space n) ∨ (∃ ty, v1 = .intTy ty) ∨ v1 = .unitTy ∨
+              v1 = .boolTy ∨ v1 = .neverTy ∨ v1 = .prop ∨
+              (∃ c0, v1 = .isTrue c0) ∨ (∃ k m d cl, v1 = .pi k m d cl) ∨
+              (∃ m1 m2 f cl, v1 = .sigma m1 m2 f cl) ∨
               (∃ d t, v1 = .liftTy d t)) →
-            ((∃ n, v2 = .space n) ∨ v2 = .u64Ty ∨ v2 = .unitTy ∨ v2 = .boolTy ∨
-              v2 = .neverTy ∨ v2 = .prop ∨ (∃ c0, v2 = .isTrue c0) ∨
-              (∃ k m d cl, v2 = .pi k m d cl) ∨ (∃ m1 m2 f cl,
-                v2 = .sigma m1 m2 f cl) ∨
+            ((∃ n, v2 = .space n) ∨ (∃ ty, v2 = .intTy ty) ∨ v2 = .unitTy ∨
+              v2 = .boolTy ∨ v2 = .neverTy ∨ v2 = .prop ∨
+              (∃ c0, v2 = .isTrue c0) ∨ (∃ k m d cl, v2 = .pi k m d cl) ∨
+              (∃ m1 m2 f cl, v2 = .sigma m1 m2 f cl) ∨
               (∃ d t, v2 = .liftTy d t)) →
             conv (fuel' + 1) prog tyEnv (.space 0) v1 v2 = .ok true →
             SemValEquiv T T sv1 sv2 := by
@@ -868,10 +878,11 @@ mutual
                 exact hTypeForm
                   (Or.inl ⟨n1, rfl⟩) (Or.inl ⟨n2, rfl⟩) hC0
             | _ => simp [conv] at hC0
-          | u64Ty =>
+          | intTy ty1 =>
             cases v2 with
-            | u64Ty =>
-                exact hTypeForm (Or.inr (Or.inl rfl)) (Or.inr (Or.inl rfl)) hC0
+            | intTy ty2 =>
+                exact hTypeForm (Or.inr (Or.inl ⟨ty1, rfl⟩))
+                  (Or.inr (Or.inl ⟨ty2, rfl⟩)) hC0
             | _ => simp [conv] at hC0
           | unitTy =>
             cases v2 with
@@ -957,12 +968,12 @@ mutual
               exact SemValEquiv.trans (SemTyEquiv.symm hT1) hT2
                 (SemValEquiv.symm hT1 hB1) hB2
             | _ => simp [conv] at hC0
-          | u64Lit w1 =>
+          | intLit w1 =>
             cases v2 with
-            | u64Lit w2 =>
+            | intLit w2 =>
               simp only [conv, Except.ok.injEq, beq_iff_eq] at hC0; subst hC0
-              obtain ⟨hT1, hW1⟩ := evalValSem_inv_u64Lit hProp hV1
-              obtain ⟨hT2, hW2⟩ := evalValSem_inv_u64Lit hProp hV2
+              obtain ⟨hT1, hW1⟩ := evalValSem_inv_intLit hProp hV1
+              obtain ⟨hT2, hW2⟩ := evalValSem_inv_intLit hProp hV2
               exact SemValEquiv.trans (SemTyEquiv.symm hT1) hT2
                 (SemValEquiv.symm hT1 hW1) hW2
             | _ => simp [conv] at hC0
@@ -1522,58 +1533,18 @@ mutual
                         Or.inr hResTySem⟩
               | _ => cases h1
         | _ => simp [convNeutral] at hConv
-      | @primBinAdd l1 r1 lv1 rv1 Tl1 Tr1 sl1 sr1 hL1 hTl1 hVl1 hR1 hTr1 hVr1 =>
+      | @primBinAdd ty1 l1 r1 lv1 rv1 Tl1 Tr1 sl1 sr1
+          hL1 hTl1 hVl1 hR1 hTr1 hVr1 =>
         cases hN2 with
-        | @primBinAdd l2 r2 lv2 rv2 Tl2 Tr2 sl2 sr2 hL2 hTl2 hVl2 hR2 hTr2
-            hVr2 =>
-          unfold convNeutral at hConv; dsimp only at hConv
-          obtain ⟨lOk, hLConv, h1⟩ := except_bind_ok hConv
-          cases lOk
-          · cases h1
-          · obtain ⟨rOk, hRConv, h2⟩ := except_bind_ok h1
-            cases rOk
-            · cases h2
-            · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-                Except.ok.injEq, Option.some.injEq] at h2
-              subst h2
-              have hU64Ty : EvalTySem prog Δ lvl ρ .u64Ty SemTy.u64 :=
-                .sort (EvalValSem.ofRaw .u64Ty) (SortedCode.unpack_pack _)
-              have hLvEq : lv1 = lv2 :=
-                congrArg SemVal.unU64 (SemValEquiv.eq_of_same
-                (conv_sound_val hDefValid hEnv hLConv (Or.inr hU64Ty)
-                  ⟨_, _, hL1, hTl1, hVl1⟩ ⟨_, _, hL2, hTl2, hVl2⟩))
-              have hRvEq : rv1 = rv2 :=
-                congrArg SemVal.unU64 (SemValEquiv.eq_of_same
-                (conv_sound_val hDefValid hEnv hRConv (Or.inr hU64Ty)
-                  ⟨_, _, hR1, hTr1, hVr1⟩ ⟨_, _, hR2, hTr2, hVr2⟩))
-              subst hLvEq; subst hRvEq
-              exact Or.inr ⟨SemTyEquiv.refl _, SemValEquiv.refl _ _,
-                Or.inr hU64Ty⟩
-        | @primBinCmp op2 _ _ _ _ _ _ _ _ _ hOp2 _ _ _ _ _ _ =>
+        | @primBinAdd ty2 l2 r2 lv2 rv2 Tl2 Tr2 sl2 sr2
+            hL2 hTl2 hVl2 hR2 hTr2 hVr2 =>
           unfold convNeutral at hConv; dsimp only at hConv
           split at hConv
           · cases hConv
-          · rename_i hOpEq
-            have hOp := coreBinOp_bne_false hOpEq; subst hOp
-            simp [evalPureCVal] at hOp2
-        | _ => simp [convNeutral] at hConv
-      | @primBinCmp op1 l1 r1 lv1 rv1 b1 Tl1 Tr1 sl1 sr1 hOp1 hL1 hTl1 hVl1 hR1
-          hTr1 hVr1 =>
-        cases hN2 with
-        | @primBinAdd _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
-          unfold convNeutral at hConv; dsimp only at hConv
-          split at hConv
-          · cases hConv
-          · rename_i hOpEq
-            have hOp := coreBinOp_bne_false hOpEq; subst hOp
-            simp [evalPureCVal] at hOp1
-        | @primBinCmp op2 l2 r2 lv2 rv2 b2 Tl2 Tr2 sl2 sr2 hOp2 hL2 hTl2 hVl2
-            hR2 hTr2 hVr2 =>
-          unfold convNeutral at hConv; dsimp only at hConv
-          split at hConv
-          · cases hConv
-          · rename_i hOpEq
-            have hOp := coreBinOp_bne_false hOpEq; subst hOp
+          · rename_i hCond
+            simp only [Bool.or_eq_true, not_or] at hCond
+            have hTyEq : ty1 = ty2 := by simpa [bne_iff_ne] using hCond.2
+            subst hTyEq
             obtain ⟨lOk, hLConv, h1⟩ := except_bind_ok hConv
             cases lOk
             · cases h1
@@ -1583,60 +1554,130 @@ mutual
               · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte,
                   Except.ok.injEq, Option.some.injEq] at h2
                 subst h2
-                have hU64Ty : EvalTySem prog Δ lvl ρ .u64Ty SemTy.u64 :=
-                  .sort (EvalValSem.ofRaw .u64Ty) (SortedCode.unpack_pack _)
+                have hIntTy : EvalTySem prog Δ lvl ρ (.intTy ty1)
+                    (SemTy.int ty1) :=
+                  .sort (EvalValSem.ofRaw (.intTy ty1))
+                    (SortedCode.unpack_pack _)
                 have hLvEq : lv1 = lv2 :=
-                  congrArg SemVal.unU64 (SemValEquiv.eq_of_same
-                  (conv_sound_val hDefValid hEnv hLConv (Or.inr hU64Ty)
+                  congrArg SemVal.unInt (SemValEquiv.eq_of_same
+                  (conv_sound_val hDefValid hEnv hLConv (Or.inr hIntTy)
                     ⟨_, _, hL1, hTl1, hVl1⟩ ⟨_, _, hL2, hTl2, hVl2⟩))
                 have hRvEq : rv1 = rv2 :=
-                  congrArg SemVal.unU64 (SemValEquiv.eq_of_same
-                  (conv_sound_val hDefValid hEnv hRConv (Or.inr hU64Ty)
+                  congrArg SemVal.unInt (SemValEquiv.eq_of_same
+                  (conv_sound_val hDefValid hEnv hRConv (Or.inr hIntTy)
+                    ⟨_, _, hR1, hTr1, hVr1⟩ ⟨_, _, hR2, hTr2, hVr2⟩))
+                subst hLvEq; subst hRvEq
+                exact Or.inr ⟨SemTyEquiv.refl _, SemValEquiv.refl _ _,
+                  Or.inr hIntTy⟩
+        | @primBinCmp op2 _ _ _ _ _ _ _ _ _ _ hOp2 _ _ _ _ _ _ =>
+          unfold convNeutral at hConv; dsimp only at hConv
+          split at hConv
+          · cases hConv
+          · rename_i hOpEq
+            simp only [Bool.or_eq_true, not_or] at hOpEq
+            have hOp := coreBinOp_bne_false hOpEq.1; subst hOp
+            exact False.elim (evalPureCVal_wrappingAdd_ne_bool hOp2 rfl)
+        | _ => simp [convNeutral] at hConv
+      | @primBinCmp op1 ty1 l1 r1 lv1 rv1 b1 Tl1 Tr1 sl1 sr1
+          hOp1 hL1 hTl1 hVl1 hR1 hTr1 hVr1 =>
+        cases hN2 with
+        | @primBinAdd _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
+          unfold convNeutral at hConv; dsimp only at hConv
+          split at hConv
+          · cases hConv
+          · rename_i hOpEq
+            simp only [Bool.or_eq_true, not_or] at hOpEq
+            have hOp := coreBinOp_bne_false hOpEq.1; subst hOp
+            exact False.elim (evalPureCVal_wrappingAdd_ne_bool hOp1 rfl)
+        | @primBinCmp op2 ty2 l2 r2 lv2 rv2 b2 Tl2 Tr2 sl2 sr2
+            hOp2 hL2 hTl2 hVl2 hR2 hTr2 hVr2 =>
+          unfold convNeutral at hConv; dsimp only at hConv
+          split at hConv
+          · cases hConv
+          · rename_i hCond
+            simp only [Bool.or_eq_true, not_or] at hCond
+            have hOp := coreBinOp_bne_false hCond.1; subst hOp
+            have hTyEq : ty1 = ty2 := by simpa [bne_iff_ne] using hCond.2
+            subst hTyEq
+            obtain ⟨lOk, hLConv, h1⟩ := except_bind_ok hConv
+            cases lOk
+            · cases h1
+            · obtain ⟨rOk, hRConv, h2⟩ := except_bind_ok h1
+              cases rOk
+              · cases h2
+              · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+                  Except.ok.injEq, Option.some.injEq] at h2
+                subst h2
+                have hIntTy : EvalTySem prog Δ lvl ρ (.intTy ty1)
+                    (SemTy.int ty1) :=
+                  .sort (EvalValSem.ofRaw (.intTy ty1))
+                    (SortedCode.unpack_pack _)
+                have hLvEq : lv1 = lv2 :=
+                  congrArg SemVal.unInt (SemValEquiv.eq_of_same
+                  (conv_sound_val hDefValid hEnv hLConv (Or.inr hIntTy)
+                    ⟨_, _, hL1, hTl1, hVl1⟩ ⟨_, _, hL2, hTl2, hVl2⟩))
+                have hRvEq : rv1 = rv2 :=
+                  congrArg SemVal.unInt (SemValEquiv.eq_of_same
+                  (conv_sound_val hDefValid hEnv hRConv (Or.inr hIntTy)
                     ⟨_, _, hR1, hTr1, hVr1⟩ ⟨_, _, hR2, hTr2, hVr2⟩))
                 subst hLvEq; subst hRvEq
                 have hbEq : b1 = b2 := CVal.bool.inj (hOp1.symm.trans hOp2)
                 subst hbEq
-                have hBoolTy : EvalTySem prog Δ lvl ρ (coreBinOpValTy op1)
+                have hBoolTy : EvalTySem prog Δ lvl ρ (coreBinOpValTy ty1 op1)
                   SemTy.bool := by
                   cases op1 with
-                  | wrappingAdd => simp [evalPureCVal] at hOp1
+                  | wrappingAdd =>
+                    exact False.elim
+                      (evalPureCVal_wrappingAdd_ne_bool hOp1 rfl)
                   | _ =>
                     exact .sort (EvalValSem.ofRaw .boolTy)
                       (SortedCode.unpack_pack _)
                 exact Or.inr ⟨SemTyEquiv.refl _, SemValEquiv.refl _ _,
                   Or.inr hBoolTy⟩
         | _ => simp [convNeutral] at hConv
-      | @divUnchecked l1 r1 p1 lv1 rv1 Tl1 Tr1 Tp1 sl1 sr1 sp1 pSv1 cP1
-          hL1 hTl1 hVl1 hR1 hTr1 hVr1 _ _ _ _ =>
+      | @divUnchecked ty1 l1 r1 nz1 nov1 lv1 rv1 Tl1 Tr1 Tnz1 Tnov1
+          sl1 sr1 snz1 snov1 nzSv1 novSv1 cNz1 cNov1
+          hL1 hTl1 hVl1 hR1 hTr1 hVr1 _ _ _ _ _ _ _ _ =>
         cases hN2 with
-        | @divUnchecked l2 r2 p2 lv2 rv2 Tl2 Tr2 Tp2 sl2 sr2 sp2 pSv2 cP2
-            hL2 hTl2 hVl2 hR2 hTr2 hVr2 _ _ _ _ =>
+        | @divUnchecked ty2 l2 r2 nz2 nov2 lv2 rv2 Tl2 Tr2 Tnz2 Tnov2
+            sl2 sr2 snz2 snov2 nzSv2 novSv2 cNz2 cNov2
+            hL2 hTl2 hVl2 hR2 hTr2 hVr2 _ _ _ _ _ _ _ _ =>
           unfold convNeutral at hConv; dsimp only at hConv
-          obtain ⟨lOk, hLConv, h1⟩ := except_bind_ok hConv
-          cases lOk
-          · cases h1
-          · obtain ⟨rOk, hRConv, h2⟩ := except_bind_ok h1
-            cases rOk
-            · cases h2
-            · obtain ⟨pOk, _, h3⟩ := except_bind_ok h2
-              cases pOk
-              · cases h3
-              · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-                  Except.ok.injEq, Option.some.injEq] at h3
-                subst h3
-                have hU64Ty : EvalTySem prog Δ lvl ρ .u64Ty SemTy.u64 :=
-                  .sort (EvalValSem.ofRaw .u64Ty) (SortedCode.unpack_pack _)
-                have hLvEq : lv1 = lv2 :=
-                  congrArg SemVal.unU64 (SemValEquiv.eq_of_same
-                  (conv_sound_val hDefValid hEnv hLConv (Or.inr hU64Ty)
-                    ⟨_, _, hL1, hTl1, hVl1⟩ ⟨_, _, hL2, hTl2, hVl2⟩))
-                have hRvEq : rv1 = rv2 :=
-                  congrArg SemVal.unU64 (SemValEquiv.eq_of_same
-                  (conv_sound_val hDefValid hEnv hRConv (Or.inr hU64Ty)
-                    ⟨_, _, hR1, hTr1, hVr1⟩ ⟨_, _, hR2, hTr2, hVr2⟩))
-                subst hLvEq; subst hRvEq
-                exact Or.inr ⟨SemTyEquiv.refl _, SemValEquiv.refl _ _,
-                  Or.inr hU64Ty⟩
+          split at hConv
+          · cases hConv
+          · rename_i hTyEq
+            have hEq : ty1 = ty2 := by simpa [bne_iff_ne] using hTyEq
+            subst hEq
+            obtain ⟨lOk, hLConv, h1⟩ := except_bind_ok hConv
+            cases lOk
+            · cases h1
+            · obtain ⟨rOk, hRConv, h2⟩ := except_bind_ok h1
+              cases rOk
+              · cases h2
+              · obtain ⟨nzOk, _, h3⟩ := except_bind_ok h2
+                cases nzOk
+                · cases h3
+                · obtain ⟨novOk, _, h4⟩ := except_bind_ok h3
+                  cases novOk
+                  · cases h4
+                  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+                      Except.ok.injEq, Option.some.injEq] at h4
+                    subst h4
+                    have hIntTy : EvalTySem prog Δ lvl ρ (.intTy ty1)
+                        (SemTy.int ty1) :=
+                      .sort (EvalValSem.ofRaw (.intTy ty1))
+                        (SortedCode.unpack_pack _)
+                    have hLvEq : lv1 = lv2 :=
+                      congrArg SemVal.unInt (SemValEquiv.eq_of_same
+                      (conv_sound_val hDefValid hEnv hLConv (Or.inr hIntTy)
+                        ⟨_, _, hL1, hTl1, hVl1⟩ ⟨_, _, hL2, hTl2, hVl2⟩))
+                    have hRvEq : rv1 = rv2 :=
+                      congrArg SemVal.unInt (SemValEquiv.eq_of_same
+                      (conv_sound_val hDefValid hEnv hRConv (Or.inr hIntTy)
+                        ⟨_, _, hR1, hTr1, hVr1⟩ ⟨_, _, hR2, hTr2, hVr2⟩))
+                    subst hLvEq; subst hRvEq
+                    exact Or.inr ⟨SemTyEquiv.refl _, SemValEquiv.refl _ _,
+                      Or.inr hIntTy⟩
         | _ => simp [convNeutral] at hConv
       | @unitRec mEnv1 mBody1 sEnv1 scrut1 Ts1 Tb1 s01 b01 bodyV1 cB1 sM1 M1 sv1
           cM1

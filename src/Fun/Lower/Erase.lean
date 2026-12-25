@@ -63,13 +63,14 @@ public theorem collectAppSpine_bound (t : Term) (acc : List Term) :
     simp only [collectAppSpine]
     simp only [termSize] at h |-
     omega
-  | .space _ | .cap | .u64Ty | .unitTy | .unitLit | .boolTy | .boolLit _
+  | .space _ | .cap | .intTy _ | .unitTy | .unitLit | .boolTy | .boolLit _
   | .neverTy | .capRef _ | .pi _ _ _ _ | .lam _ | .var _ | .defRef _
-  | .letIn _ _ _ _ | .u64Lit _ | .primBin _ _ _ | .unitRec _ _ _
+  | .letIn _ _ _ _ | .intLit _ | .primBin _ _ _ _ | .unitRec _ _ _
   | .boolRec _ _ _ _ | .neverRec _ _ | .trapAbort _ _
   | .sigma _ _ _ _ | .pair _ _ _ _ | .fst _ _ _ | .snd _ _ _
   | .liftTy _ _ | .lift _ | .lower _
-  | .prop | .isTrue _ | .trueIntro | .divUnchecked _ _ _ => by
+  | .prop | .isTrue _ | .trueIntro | .falseElim _
+  | .divUnchecked _ _ _ _ _ => by
     simp [collectAppSpine]
 
 mutual
@@ -87,7 +88,7 @@ mutual
         let rVal <- eraseExpr prog bound mask val
         let rBody <- eraseExpr prog bound (true :: mask) body
         .ok (.letIn rVal rBody)
-    | .u64Lit v => .ok (.num v)
+    | .intLit v => .ok (.int v)
     | .unitLit => .ok .unit
     | .unitRec _ scrut body => do
       let rs <- eraseExpr prog bound mask scrut
@@ -102,7 +103,7 @@ mutual
     | .neverRec _ scrut => eraseExpr prog bound mask scrut
     | .trapAbort reason _ => .ok (.trap (eraseTrapReason reason))
     | .ann t _ => eraseExpr prog bound mask t
-    | .primBin op l r => do
+    | .primBin op _ l r => do
       let rl <- eraseExpr prog bound mask l
       let rr <- eraseExpr prog bound mask r
       .ok (.bin (eraseBinOp op) rl rr)
@@ -139,10 +140,12 @@ mutual
             .error (.eraseError s!"missing arguments calling {d.name}")
         else
           .error (.eraseError s!"forward or recursive call to def {id}")
-    | .space _ | .cap | .u64Ty | .unitTy | .boolTy | .neverTy | .capRef _
+    | .space _ | .cap | .intTy _ | .unitTy | .boolTy | .neverTy | .capRef _
     | .pi _ _ _ _ | .lam _ | .sigma _ _ _ _ | .liftTy _ _
     | .prop | .isTrue _ | .trueIntro =>
       .error (.eraseError "non-runtime term in erased value position")
+    | .falseElim _ =>
+      .error (.eraseError "falseElim in runtime expression")
     | .pair m1 m2 a b =>
       if m1 != .zero && m2 != .zero then do
         let ra <- eraseExpr prog bound mask a
@@ -172,7 +175,7 @@ mutual
         .ok (.snd rp)
     | .lift v => eraseExpr prog bound mask v
     | .lower v => eraseExpr prog bound mask v
-    | .divUnchecked l r _ => do
+    | .divUnchecked _ l r _ _ => do
       let rl <- eraseExpr prog bound mask l
       let rr <- eraseExpr prog bound mask r
       .ok (.bin .divUnchecked rl rr)

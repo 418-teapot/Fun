@@ -5,17 +5,18 @@ public import Proof.Runtime.SmallStep
 
 namespace Proof.Runtime
 
+open Fun.Common
 open Fun.Runtime
 
 public inductive RTy where
-  | u64
+  | int  (ty : IntType)
   | bool
   | unit
   | pair (t1 t2 : RTy)
   deriving Repr, BEq, DecidableEq
 
-@[expose] public def binOpRetTy : RBinOp → RTy
-  | .wrappingAdd | .divUnchecked => .u64
+@[expose] public def binOpRetTy (ty : IntType) : RBinOp → RTy
+  | .wrappingAdd | .divUnchecked => .int ty
   | .eq | .ne | .lt | .le => .bool
 
 public structure FuncSig where
@@ -24,7 +25,8 @@ public structure FuncSig where
   deriving Repr, BEq, DecidableEq
 
 public inductive ValHasType : Value → RTy → Prop where
-  | u64 (v : BitVec 64) : ValHasType (.u64 v) .u64
+  | int {v : IntVal} {ty : IntType} :
+    v.ty = ty → ValHasType (.int v) (.int ty)
   | bool (b : Bool) : ValHasType (.bool b) .bool
   | unit : ValHasType .unit .unit
   | pair {v1 v2 : Value} {t1 t2 : RTy} :
@@ -75,8 +77,8 @@ private theorem EnvHasType.reverse {vs : List Value} {ts : List RTy}
 mutual
   public inductive ExprHasType (sigs : Array FuncSig) (bound : Nat) :
       List RTy → RExpr → RTy → Prop where
-    | num {ctx : List RTy} (v : BitVec 64) :
-      ExprHasType sigs bound ctx (.num v) .u64
+    | int {ctx : List RTy} (v : IntVal) :
+      ExprHasType sigs bound ctx (.int v) (.int v.ty)
     | bool {ctx : List RTy} (b : Bool) :
       ExprHasType sigs bound ctx (.bool b) .bool
     | unit {ctx : List RTy} :
@@ -100,10 +102,10 @@ mutual
       ExprHasType sigs bound ctx thenBranch ty →
       ExprHasType sigs bound ctx elseBranch ty →
       ExprHasType sigs bound ctx (.ifElse cond thenBranch elseBranch) ty
-    | bin {ctx : List RTy} {op : RBinOp} {l r : RExpr} :
-      ExprHasType sigs bound ctx l .u64 →
-      ExprHasType sigs bound ctx r .u64 →
-      ExprHasType sigs bound ctx (.bin op l r) (binOpRetTy op)
+    | bin {ctx : List RTy} {op : RBinOp} {ty : IntType} {l r : RExpr} :
+      ExprHasType sigs bound ctx l (.int ty) →
+      ExprHasType sigs bound ctx r (.int ty) →
+      ExprHasType sigs bound ctx (.bin op l r) (binOpRetTy ty op)
     | call {ctx : List RTy} {targetId : Nat} {args : List RExpr}
         (hBound : targetId < bound) (hSig : targetId < sigs.size) :
       ArgsHasType sigs bound ctx args (sigs[targetId]).params →
@@ -171,10 +173,10 @@ mutual
       (hEval : evalExpr prog bound env expr = .ok v) :
       ValHasType v ty := by
     cases hExpr with
-    | num _ =>
+    | int _ =>
       simp [evalExpr] at hEval
       subst hEval
-      exact .u64 _
+      exact .int rfl
     | bool _ =>
       simp [evalExpr] at hEval
       subst hEval
@@ -223,7 +225,7 @@ mutual
           | true =>
             simp [hCEval, Bind.bind, Except.bind] at hEval
             exact evalExpr_preserves_type hProg hEnv hT hEval
-    | @bin _ op l r hL hR =>
+    | @bin _ op ty l r hL hR =>
       unfold evalExpr at hEval
       cases hLEval : evalExpr prog bound env l with
       | error t =>
@@ -235,22 +237,32 @@ mutual
         | ok rv =>
           have hLTy := evalExpr_preserves_type hProg hEnv hL hLEval
           have hRTy := evalExpr_preserves_type hProg hEnv hR hREval
-          cases hLTy
-          cases hRTy
+          cases hLTy with | int ha =>
+          cases hRTy with | int hb =>
+          have hTy := ha.trans hb.symm
           cases op <;> simp [hLEval, hREval, Bind.bind, Except.bind] at hEval
-          · subst hEval
-            exact .u64 _
-          · split at hEval
+          · rw [IntVal.wrappingAdd?_eq_some hTy] at hEval
+            cases hEval
+            exact .int (by simp [ha])
+          · simp only [hTy, ↓reduceIte] at hEval
+            split at hEval
             · simp at hEval
-            · cases hEval
-              exact .u64 _
-          · subst hEval
+            · split at hEval
+              · simp at hEval
+              · rw [IntVal.div?_eq_some hTy] at hEval
+                cases hEval
+                exact .int (by simp [ha])
+          · rw [IntVal.eq?_eq_some hTy] at hEval
+            cases hEval
             exact .bool _
-          · subst hEval
+          · rw [IntVal.ne?_eq_some hTy] at hEval
+            cases hEval
             exact .bool _
-          · subst hEval
+          · rw [IntVal.lt?_eq_some hTy] at hEval
+            cases hEval
             exact .bool _
-          · subst hEval
+          · rw [IntVal.le?_eq_some hTy] at hEval
+            cases hEval
             exact .bool _
     | @call _ targetId args hBound hSig hArgs =>
       have hTargetProg : targetId < prog.funcs.size := hProg.size_eq ▸ hSig
@@ -352,9 +364,9 @@ mutual
       | .ok v => Steps prog (.eval env expr k) (.ret v k)
       | .error t => Steps prog (.eval env expr k) (.trap t k) := by
     cases hExpr with
-    | num _ =>
+    | int _ =>
       simp only [evalExpr]
-      exact .single .num
+      exact .single .int
     | bool _ =>
       simp only [evalExpr]
       exact .single .bool
@@ -442,7 +454,7 @@ mutual
             | ok _ =>
               simp only [hTEval] at ihT
               exact .step .ifElse (ihC.trans (.step .retIfTrue ihT))
-    | @bin _ op l r hL hR =>
+    | @bin _ op ty l r hL hR =>
       have ihL := evalExpr_sound hProg hEnv hL (.binLeft op env r :: k)
       unfold evalExpr
       cases hLEval : evalExpr prog bound env l with
@@ -453,10 +465,10 @@ mutual
       | ok lv =>
         simp only [hLEval] at ihL
         have hLTy := evalExpr_preserves_type hProg hEnv hL hLEval
-        cases hLTy
+        cases hLTy with | int ha =>
         rename_i a
         have ihR :=
-          evalExpr_sound hProg hEnv hR (.binRight op (.u64 a) :: k)
+          evalExpr_sound hProg hEnv hR (.binRight op (.int a) :: k)
         cases hREval : evalExpr prog bound env r with
         | error t =>
           simp only [hREval] at ihR
@@ -466,31 +478,51 @@ mutual
         | ok rv =>
           simp only [hREval] at ihR
           have hRTy := evalExpr_preserves_type hProg hEnv hR hREval
-          cases hRTy
+          cases hRTy with | int hb =>
           rename_i b
+          have hTy := ha.trans hb.symm
           cases op <;> simp only [Bind.bind, Except.bind]
-          · exact .step .bin
+          · rw [IntVal.wrappingAdd?_eq_some hTy]
+            exact .step .bin
               (ihL.trans (.step .retBinLeft
-                (ihR.trans (.single .retBinWrappingAdd))))
-          · by_cases hb : b = 0
-            · subst hb
-              simp only [beq_self_eq_true, ↓reduceIte]
+                (ihR.trans (.single
+                  (.retBinWrappingAdd (IntVal.wrappingAdd?_eq_some hTy))))))
+          · simp only [hTy, beq_self_eq_true, ↓reduceIte]
+            by_cases hZero : b.isZero = true
+            · simp only [hZero, ↓reduceIte]
               exact .step .bin
                 (ihL.trans (.step .retBinLeft
-                  (ihR.trans (.single .retBinDivUncheckedZero))))
-            · have hbBool : (b == 0) = false := beq_false_of_ne hb
-              simp only [hbBool, Bool.false_eq_true, ↓reduceIte]
-              exact .step .bin
-                (ihL.trans (.step .retBinLeft
-                  (ihR.trans (.single (.retBinDivUncheckedOk hb)))))
-          · exact .step .bin
-              (ihL.trans (.step .retBinLeft (ihR.trans (.single .retBinEq))))
-          · exact .step .bin
-              (ihL.trans (.step .retBinLeft (ihR.trans (.single .retBinNe))))
-          · exact .step .bin
-              (ihL.trans (.step .retBinLeft (ihR.trans (.single .retBinLt))))
-          · exact .step .bin
-              (ihL.trans (.step .retBinLeft (ihR.trans (.single .retBinLe))))
+                  (ihR.trans (.single (.retBinDivUncheckedZero hTy hZero)))))
+            · simp only [hZero]
+              by_cases hOv : IntVal.isDivOverflow a b = true
+              · simp only [hOv, ↓reduceIte]
+                exact .step .bin
+                  (ihL.trans (.step .retBinLeft
+                    (ihR.trans (.single
+                      (.retBinDivUncheckedOverflow hTy hZero hOv)))))
+              · simp only [hOv]
+                rw [IntVal.div?_eq_some hTy]
+                exact .step .bin
+                  (ihL.trans (.step .retBinLeft
+                    (ihR.trans (.single
+                      (.retBinDivUncheckedOk hTy hZero hOv
+                        (IntVal.div?_eq_some hTy))))))
+          · rw [IntVal.eq?_eq_some hTy]
+            exact .step .bin
+              (ihL.trans (.step .retBinLeft
+                (ihR.trans (.single (.retBinEq (IntVal.eq?_eq_some hTy))))))
+          · rw [IntVal.ne?_eq_some hTy]
+            exact .step .bin
+              (ihL.trans (.step .retBinLeft
+                (ihR.trans (.single (.retBinNe (IntVal.ne?_eq_some hTy))))))
+          · rw [IntVal.lt?_eq_some hTy]
+            exact .step .bin
+              (ihL.trans (.step .retBinLeft
+                (ihR.trans (.single (.retBinLt (IntVal.lt?_eq_some hTy))))))
+          · rw [IntVal.le?_eq_some hTy]
+            exact .step .bin
+              (ihL.trans (.step .retBinLeft
+                (ihR.trans (.single (.retBinLe (IntVal.le?_eq_some hTy))))))
     | @call _ targetId args hBound hSig hArgs =>
       have hTargetProg : targetId < prog.funcs.size := hProg.size_eq ▸ hSig
       have hFn := hProg.funcs_typed targetId hTargetProg

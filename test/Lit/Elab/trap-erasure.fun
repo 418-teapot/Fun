@@ -3,12 +3,14 @@
 // CHECK-NOT: {{.}}
 // CHECK: {{^}}(program (main 1){{$}}
 // CHECK-NEXT: {{^}}  (func 0 (arity 2)
-// CHECK-SAME: (let (if (ne (var 0) (num 0)) (unit) (trap contract_violation))
+// CHECK-SAME: (let (if (ne (var 0) (int u64 0)) (unit)
+// CHECK-SAME: (trap contract_violation))
 // CHECK-SAME: (seq (var 0) (div_unchecked (var 2) (var 1))))){{$}}
-// CHECK-NEXT: {{^}}  (func 1 (arity 0) (let (num 10) (let (num 2)
-// CHECK-SAME: (let (if (ne (var 0) (num 0)) (unit) (trap contract_violation))
+// CHECK-NEXT: {{^}}  (func 1 (arity 0) (let (int u64 10) (let (int u64 2)
+// CHECK-SAME: (let (if (ne (var 0) (int u64 0)) (unit)
+// CHECK-SAME: (trap contract_violation))
 // CHECK-SAME: (seq (var 0)
-// CHECK-SAME: (wrapping_add (call 0 (var 2) (var 1)) (num 3))))))){{$}}
+// CHECK-SAME: (wrapping_add (call 0 (var 2) (var 1)) (int u64 3))))))){{$}}
 // CHECK-NEXT: {{^}}){{$}}
 // CHECK-NOT: {{.}}
 

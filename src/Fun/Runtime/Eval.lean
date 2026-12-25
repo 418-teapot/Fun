@@ -4,6 +4,8 @@ public import Fun.Runtime.IR
 
 namespace Fun.Runtime
 
+open Fun.Common
+
 mutual
   /-- Well-founded evaluator over `(bound, sizeOf expr)` with no fuel and
       no `partial`. Evaluates subexpressions strictly left-to-right and
@@ -11,14 +13,14 @@ mutual
   @[expose] public def evalExpr (prog : RProgram) (bound : Nat)
       (env : List Value) (expr : RExpr) : Except Trap Value :=
     match expr with
-    | .num v => .ok (.u64 v)
+    | .int v => .ok (.int v)
     | .bool b => .ok (.bool b)
     | .unit => .ok .unit
     | .trap reason => .error reason
     | .var idx =>
       match env[idx]? with
       | some v => .ok v
-      | none => .ok (.u64 0)
+      | none => .ok (.int (IntVal.zero .u64))
     | .letIn valExpr bodyExpr => do
       let v <- evalExpr prog bound env valExpr
       evalExpr prog bound (v :: env) bodyExpr
@@ -30,19 +32,44 @@ mutual
       match cv with
       | .bool true => evalExpr prog bound env thenBranch
       | .bool false => evalExpr prog bound env elseBranch
-      | _ => .ok (.u64 0)
+      | _ => .ok (.int (IntVal.zero .u64))
     | .bin op l r => do
       let lv <- evalExpr prog bound env l
       let rv <- evalExpr prog bound env r
       match op, lv, rv with
-      | .wrappingAdd, .u64 a, .u64 b => .ok (.u64 (a + b))
-      | .divUnchecked, .u64 a, .u64 b =>
-        if b == 0 then .error .divideByZero else .ok (.u64 (a / b))
-      | .eq, .u64 a, .u64 b => .ok (.bool (a == b))
-      | .ne, .u64 a, .u64 b => .ok (.bool (a != b))
-      | .lt, .u64 a, .u64 b => .ok (.bool (BitVec.ult a b))
-      | .le, .u64 a, .u64 b => .ok (.bool (BitVec.ule a b))
-      | _, _, _ => .ok (.u64 0)
+      | .wrappingAdd, .int a, .int b =>
+        match IntVal.wrappingAdd? a b with
+        | some res => .ok (.int res)
+        | none => .ok (.int (IntVal.zero .u64))
+      | .divUnchecked, .int a, .int b =>
+        if a.ty == b.ty then
+          if b.isZero then
+            .error .divideByZero
+          else if IntVal.isDivOverflow a b then
+            .error .overflow
+          else
+            match IntVal.div? a b with
+            | some q => .ok (.int q)
+            | none => .ok (.int (IntVal.zero .u64))
+        else
+          .ok (.int (IntVal.zero .u64))
+      | .eq, .int a, .int b =>
+        match IntVal.eq? a b with
+        | some res => .ok (.bool res)
+        | none => .ok (.int (IntVal.zero .u64))
+      | .ne, .int a, .int b =>
+        match IntVal.ne? a b with
+        | some res => .ok (.bool res)
+        | none => .ok (.int (IntVal.zero .u64))
+      | .lt, .int a, .int b =>
+        match IntVal.lt? a b with
+        | some res => .ok (.bool res)
+        | none => .ok (.int (IntVal.zero .u64))
+      | .le, .int a, .int b =>
+        match IntVal.le? a b with
+        | some res => .ok (.bool res)
+        | none => .ok (.int (IntVal.zero .u64))
+      | _, _, _ => .ok (.int (IntVal.zero .u64))
     | .call targetId args => do
       if _hBound : targetId < bound then
         if hFuncs : targetId < prog.funcs.size then
@@ -51,11 +78,11 @@ mutual
           if argVals.length == fn.arity then
             evalExpr prog targetId argVals.reverse fn.body
           else
-            .ok (.u64 0)
+            .ok (.int (IntVal.zero .u64))
         else
-          .ok (.u64 0)
+          .ok (.int (IntVal.zero .u64))
       else
-        .ok (.u64 0)
+        .ok (.int (IntVal.zero .u64))
     | .pair a b => do
       let va <- evalExpr prog bound env a
       let vb <- evalExpr prog bound env b
@@ -64,12 +91,12 @@ mutual
       let vp <- evalExpr prog bound env p
       match vp with
       | .pair a _ => .ok a
-      | _ => .ok (.u64 0)
+      | _ => .ok (.int (IntVal.zero .u64))
     | .snd p => do
       let vp <- evalExpr prog bound env p
       match vp with
       | .pair _ b => .ok b
-      | _ => .ok (.u64 0)
+      | _ => .ok (.int (IntVal.zero .u64))
   termination_by (bound, sizeOf expr)
 
   @[expose] public def evalArgs (prog : RProgram) (bound : Nat)
@@ -88,6 +115,6 @@ end
     let mainFn := prog.funcs[prog.mainId]
     evalExpr prog prog.mainId [] mainFn.body
   else
-    .ok (.u64 0)
+    .ok (.int (IntVal.zero .u64))
 
 end Fun.Runtime

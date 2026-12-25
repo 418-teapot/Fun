@@ -275,7 +275,24 @@ mutual
       let inner <- parseUnary tokens bang.next bang.hBnd
       .ok (inner.liftAdv (Nat.le_of_lt bang.hLt) |>.map (.not bang.val))
     | none =>
-      parsePostfix tokens pos hPos
+      match consumeKind? tokens pos .minus with
+      | some minus =>
+        let num? := consumeMap? tokens minus.next fun
+          | .intLit n => some n
+          | _ => none
+        match num? with
+        | some num =>
+          .ok {
+            val := .num minus.val (-(num.val.val : Int))
+            next := num.next
+            hLt := by have := minus.hLt; have := num.hLt; omega
+            hBnd := num.hBnd
+          }
+        | none =>
+          let msg := "unary '-' is only supported on integer literals"
+          .error (FunError.parse minus.val msg)
+      | none =>
+        parsePostfix tokens pos hPos
   termination_by (tokens.size - pos, 3)
   decreasing_by
     . apply Prod.Lex.left
@@ -341,7 +358,7 @@ mutual
       let tok := tokens[pos]
       match tok.kind with
       | .intLit n =>
-        .ok { val := .num tok.loc n, next := pos + 1,
+        .ok { val := .num tok.loc (n : Int), next := pos + 1,
               hLt := by omega, hBnd := by omega }
       | .kwTrue =>
         .ok { val := .boolLit tok.loc true, next := pos + 1,

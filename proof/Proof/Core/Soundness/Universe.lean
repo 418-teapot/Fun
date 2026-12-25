@@ -4,6 +4,7 @@ public import Proof.Core.Soundness.UniverseLayer
 
 namespace Proof.Core
 
+open Fun.Common
 open Fun.Core
 
 noncomputable section
@@ -238,8 +239,9 @@ public theorem SemTyEquiv.transport_spec {prog : CProgram} {T1 T2 : SemTy prog}
 @[expose] public def SemTy.prop {prog : CProgram} (p : SemProp) : SemTy prog :=
   SemTy.ofSorted (.prop p)
 
-@[expose] public def SemTy.u64 {prog : CProgram} : SemTy prog :=
-  SemTy.ofSorted (.s0 ⟨SemType.u64, .u64⟩)
+@[expose] public def SemTy.int {prog : CProgram} (ty : IntType) :
+    SemTy prog :=
+  SemTy.ofSorted (.s0 ⟨SemType.int ty, .int ty⟩)
 
 @[expose] public def SemTy.bool {prog : CProgram} : SemTy prog :=
   SemTy.ofSorted (.s0 ⟨SemType.bool, .bool⟩)
@@ -462,12 +464,12 @@ public theorem SemTy.sortTy_valEq_iff {prog : CProgram} (s : TySort)
   | .s2, _, n + 1, h => by cases h
 
 -- Base-type value constructors and destructors.
-@[expose] public def SemVal.mkU64 {prog : CProgram} (w : BitVec 64) : SemVal
-    (SemTy.u64 (prog := prog)) :=
+@[expose] public def SemVal.mkInt {prog : CProgram} {ty : IntType}
+    (w : BitVec ty.width.bits) : SemVal (SemTy.int (prog := prog) ty) :=
   ULift.up (ULift.up (ULift.up w))
 
-@[expose] public def SemVal.unU64 {prog : CProgram} (x : SemVal (SemTy.u64
-    (prog := prog))) : BitVec 64 :=
+@[expose] public def SemVal.unInt {prog : CProgram} {ty : IntType}
+    (x : SemVal (SemTy.int (prog := prog) ty)) : BitVec ty.width.bits :=
   x.down.down.down
 
 @[expose] public def SemVal.mkBool {prog : CProgram} (b : Bool) : SemVal
@@ -2193,8 +2195,8 @@ public theorem SemTyEquiv.not_prop_of_ne_tag {prog : CProgram}
   rw [(layer2 prog).asProp_none_of_ne hTag]
   intro h; cases h
 
-public theorem not_isPropTy_u64 {prog : CProgram} : ¬ IsPropTy (SemTy.u64
-    (prog := prog)) :=
+public theorem not_isPropTy_int {prog : CProgram} (ty : IntType) :
+    ¬ IsPropTy (SemTy.int (prog := prog) ty) :=
   SemTyEquiv.not_prop_of_ne_tag (by intro h; cases h)
 
 public theorem not_isPropTy_bool {prog : CProgram} : ¬ IsPropTy (SemTy.bool
@@ -2287,8 +2289,8 @@ public theorem SortedCode.mkPi_valEq_app {prog : CProgram} {sA1 sB1 sA2 sB2 :
   SortedCode.mkPi_valEq_app_notAll (SortedCode.mkPi_notAll_of_notProp hNot1) hEq
     hF hA
 
-public theorem SemVal.mkU64_unU64 {prog : CProgram}
-    (x : SemVal (SemTy.u64 (prog := prog))) : SemVal.mkU64 x.unU64 = x := by
+public theorem SemVal.mkInt_unInt {prog : CProgram} {ty : IntType}
+    (x : SemVal (SemTy.int (prog := prog) ty)) : SemVal.mkInt x.unInt = x := by
   rcases x with ⟨⟨⟨w⟩⟩⟩; rfl
 
 public theorem SemVal.mkBool_unBool {prog : CProgram}

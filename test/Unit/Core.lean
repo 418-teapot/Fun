@@ -6,9 +6,24 @@ import Fun.Runtime.Eval
 
 namespace FunTest.Core
 
+open Fun.Common
 open Fun.Core
 open Fun.Lower
 open Fun.Runtime
+
+private def u64TyTerm : Term := .intTy .u64
+
+private def u64LitTerm (n : Nat) : Term :=
+  .intLit (IntVal.u64 (BitVec.ofNat 64 n))
+
+private def u64Val (n : Nat) : Value :=
+  .int (IntVal.u64 (BitVec.ofNat 64 n))
+
+private def intLitOf (ty : IntType) (n : Int) : Term :=
+  .intLit { ty := ty, bits := BitVec.ofInt ty.width.bits n }
+
+private def intValOf (ty : IntType) (n : Int) : Value :=
+  .int { ty := ty, bits := BitVec.ofInt ty.width.bits n }
 
 private instance {E A : Type} [BEq E] [BEq A] : BEq (Except E A) where
   beq
@@ -34,14 +49,15 @@ private def emptyProg : CProgram :=
 private def trapDecl : CCapDecl :=
   { name := "Trap", fields := [] }
 
-private def pureMain (body : Term) (caps : Array CCapDecl := #[]) : CProgram :=
+private def pureMain (body : Term) (caps : Array CCapDecl := #[])
+    (retTy : Term := u64TyTerm) : CProgram :=
   { caps := caps
     defs := #[{
       name := "main"
       unfold := false
       piKind := .pure
       params := []
-      retTy := .u64Ty
+      retTy := retTy
       body := body
     }]
     mainId := 0 }
@@ -53,7 +69,7 @@ private def capMain (body : Term) : CProgram :=
       unfold := false
       piKind := .cap
       params := [{ mult := .one, ty := .capRef 0 }]
-      retTy := .u64Ty
+      retTy := u64TyTerm
       body := body
     }]
     mainId := 0 }
@@ -65,12 +81,12 @@ private def letSandwichProg : CProgram :=
       unfold := false
       piKind := .cap
       params := [{ mult := .one, ty := .capRef 0 }]
-      retTy := .u64Ty
-      body := .letIn .many .u64Ty (.u64Lit 10)
-        (.letIn .zero .u64Ty (.u64Lit 99)
+      retTy := u64TyTerm
+      body := .letIn .many u64TyTerm (u64LitTerm 10)
+        (.letIn .zero u64TyTerm (u64LitTerm 99)
           (.letIn .one (.capRef 0) (.var 2)
-            (.letIn .many .u64Ty (.u64Lit 32)
-              (.primBin .wrappingAdd (.var 3) (.var 0)))))
+            (.letIn .many u64TyTerm (u64LitTerm 32)
+              (.primBin .wrappingAdd .u64 (.var 3) (.var 0)))))
     }]
     mainId := 0 }
 
@@ -81,8 +97,8 @@ private def erasedVarRefProg : CProgram :=
       unfold := false
       piKind := .pure
       params := []
-      retTy := .u64Ty
-      body := .letIn .zero .u64Ty (.u64Lit 1) (.var 0)
+      retTy := u64TyTerm
+      body := .letIn .zero u64TyTerm (u64LitTerm 1) (.var 0)
     }]
     mainId := 0 }
 
@@ -93,14 +109,14 @@ private def forwardCallProg : CProgram :=
         unfold := false
         piKind := .pure
         params := []
-        retTy := .u64Ty
+        retTy := u64TyTerm
         body := .defRef 1 },
       { name := "later"
         unfold := false
         piKind := .pure
         params := []
-        retTy := .u64Ty
-        body := .u64Lit 1 }
+        retTy := u64TyTerm
+        body := u64LitTerm 1 }
     ]
     mainId := 0 }
 
@@ -110,19 +126,19 @@ private def unitAnnProg : CProgram :=
       { name := "id_u64"
         unfold := false
         piKind := .pure
-        params := [{ mult := .many, ty := .u64Ty }]
-        retTy := .u64Ty
+        params := [{ mult := .many, ty := u64TyTerm }]
+        retTy := u64TyTerm
         body := .var 0 },
       { name := "main"
         unfold := false
         piKind := .pure
         params := []
-        retTy := .u64Ty
-        body := .letIn .zero (.pi .pure .many .u64Ty .u64Ty)
-          (.ann (.lam (.var 0)) (.pi .pure .many .u64Ty .u64Ty))
-          (.unitRec .u64Ty (.ann .unitLit .unitTy)
-            (.app (.ann (.defRef 0) (.pi .pure .many .u64Ty .u64Ty))
-              (.ann (.u64Lit 42) .u64Ty))) }
+        retTy := u64TyTerm
+        body := .letIn .zero (.pi .pure .many u64TyTerm u64TyTerm)
+          (.ann (.lam (.var 0)) (.pi .pure .many u64TyTerm u64TyTerm))
+          (.unitRec u64TyTerm (.ann .unitLit .unitTy)
+            (.app (.ann (.defRef 0) (.pi .pure .many u64TyTerm u64TyTerm))
+              (.ann (u64LitTerm 42) u64TyTerm))) }
     ]
     mainId := 1 }
 
@@ -133,13 +149,13 @@ private def neverTrapProg : CProgram :=
         unfold := false
         piKind := .cap
         params := [{ mult := .one, ty := .capRef 0 }]
-        retTy := .u64Ty
-        body := .neverRec .u64Ty (.trapAbort .contractViolation (.var 0)) },
+        retTy := u64TyTerm
+        body := .neverRec u64TyTerm (.trapAbort .contractViolation (.var 0)) },
       { name := "main"
         unfold := false
         piKind := .cap
         params := [{ mult := .one, ty := .capRef 0 }]
-        retTy := .u64Ty
+        retTy := u64TyTerm
         body := .app (.defRef 0) (.var 0) }
     ]
     mainId := 1 }
@@ -169,13 +185,26 @@ private def assertEq {A : Type} [BEq A] [ToString A]
 private def testNbE : IO Bool := do
   let mut ok := true
   let betaTerm : Term :=
-    .app (.lam (.primBin .wrappingAdd (.var 0) (.u64Lit 2)))
-      (.u64Lit 40)
+    .app (.lam (.primBin .wrappingAdd .u64 (.var 0) (u64LitTerm 2)))
+      (u64LitTerm 40)
   ok := ok && (<- assertEq "beta + wrappingAdd folds to 42"
-    (evalQuote emptyProg [] 0 betaTerm) (.ok (.u64Lit 42)))
+    (evalQuote emptyProg [] 0 betaTerm) (.ok (u64LitTerm 42)))
+
+  ok := ok && (<- assertEq "NbE u8 wrappingAdd 255 + 1 folds to 0"
+    (evalQuote emptyProg [] 0
+      (.primBin .wrappingAdd .u8 (intLitOf .u8 255) (intLitOf .u8 1)))
+    (.ok (intLitOf .u8 0)))
+  ok := ok && (<- assertEq "NbE s8 lt -1 < 0 folds to true"
+    (evalQuote emptyProg [] 0
+      (.primBin .lt .s8 (intLitOf .s8 (-1)) (intLitOf .s8 0)))
+    (.ok (.boolLit true)))
+  ok := ok && (<- assertEq "NbE mismatched literal types stay neutral"
+    (evalQuote emptyProg [] 0
+      (.primBin .wrappingAdd .u8 (u64LitTerm 1) (intLitOf .u8 2)))
+    (.ok (.primBin .wrappingAdd .u8 (u64LitTerm 1) (intLitOf .u8 2))))
 
   let piTyVal : Val :=
-    .pi .pure .many .u64Ty { env := [], body := .u64Ty }
+    .pi .pure .many (.intTy .u64) { env := [], body := u64TyTerm }
   let fVal : Val := .neu (.var 0)
   let etaVal : Val :=
     .lam { env := [fVal], body := .app (.var 1) (.var 0) }
@@ -188,37 +217,37 @@ private def testNbE : IO Bool := do
       { name := "unfold_add1"
         unfold := true
         piKind := .pure
-        params := [{ mult := .many, ty := .u64Ty }]
-        retTy := .u64Ty
-        body := .primBin .wrappingAdd (.var 0) (.u64Lit 1) },
+        params := [{ mult := .many, ty := u64TyTerm }]
+        retTy := u64TyTerm
+        body := .primBin .wrappingAdd .u64 (.var 0) (u64LitTerm 1) },
       { name := "opaque_add1"
         unfold := false
         piKind := .pure
-        params := [{ mult := .many, ty := .u64Ty }]
-        retTy := .u64Ty
-        body := .primBin .wrappingAdd (.var 0) (.u64Lit 1) },
+        params := [{ mult := .many, ty := u64TyTerm }]
+        retTy := u64TyTerm
+        body := .primBin .wrappingAdd .u64 (.var 0) (u64LitTerm 1) },
       { name := "unfold_cap_fn"
         unfold := true
         piKind := .cap
-        params := [{ mult := .many, ty := .u64Ty }]
-        retTy := .u64Ty
-        body := .primBin .wrappingAdd (.var 0) (.u64Lit 1) }
+        params := [{ mult := .many, ty := u64TyTerm }]
+        retTy := u64TyTerm
+        body := .primBin .wrappingAdd .u64 (.var 0) (u64LitTerm 1) }
     ]
     mainId := 0
   }
   ok := ok && (<- assertEq "unfold pure defRef unfolds"
-    (evalQuote expProg [] 0 (.app (.defRef 0) (.u64Lit 41)))
-    (.ok (.u64Lit 42)))
+    (evalQuote expProg [] 0 (.app (.defRef 0) (u64LitTerm 41)))
+    (.ok (u64LitTerm 42)))
   ok := ok && (<- assertEq "opaque pure defRef stays neutral"
-    (evalQuote expProg [] 0 (.app (.defRef 1) (.u64Lit 41)))
-    (.ok (.app (.defRef 1) (.u64Lit 41))))
+    (evalQuote expProg [] 0 (.app (.defRef 1) (u64LitTerm 41)))
+    (.ok (.app (.defRef 1) (u64LitTerm 41))))
   ok := ok && (<- assertEq "unfold cap defRef stays neutral"
-    (evalQuote expProg [] 0 (.app (.defRef 2) (.u64Lit 41)))
-    (.ok (.app (.defRef 2) (.u64Lit 41))))
+    (evalQuote expProg [] 0 (.app (.defRef 2) (u64LitTerm 41)))
+    (.ok (.app (.defRef 2) (u64LitTerm 41))))
 
   ok := ok && (<- assertEq "NbE unitRec on unitLit reduces to body"
-    (evalQuote emptyProg [] 0 (.unitRec .u64Ty .unitLit (.u64Lit 42)))
-    (.ok (.u64Lit 42)))
+    (evalQuote emptyProg [] 0 (.unitRec u64TyTerm .unitLit (u64LitTerm 42)))
+    (.ok (u64LitTerm 42)))
 
   let recUnfoldProg : CProgram := {
     caps := #[]
@@ -227,7 +256,7 @@ private def testNbE : IO Bool := do
       unfold := true
       piKind := .pure
       params := []
-      retTy := .u64Ty
+      retTy := u64TyTerm
       body := .defRef 0
     }]
     mainId := 0
@@ -236,15 +265,15 @@ private def testNbE : IO Bool := do
     (eval 10 recUnfoldProg [] (.defRef 0) |>.map (fun _ => true))
     (.error .outOfFuel))
 
-  let pairTerm : Term := .pair .many .many (.u64Lit 10) (.u64Lit 32)
+  let pairTerm : Term := .pair .many .many (u64LitTerm 10) (u64LitTerm 32)
   ok := ok && (<- assertEq "NbE fst/snd beta-reduce pair"
     (evalQuote emptyProg [] 0
-      (.primBin .wrappingAdd
+      (.primBin .wrappingAdd .u64
         (.fst .many .many pairTerm) (.snd .many .many pairTerm)))
-    (.ok (.u64Lit 42)))
+    (.ok (u64LitTerm 42)))
 
   let sigmaTyVal : Val :=
-    .sigma .many .many .u64Ty { env := [], body := .u64Ty }
+    .sigma .many .many (.intTy .u64) { env := [], body := u64TyTerm }
   let pVal : Val := .neu (.var 0)
   let etaPairVal : Val :=
     .pair .many .many (.neu (.fst .many .many (.var 0)))
@@ -254,50 +283,50 @@ private def testNbE : IO Bool := do
     (.ok true))
 
   ok := ok && (<- assertEq "NbE lower (lift v) reduces to v"
-    (evalQuote emptyProg [] 0 (.lower (.lift (.u64Lit 42))))
-    (.ok (.u64Lit 42)))
+    (evalQuote emptyProg [] 0 (.lower (.lift (u64LitTerm 42))))
+    (.ok (u64LitTerm 42)))
 
-  let liftTyVal : Val := .liftTy 1 .u64Ty
+  let liftTyVal : Val := .liftTy 1 (.intTy .u64)
   let xVal : Val := .neu (.var 0)
   let etaLiftVal : Val := .lift (.neu (.lower (.var 0)))
   ok := ok && (<- assertEq "lift eta equivalence"
     (conv defaultFuel emptyProg [liftTyVal] liftTyVal xVal etaLiftVal)
     (.ok true))
 
-  let stuckApp : Term := .app (.u64Lit 0) (.u64Lit 0)
+  let stuckApp : Term := .app (u64LitTerm 0) (u64LitTerm 0)
   ok := ok && (<- assertEq "NbE boolRec true short-circuits elseBranch"
     (evalQuote emptyProg [] 0
-      (.boolRec .u64Ty (.boolLit true) (.u64Lit 1) stuckApp))
-    (.ok (.u64Lit 1)))
+      (.boolRec u64TyTerm (.boolLit true) (u64LitTerm 1) stuckApp))
+    (.ok (u64LitTerm 1)))
   ok := ok && (<- assertEq "NbE boolRec false short-circuits thenBranch"
     (evalQuote emptyProg [] 0
-      (.boolRec .u64Ty (.boolLit false) stuckApp (.u64Lit 2)))
-    (.ok (.u64Lit 2)))
+      (.boolRec u64TyTerm (.boolLit false) stuckApp (u64LitTerm 2)))
+    (.ok (u64LitTerm 2)))
 
   let neuBoolRec : Term :=
-    .boolRec .u64Ty (.var 0) (.u64Lit 1) (.u64Lit 2)
+    .boolRec u64TyTerm (.var 0) (u64LitTerm 1) (u64LitTerm 2)
   ok := ok && (<- assertEq "NbE boolRec on neutral scrutinee stays neutral"
     (evalQuote emptyProg [.neu (.var 0)] 1 neuBoolRec) (.ok neuBoolRec))
 
   let mkNot (t : Term) : Term :=
     .boolRec .boolTy t (.boolLit false) (.boolLit true)
-  let twoU64Env : List Val := [.neu (.var 1), .neu (.var 0)]
+  let twoIntEnv : List Val := [.neu (.var 1), .neu (.var 0)]
   ok := ok && (<- assertEq "NbE not (a == b) reduces to a != b"
-    (evalQuote emptyProg twoU64Env 2
-      (mkNot (.primBin .eq (.var 1) (.var 0))))
-    (.ok (.primBin .ne (.var 1) (.var 0))))
+    (evalQuote emptyProg twoIntEnv 2
+      (mkNot (.primBin .eq .s8 (.var 1) (.var 0))))
+    (.ok (.primBin .ne .s8 (.var 1) (.var 0))))
   ok := ok && (<- assertEq "NbE not (a != b) reduces to a == b"
-    (evalQuote emptyProg twoU64Env 2
-      (mkNot (.primBin .ne (.var 1) (.var 0))))
-    (.ok (.primBin .eq (.var 1) (.var 0))))
+    (evalQuote emptyProg twoIntEnv 2
+      (mkNot (.primBin .ne .s8 (.var 1) (.var 0))))
+    (.ok (.primBin .eq .s8 (.var 1) (.var 0))))
   ok := ok && (<- assertEq "NbE not (a < b) reduces to b <= a"
-    (evalQuote emptyProg twoU64Env 2
-      (mkNot (.primBin .lt (.var 1) (.var 0))))
-    (.ok (.primBin .le (.var 0) (.var 1))))
+    (evalQuote emptyProg twoIntEnv 2
+      (mkNot (.primBin .lt .s8 (.var 1) (.var 0))))
+    (.ok (.primBin .le .s8 (.var 0) (.var 1))))
   ok := ok && (<- assertEq "NbE not (a <= b) reduces to b < a"
-    (evalQuote emptyProg twoU64Env 2
-      (mkNot (.primBin .le (.var 1) (.var 0))))
-    (.ok (.primBin .lt (.var 0) (.var 1))))
+    (evalQuote emptyProg twoIntEnv 2
+      (mkNot (.primBin .le .s8 (.var 1) (.var 0))))
+    (.ok (.primBin .lt .s8 (.var 0) (.var 1))))
   ok := ok && (<- assertEq "NbE not (not b) reduces to b"
     (evalQuote emptyProg [.neu (.var 0)] 1 (mkNot (mkNot (.var 0))))
     (.ok (.var 0)))
@@ -309,22 +338,60 @@ private def testNbE : IO Bool := do
 
   ok := ok && (<- assertEq "NbE divUnchecked constant-folds on nonzero"
     (evalQuote emptyProg [] 0
-      (.divUnchecked (.u64Lit 20) (.u64Lit 4) .trueIntro))
-    (.ok (.u64Lit 5)))
+      (.divUnchecked .u64 (u64LitTerm 20) (u64LitTerm 4)
+        .trueIntro .trueIntro))
+    (.ok (u64LitTerm 5)))
+  ok := ok && (<- assertEq "NbE s64 divUnchecked constant-folds -20 / 4 = -5"
+    (evalQuote emptyProg [] 0
+      (.divUnchecked .s64 (intLitOf .s64 (-20)) (intLitOf .s64 4)
+        .trueIntro .trueIntro))
+    (.ok (intLitOf .s64 (-5))))
 
   let divZeroUnchecked : Term :=
-    .divUnchecked (.u64Lit 20) (.u64Lit 0) (.var 0)
+    .divUnchecked .u64 (u64LitTerm 20) (u64LitTerm 0) (.var 0) .trueIntro
   ok := ok && (<- assertEq "NbE divUnchecked stays neutral on zero"
     (evalQuote emptyProg [.neu (.var 0)] 1 divZeroUnchecked)
     (.ok divZeroUnchecked))
 
-  let divNeu1 : Val := .neu (.divUnchecked (.u64Lit 20) (.u64Lit 0) .trueIntro)
+  let divOvUnchecked : Term :=
+    .divUnchecked .s8 (intLitOf .s8 (-128)) (intLitOf .s8 (-1))
+      .trueIntro (.var 0)
+  ok := ok && (<- assertEq "NbE s8 divUnchecked stays neutral on MIN / -1"
+    (evalQuote emptyProg [.neu (.var 0)] 1 divOvUnchecked)
+    (.ok divOvUnchecked))
+
+  let divNeu1 : Val :=
+    .neu (.divUnchecked .u64 (.intLit (IntVal.u64 20))
+      (.intLit (IntVal.u64 0)) .trueIntro .trueIntro)
   let divNeu2 : Val :=
-    .neu (.divUnchecked (.u64Lit 20) (.u64Lit 0) (.neu (.var 0)))
+    .neu (.divUnchecked .u64 (.intLit (IntVal.u64 20))
+      (.intLit (IntVal.u64 0)) (.neu (.var 0)) .trueIntro)
   ok := ok && (<- assertEq "convNeutral divUnchecked ignores proofs"
-    (conv defaultFuel emptyProg [.isTrue (.boolLit false)] .u64Ty
+    (conv defaultFuel emptyProg [.isTrue (.boolLit false)] (.intTy .u64)
       divNeu1 divNeu2)
     (.ok true))
+
+  let divNeuS8 : Val :=
+    .neu (.divUnchecked .s8
+      (.intLit { ty := .s8, bits := BitVec.ofInt 8 (-128) })
+      (.intLit { ty := .s8, bits := BitVec.ofInt 8 (-1) })
+      .trueIntro (.neu (.var 0)))
+  let divNeuS8' : Val :=
+    .neu (.divUnchecked .s8
+      (.intLit { ty := .s8, bits := BitVec.ofInt 8 (-128) })
+      (.intLit { ty := .s8, bits := BitVec.ofInt 8 (-1) })
+      .trueIntro .trueIntro)
+  ok := ok && (<- assertEq "convNeutral s8 divUnchecked ignores noOvProof"
+    (conv defaultFuel emptyProg [.isTrue (.boolLit false)] (.intTy .s8)
+      divNeuS8 divNeuS8')
+    (.ok true))
+
+  let divNeuU8 : Val :=
+    .neu (.divUnchecked .u8 (.intLit { ty := .u8, bits := BitVec.ofNat 8 20 })
+      (.intLit { ty := .u8, bits := BitVec.ofNat 8 0 }) .trueIntro .trueIntro)
+  ok := ok && (<- assertEq "convNeutral divUnchecked rejects type mismatch"
+    (conv defaultFuel emptyProg [] (.intTy .u64) divNeu1 divNeuU8)
+    (.ok false))
 
   let opaquePropProg : CProgram := {
     caps := #[]
@@ -333,12 +400,12 @@ private def testNbE : IO Bool := do
       unfold := false
       piKind := .pure
       params := [
-        { mult := .many, ty := .u64Ty },
+        { mult := .many, ty := u64TyTerm },
         { mult := .zero
-          ty := .isTrue (.primBin .ne (.var 0) (.u64Lit 0)) }
+          ty := .isTrue (.primBin .ne .u64 (.var 0) (u64LitTerm 0)) }
       ]
-      retTy := .u64Ty
-      body := .divUnchecked (.u64Lit 10) (.var 1) (.var 0)
+      retTy := u64TyTerm
+      body := .divUnchecked .u64 (u64LitTerm 10) (.var 1) (.var 0) .trueIntro
     }]
     mainId := 0
   }
@@ -346,63 +413,67 @@ private def testNbE : IO Bool := do
   let appP1 : Val := .neu (.app (.app (.defRef 0) xNeu) (.neu (.var 1)))
   let appP2 : Val := .neu (.app (.app (.defRef 0) xNeu) (.neu (.var 2)))
   let propEnv : List Val :=
-    [.isTrue (neZeroVal xNeu), .isTrue (neZeroVal xNeu), .u64Ty]
+    [.isTrue (neZeroVal .u64 xNeu), .isTrue (neZeroVal .u64 xNeu), .intTy .u64]
   ok := ok && (<- assertEq "convNeutral app applies proof irrelevance"
-    (conv defaultFuel opaquePropProg propEnv .u64Ty appP1 appP2) (.ok true))
+    (conv defaultFuel opaquePropProg propEnv (.intTy .u64) appP1 appP2)
+    (.ok true))
 
-  let hoTy : Val := .pi .pure .many piTyVal { env := [], body := .u64Ty }
+  let hoTy : Val := .pi .pure .many piTyVal { env := [], body := u64TyTerm }
   let hoEnv : List Val := [piTyVal, hoTy]
   let gNeu : Val := .neu (.var 1)
   let gEta : Val := .lam { env := [gNeu], body := .app (.var 1) (.var 0) }
   let hoApp1 : Val := .neu (.app (.var 0) gNeu)
   let hoApp2 : Val := .neu (.app (.var 0) gEta)
   ok := ok && (<- assertEq "convNeutral app applies pi eta to args"
-    (conv defaultFuel emptyProg hoEnv .u64Ty hoApp1 hoApp2) (.ok true))
+    (conv defaultFuel emptyProg hoEnv (.intTy .u64) hoApp1 hoApp2) (.ok true))
 
-  let neScrut : Neutral := .primBin .ne xNeu (.u64Lit 0)
-  let u64Motive : Closure := { env := [], body := .u64Ty }
+  let neScrut : Neutral := .primBin .ne .u64 xNeu (.intLit (IntVal.u64 0))
+  let u64Motive : Closure := { env := [], body := u64TyTerm }
   let brThen1 : Closure :=
     { env := [xNeu], body := .app (.app (.defRef 0) (.var 1)) (.var 0) }
   let brThen2 : Closure :=
     { env := [xNeu], body := .app (.app (.defRef 0) (.var 1)) .trueIntro }
-  let brElse : Closure := { env := [], body := .u64Lit 0 }
+  let brElse : Closure := { env := [], body := u64LitTerm 0 }
   let br1 : Val := .neu (.boolRec u64Motive neScrut brThen1 brElse)
   let br2 : Val := .neu (.boolRec u64Motive neScrut brThen2 brElse)
   ok := ok && (<- assertEq "convNeutral boolRec extends tyEnv with path proof"
-    (conv defaultFuel opaquePropProg [.u64Ty] .u64Ty br1 br2) (.ok true))
+    (conv defaultFuel opaquePropProg [.intTy .u64] (.intTy .u64) br1 br2)
+    (.ok true))
 
-  let refPairTy : Val := .sigma .many .zero .u64Ty
-    { env := [], body := .isTrue (.primBin .ne (.var 0) (.u64Lit 0)) }
+  let refPairTy : Val := .sigma .many .zero (.intTy .u64)
+    { env := [], body := .isTrue (.primBin .ne .u64 (.var 0) (u64LitTerm 0)) }
   let fstP : Val := .neu (.fst .many .zero (.var 0))
   let sndP : Val := .neu (.snd .many .zero (.var 0))
   let projApp1 : Val := .neu (.app (.app (.defRef 0) fstP) sndP)
   let projApp2 : Val := .neu (.app (.app (.defRef 0) fstP) .trueIntro)
   ok := ok && (<- assertEq "convNeutral fst/snd synthesize dependent types"
-    (conv defaultFuel opaquePropProg [refPairTy] .u64Ty projApp1 projApp2)
+    (conv defaultFuel opaquePropProg [refPairTy] (.intTy .u64)
+      projApp1 projApp2)
     (.ok true))
 
-  let lowApp : Val := .neu (.app (.lower (.var 0)) (.u64Lit 5))
+  let lowApp : Val := .neu (.app (.lower (.var 0)) (.intLit (IntVal.u64 5)))
   ok := ok && (<- assertEq "convNeutral lower synthesizes lifted Pi type"
-    (conv defaultFuel emptyProg [.liftTy 1 piTyVal] .u64Ty lowApp lowApp)
+    (conv defaultFuel emptyProg [.liftTy 1 piTyVal] (.intTy .u64) lowApp lowApp)
     (.ok true))
 
   ok := ok && (<- assertEq "convNeutral rejects out-of-bounds var level"
-    (conv defaultFuel emptyProg [.u64Ty] .u64Ty (.neu (.var 2)) (.neu (.var 2)))
+    (conv defaultFuel emptyProg [.intTy .u64] (.intTy .u64)
+      (.neu (.var 2)) (.neu (.var 2)))
     (.error (.invalidVar 2)))
   return ok
 
 private def testErase : IO Bool := do
   let mut ok := true
   ok := ok && (<- assertEq "erased letIn preserves de Bruijn indices"
-    (eraseAndRun letSandwichProg) (.ok (.ok (.u64 42))))
+    (eraseAndRun letSandwichProg) (.ok (.ok (u64Val 42))))
   ok := ok && (<- assertEq "eraseAndRun unitRec + ann returns 42"
-    (eraseAndRun unitAnnProg) (.ok (.ok (.u64 42))))
+    (eraseAndRun unitAnnProg) (.ok (.ok (u64Val 42))))
   ok := ok && (<- assertEq "eraseAndRun neverRec traps contractViolation"
     (eraseAndRun neverTrapProg) (.ok (.error .contractViolation)))
 
   let fsDecl : CCapDecl := {
     name := "FileSystem"
-    fields := [{ name := "fd", ty := .u64Ty }]
+    fields := [{ name := "fd", ty := u64TyTerm }]
   }
   let caps : Array CCapDecl := #[trapDecl, fsDecl]
   ok := ok && (<- assertEq "Trap is ZST"
@@ -418,38 +489,50 @@ private def testErase : IO Bool := do
     (.error (.eraseError "forward or recursive call to def 1")))
 
   ok := ok && (<- assertEq "erase rejects non-runtime term in value position"
-    (eraseProgram (pureMain .u64Ty) |>.map (fun _ => true))
+    (eraseProgram (pureMain u64TyTerm) |>.map (fun _ => true))
     (.error (.eraseError "non-runtime term in erased value position")))
 
   let rtPairProg := pureMain
-    (.letIn .many (.sigma .many .many .u64Ty .u64Ty)
-      (.pair .many .many (.u64Lit 10) (.u64Lit 32))
-      (.primBin .wrappingAdd
+    (.letIn .many (.sigma .many .many u64TyTerm u64TyTerm)
+      (.pair .many .many (u64LitTerm 10) (u64LitTerm 32))
+      (.primBin .wrappingAdd .u64
         (.fst .many .many (.var 0))
         (.snd .many .many (.var 0))))
   ok := ok && (<- assertEq "eraseAndRun runtime pair + fst/snd returns 42"
-    (eraseAndRun rtPairProg) (.ok (.ok (.u64 42))))
+    (eraseAndRun rtPairProg) (.ok (.ok (u64Val 42))))
 
-  let refinePairProg := pureMain (.pair .many .zero (.u64Lit 42) .unitLit)
-  ok := ok && (<- assertEq "refinement pair erases directly to RExpr.num"
+  let refinePairProg := pureMain (.pair .many .zero (u64LitTerm 42) .unitLit)
+  ok := ok && (<- assertEq "refinement pair erases directly to RExpr.int"
     (eraseProgram refinePairProg)
-    (.ok { funcs := #[{ arity := 0, body := .num 42 }], mainId := 0 }))
+    (.ok {
+      funcs := #[{ arity := 0, body := .int (IntVal.u64 42) }]
+      mainId := 0
+    }))
 
   let existSndProg := pureMain
-    (.snd .zero .many (.pair .zero .many .u64Ty (.u64Lit 42)))
+    (.snd .zero .many (.pair .zero .many u64TyTerm (u64LitTerm 42)))
   ok := ok && (<- assertEq "eraseAndRun existential (0, many) snd returns 42"
-    (eraseAndRun existSndProg) (.ok (.ok (.u64 42))))
+    (eraseAndRun existSndProg) (.ok (.ok (u64Val 42))))
 
   let erasedSndProg := pureMain
-    (.snd .many .zero (.pair .many .zero (.u64Lit 42) .unitLit))
+    (.snd .many .zero (.pair .many .zero (u64LitTerm 42) .unitLit))
   ok := ok && (<- assertEq "erase rejects projection of erased sigma comp"
     (eraseProgram erasedSndProg |>.map (fun _ => true))
     (.error (.eraseError "projection of erased component")))
 
-  let liftLowerProg := pureMain (.lower (.lift (.u64Lit 42)))
-  ok := ok && (<- assertEq "lift/lower erase transparently to RExpr.num"
+  let liftLowerProg := pureMain (.lower (.lift (u64LitTerm 42)))
+  ok := ok && (<- assertEq "lift/lower erase transparently to RExpr.int"
     (eraseProgram liftLowerProg)
-    (.ok { funcs := #[{ arity := 0, body := .num 42 }], mainId := 0 }))
+    (.ok {
+      funcs := #[{ arity := 0, body := .int (IntVal.u64 42) }]
+      mainId := 0
+    }))
+
+  let s8DivProg := pureMain
+    (.divUnchecked .s8 (intLitOf .s8 (-20)) (intLitOf .s8 4)
+      .trueIntro .trueIntro) #[] (.intTy .s8)
+  ok := ok && (<- assertEq "eraseAndRun s8 divUnchecked -20 / 4 = -5"
+    (eraseAndRun s8DivProg) (.ok (.ok (intValOf .s8 (-5)))))
   return ok
 
 private def testCheck : IO Bool := do
@@ -467,16 +550,16 @@ private def testCheck : IO Bool := do
       { name := "id_u64"
         unfold := true
         piKind := .pure
-        params := [{ mult := .many, ty := .u64Ty }]
-        retTy := .u64Ty
+        params := [{ mult := .many, ty := u64TyTerm }]
+        retTy := u64TyTerm
         body := .var 0 },
       { name := "main"
         unfold := false
         piKind := .pure
         params := []
-        retTy := .u64Ty
-        body := .letIn .zero (.space 0) .u64Ty
-          (.letIn .many (.var 0) (.u64Lit 42)
+        retTy := u64TyTerm
+        body := .letIn .zero (.space 0) u64TyTerm
+          (.letIn .many (.var 0) (u64LitTerm 42)
             (.app (.defRef 0) (.var 0))) }
     ]
     mainId := 1
@@ -487,7 +570,8 @@ private def testCheck : IO Bool := do
   ok := ok && (<- assertEq "checkProgram rejects erased var at runtime"
     (isTypeError (checkProgram defaultFuel erasedVarRefProg)) true)
 
-  let capInErasedProg := capMain (.letIn .zero (.space 0) (.var 0) (.u64Lit 0))
+  let capInErasedProg :=
+    capMain (.letIn .zero (.space 0) (.var 0) (u64LitTerm 0))
   ok := ok && (<- assertEq "checkProgram rejects cap var in erased position"
     (isTypeError (checkProgram defaultFuel capInErasedProg)) true)
 
@@ -502,16 +586,16 @@ private def testCheck : IO Bool := do
         piKind := .pure
         params := [{
           mult := .zero
-          ty := .pi .cap .many (.capRef 0) .u64Ty
+          ty := .pi .cap .many (.capRef 0) u64TyTerm
         }]
-        retTy := .u64Ty
-        body := .u64Lit 0 },
+        retTy := u64TyTerm
+        body := u64LitTerm 0 },
       { name := "main"
         unfold := false
         piKind := .pure
         params := []
-        retTy := .u64Ty
-        body := .u64Lit 0 }
+        retTy := u64TyTerm
+        body := u64LitTerm 0 }
     ]
     mainId := 1
   }
@@ -519,85 +603,88 @@ private def testCheck : IO Bool := do
     (isTypeError (checkProgram defaultFuel piCapComptimeProg)) true)
 
   let trapInPureProg := pureMain
-    (.neverRec .u64Ty (.trapAbort .contractViolation (.u64Lit 0))) #[trapDecl]
+    (.neverRec u64TyTerm (.trapAbort .contractViolation (u64LitTerm 0)))
+    #[trapDecl]
   ok := ok && (<- assertEq "checkProgram rejects trapAbort in pure def"
     (isTypeError (checkProgram defaultFuel trapInPureProg)) true)
 
   let trapInErasedProg := capMain
-    (.letIn .zero .neverTy (.trapAbort .contractViolation (.var 0)) (.u64Lit 0))
+    (.letIn .zero .neverTy (.trapAbort .contractViolation (.var 0))
+      (u64LitTerm 0))
   ok := ok && (<- assertEq "checkProgram rejects trapAbort in erased position"
     (isTypeError (checkProgram defaultFuel trapInErasedProg)) true)
 
-  let badMotiveProg := pureMain (.unitRec (.space 0) .unitLit .u64Ty)
+  let badMotiveProg := pureMain (.unitRec (.space 0) .unitLit u64TyTerm)
   ok := ok && (<- assertEq "checkProgram rejects Space 1 runtime unitRec motive"
     (isTypeError (checkProgram defaultFuel badMotiveProg)) true)
 
   let depSigmaProg := pureMain
     (.letIn .zero (.sigma .zero .many (.space 0) (.var 0))
-      (.pair .zero .many .u64Ty (.u64Lit 42))
-      (.letIn .zero .u64Ty (.snd .zero .many (.var 0)) (.u64Lit 42)))
+      (.pair .zero .many u64TyTerm (u64LitTerm 42))
+      (.letIn .zero u64TyTerm (.snd .zero .many (.var 0)) (u64LitTerm 42)))
   ok := ok && (<- assertEq "checkProgram accepts dependent sigma (0, many)"
     (checkProgram defaultFuel depSigmaProg) (.ok ()))
 
   let refineSigmaProg := pureMain
-    (.letIn .many (.sigma .many .zero .u64Ty .unitTy)
-      (.pair .many .zero (.u64Lit 42) .unitLit)
+    (.letIn .many (.sigma .many .zero u64TyTerm .unitTy)
+      (.pair .many .zero (u64LitTerm 42) .unitLit)
       (.fst .many .zero (.var 0)))
   ok := ok && (<- assertEq "checkProgram accepts refinement sigma (many, 0)"
     (checkProgram defaultFuel refineSigmaProg) (.ok ()))
 
   let liftCheckProg := pureMain
     (.letIn .zero (.space 1)
-      (.ann (.liftTy 1 .u64Ty) (.space 1))
-      (.letIn .zero (.var 0) (.lift (.u64Lit 42))
-        (.letIn .zero .u64Ty (.lower (.var 0)) (.u64Lit 42))))
+      (.ann (.liftTy 1 u64TyTerm) (.space 1))
+      (.letIn .zero (.var 0) (.lift (u64LitTerm 42))
+        (.letIn .zero u64TyTerm (.lower (.var 0)) (u64LitTerm 42))))
   ok := ok && (<- assertEq "checkProgram accepts Lift 1 u64Ty : Space 1"
     (checkProgram defaultFuel liftCheckProg) (.ok ()))
 
   let capInSigmaProg := pureMain
     (.letIn .zero (.space 0)
-      (.sigma .many .many (.capRef 0) .u64Ty) (.u64Lit 0)) #[trapDecl]
+      (.sigma .many .many (.capRef 0) u64TyTerm) (u64LitTerm 0)) #[trapDecl]
   ok := ok && (<- assertEq "checkProgram rejects Cap in pure sigma"
     (isTypeError (checkProgram defaultFuel capInSigmaProg)) true)
 
   let runtimeZeroProjProg := pureMain
-    (.letIn .many (.sigma .many .zero .u64Ty .unitTy)
-      (.pair .many .zero (.u64Lit 42) .unitLit)
-      (.unitRec .u64Ty (.snd .many .zero (.var 0)) (.u64Lit 0)))
+    (.letIn .many (.sigma .many .zero u64TyTerm .unitTy)
+      (.pair .many .zero (u64LitTerm 42) .unitLit)
+      (.unitRec u64TyTerm (.snd .many .zero (.var 0)) (u64LitTerm 0)))
   ok := ok && (<- assertEq "checkProgram rejects runtime proj of zero comp"
     (isTypeError (checkProgram defaultFuel runtimeZeroProjProg)) true)
 
   let spaceInSpace0Prog := pureMain
-    (.letIn .zero (.space 0) (.space 0) (.u64Lit 0))
+    (.letIn .zero (.space 0) (.space 0) (u64LitTerm 0))
   ok := ok && (<- assertEq "checkProgram rejects Space 0 : Space 0"
     (isTypeError (checkProgram defaultFuel spaceInSpace0Prog)) true)
 
   let impredicativePiProg := pureMain
     (.letIn .zero (.space 0)
-      (.pi .pure .zero (.space 0) (.var 0)) (.u64Lit 0))
+      (.pi .pure .zero (.space 0) (.var 0)) (u64LitTerm 0))
   ok := ok && (<- assertEq "checkProgram rejects impredicative Pi in Space 0"
     (isTypeError (checkProgram defaultFuel impredicativePiProg)) true)
 
   let capInLiftProg := pureMain
-    (.letIn .zero (.space 1) (.liftTy 1 (.capRef 0)) (.u64Lit 0)) #[trapDecl]
+    (.letIn .zero (.space 1) (.liftTy 1 (.capRef 0)) (u64LitTerm 0))
+    #[trapDecl]
   ok := ok && (<- assertEq "checkProgram rejects Cap in Lift"
     (isTypeError (checkProgram defaultFuel capInLiftProg)) true)
 
   let depBoolRecProg := pureMain
     (.boolRec
-      (.boolRec (.space 0) (.var 0) .u64Ty .unitTy)
+      (.boolRec (.space 0) (.var 0) u64TyTerm .unitTy)
       (.boolLit true)
-      (.u64Lit 42)
+      (u64LitTerm 42)
       .unitLit)
   ok := ok && (<- assertEq "checkProgram accepts dependent boolRec motive"
     (checkProgram defaultFuel depBoolRecProg) (.ok ()))
 
   let badBranchProg := pureMain
     (.boolRec
-      (.boolRec (.space 0) (.var 0) .u64Ty .unitTy)
+      (.boolRec (.space 0) (.var 0) u64TyTerm .unitTy)
       (.boolLit true)
       .unitLit
-      (.u64Lit 42))
+      (u64LitTerm 42))
   ok := ok && (<- assertEq "checkProgram rejects dependent boolRec mismatch"
     (isTypeError (checkProgram defaultFuel badBranchProg)) true)
 
@@ -608,29 +695,130 @@ private def testCheck : IO Bool := do
         unfold := false
         piKind := .pure
         params := [
-          { mult := .many, ty := .u64Ty },
-          { mult := .many, ty := .u64Ty }
+          { mult := .many, ty := u64TyTerm },
+          { mult := .many, ty := u64TyTerm }
         ]
-        retTy := .u64Ty
-        body := .boolRec .u64Ty
-          (.primBin .ne (.var 0) (.u64Lit 0))
-          (.divUnchecked (.var 2) (.var 1) (.var 0))
-          (.u64Lit 0) },
+        retTy := u64TyTerm
+        body := .boolRec u64TyTerm
+          (.primBin .ne .u64 (.var 0) (u64LitTerm 0))
+          (.divUnchecked .u64 (.var 2) (.var 1) (.var 0) .trueIntro)
+          (u64LitTerm 0) },
       { name := "main"
         unfold := false
         piKind := .pure
         params := []
-        retTy := .u64Ty
-        body := .primBin .wrappingAdd
-          (.app (.app (.defRef 0) (.u64Lit 20)) (.u64Lit 4))
-          (.app (.app (.defRef 0) (.u64Lit 20)) (.u64Lit 0)) }
+        retTy := u64TyTerm
+        body := .primBin .wrappingAdd .u64
+          (.app (.app (.defRef 0) (u64LitTerm 20)) (u64LitTerm 4))
+          (.app (.app (.defRef 0) (u64LitTerm 20)) (u64LitTerm 0)) }
     ]
     mainId := 1
   }
   ok := ok && (<- assertEq "checkProgram accepts path-dependent boolRec div"
     (checkProgram defaultFuel pathDivProg) (.ok ()))
   ok := ok && (<- assertEq "eraseAndRun path-dependent boolRec div = 5"
-    (eraseAndRun pathDivProg) (.ok (.ok (.u64 5))))
+    (eraseAndRun pathDivProg) (.ok (.ok (u64Val 5))))
+
+  let u8MainProg := pureMain
+    (.primBin .wrappingAdd .u8 (intLitOf .u8 255) (intLitOf .u8 1))
+    #[] (.intTy .u8)
+  ok := ok && (<- assertEq "checkProgram accepts main returning u8"
+    (checkProgram defaultFuel u8MainProg) (.ok ()))
+  ok := ok && (<- assertEq "eraseAndRun u8 wrappingAdd 255 + 1 = 0"
+    (eraseAndRun u8MainProg) (.ok (.ok (intValOf .u8 0))))
+
+  let s64MainProg := pureMain
+    (.divUnchecked .s64 (intLitOf .s64 (-20)) (intLitOf .s64 4)
+      .trueIntro .trueIntro)
+    #[] (.intTy .s64)
+  ok := ok && (<- assertEq "checkProgram accepts main returning s64"
+    (checkProgram defaultFuel s64MainProg) (.ok ()))
+  ok := ok && (<- assertEq "eraseAndRun s64 divUnchecked -20 / 4 = -5"
+    (eraseAndRun s64MainProg) (.ok (.ok (intValOf .s64 (-5)))))
+
+  let mismatchPrimProg := pureMain
+    (.primBin .wrappingAdd .u8 (intLitOf .u8 1) (u64LitTerm 2))
+    #[] (.intTy .u8)
+  ok := ok && (<- assertEq "checkProgram rejects u8/u64 mismatch in primBin"
+    (isTypeError (checkProgram defaultFuel mismatchPrimProg)) true)
+
+  let mismatchDivProg := pureMain
+    (.divUnchecked .u8 (intLitOf .u8 4) (u64LitTerm 2) .trueIntro .trueIntro)
+    #[] (.intTy .u8)
+  ok := ok &&
+    (<- assertEq "checkProgram rejects u8/u64 mismatch in divUnchecked"
+      (isTypeError (checkProgram defaultFuel mismatchDivProg)) true)
+
+  let s8SafeDivProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "safe_s8_div"
+        unfold := false
+        piKind := .pure
+        params := [
+          { mult := .many, ty := .intTy .s8 },
+          { mult := .many, ty := .intTy .s8 }
+        ]
+        retTy := .intTy .s8
+        body := .boolRec (.intTy .s8)
+          (.primBin .ne .s8 (.var 0) (intLitOf .s8 0))
+          (.boolRec (.intTy .s8)
+            (.boolRec .boolTy
+              (.primBin .ne .s8 (.var 2) (intLitOf .s8 (-128)))
+              (.boolLit true)
+              (.primBin .ne .s8 (.var 2) (intLitOf .s8 (-1))))
+            (.divUnchecked .s8 (.var 3) (.var 2) (.var 1) (.var 0))
+            (intLitOf .s8 0))
+          (intLitOf .s8 0) },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := .intTy .s8
+        body := .primBin .wrappingAdd .s8
+          (.app (.app (.defRef 0) (intLitOf .s8 (-128))) (intLitOf .s8 2))
+          (.app (.app (.defRef 0) (intLitOf .s8 (-128))) (intLitOf .s8 (-1))) }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "checkProgram accepts path-dependent s8 divUnchecked"
+    (checkProgram defaultFuel s8SafeDivProg) (.ok ()))
+  ok := ok && (<- assertEq "eraseAndRun path-dependent s8 divUnchecked = -64"
+    (eraseAndRun s8SafeDivProg) (.ok (.ok (intValOf .s8 (-64)))))
+
+  let s8MinDivNeg1Prog := pureMain
+    (.divUnchecked .s8 (intLitOf .s8 (-128)) (intLitOf .s8 (-1))
+      .trueIntro .trueIntro)
+    #[] (.intTy .s8)
+  ok := ok && (<- assertEq "checkProgram rejects s8 MIN / -1 overflow"
+    (isTypeError (checkProgram defaultFuel s8MinDivNeg1Prog)) true)
+
+  let s8UnprovenParamProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "bad_s8_div"
+        unfold := false
+        piKind := .pure
+        params := [
+          { mult := .many, ty := .intTy .s8 },
+          { mult := .many, ty := .intTy .s8 }
+        ]
+        retTy := .intTy .s8
+        body := .boolRec (.intTy .s8)
+          (.primBin .ne .s8 (.var 0) (intLitOf .s8 0))
+          (.divUnchecked .s8 (.var 2) (.var 1) (.var 0) .trueIntro)
+          (intLitOf .s8 0) },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := .intTy .s8
+        body := .app (.app (.defRef 0) (intLitOf .s8 10)) (intLitOf .s8 2) }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "checkProgram rejects unproven signed div overflow"
+    (isTypeError (checkProgram defaultFuel s8UnprovenParamProg)) true)
 
   let propRulesProg : CProgram := {
     caps := #[]
@@ -642,21 +830,21 @@ private def testCheck : IO Bool := do
           { mult := .many, ty := .boolTy },
           { mult := .zero, ty := .isTrue (.var 0) }
         ]
-        retTy := .u64Ty
+        retTy := u64TyTerm
         body := .letIn .zero (.space 1) .prop
           (.letIn .zero (.space 0)
-            (.pi .pure .zero (.isTrue (.var 2)) .u64Ty)
+            (.pi .pure .zero (.isTrue (.var 2)) u64TyTerm)
             (.letIn .zero (.isTrue (.var 3))
               (.ann (.var 2) (.isTrue (.var 3)))
-              (.boolRec .u64Ty (.var 4) (.u64Lit 1)
+              (.boolRec u64TyTerm (.var 4) (u64LitTerm 1)
                 (.letIn .zero (.isTrue (.boolRec .boolTy (.var 5)
                     (.boolLit false) (.boolLit true)))
-                  (.var 0) (.u64Lit 2))))) },
+                  (.var 0) (u64LitTerm 2))))) },
       { name := "main"
         unfold := false
         piKind := .pure
         params := []
-        retTy := .u64Ty
+        retTy := u64TyTerm
         body := .app (.app (.defRef 0) (.boolLit true)) .trueIntro }
     ]
     mainId := 1
@@ -667,14 +855,14 @@ private def testCheck : IO Bool := do
   let propSigmaProg := pureMain
     (.letIn .many (.sigma .many .zero .unitTy (.isTrue (.boolLit true)))
       (.pair .many .zero .unitLit .trueIntro)
-      (.unitRec .u64Ty (.fst .many .zero (.var 0)) (.u64Lit 42)))
+      (.unitRec u64TyTerm (.fst .many .zero (.var 0)) (u64LitTerm 42)))
   ok := ok && (<- assertEq "checkProgram accepts Sigma (many, 0) with Prop"
     (checkProgram defaultFuel propSigmaProg) (.ok ()))
   ok := ok && (<- assertEq "eraseAndRun Sigma (many, 0) with Prop = 42"
-    (eraseAndRun propSigmaProg) (.ok (.ok (.u64 42))))
+    (eraseAndRun propSigmaProg) (.ok (.ok (u64Val 42))))
 
   let badDivProofProg := pureMain
-    (.divUnchecked (.u64Lit 20) (.u64Lit 0) .trueIntro)
+    (.divUnchecked .u64 (u64LitTerm 20) (u64LitTerm 0) .trueIntro .trueIntro)
   ok := ok && (<- assertEq "checkProgram rejects divUnchecked with bad proof"
     (isTypeError (checkProgram defaultFuel badDivProofProg)) true)
 
@@ -689,8 +877,9 @@ private def testCheck : IO Bool := do
       unfold := false
       piKind := .pure
       params := [{ mult := .zero, ty := .isTrue (.boolLit false) }]
-      retTy := .u64Ty
-      body := .divUnchecked (.u64Lit 20) (.u64Lit 0) (.var 0)
+      retTy := u64TyTerm
+      body := .divUnchecked .u64 (u64LitTerm 20) (u64LitTerm 0)
+        (.var 0) .trueIntro
     }]
     mainId := 0
   }
@@ -707,50 +896,113 @@ private def testCheck : IO Bool := do
         unfold := false
         piKind := .cap
         params := [{ mult := .one, ty := .capRef 0 }]
-        retTy := .u64Ty
-        body := .u64Lit 4 },
+        retTy := u64TyTerm
+        body := u64LitTerm 4 },
       { name := "main"
         unfold := false
         piKind := .cap
         params := [{ mult := .one, ty := .capRef 0 }]
-        retTy := .u64Ty
+        retTy := u64TyTerm
         body := mainBody }
     ]
     mainId := 1
   }
 
   let capBoolRecProg := capBoolProg
-    (.boolRec .u64Ty
-      (.primBin .ne (.app (.defRef 0) (.var 0)) (.u64Lit 0))
-      (.letIn .zero (.isTrue (.boolLit true)) (.var 0) (.u64Lit 1))
-      (.u64Lit 0))
+    (.boolRec u64TyTerm
+      (.primBin .ne .u64 (.app (.defRef 0) (.var 0)) (u64LitTerm 0))
+      (.letIn .zero (.isTrue (.boolLit true)) (.var 0) (u64LitTerm 1))
+      (u64LitTerm 0))
   ok := ok && (<- assertEq "checkProgram isolates cap scrutinee in boolRec"
     (checkProgram defaultFuel capBoolRecProg) (.ok ()))
 
   let capBoolLeakProg := capBoolProg
-    (.boolRec .u64Ty
-      (.primBin .ne (.app (.defRef 0) (.var 0)) (.u64Lit 0))
-      (.divUnchecked (.u64Lit 20) (.app (.defRef 0) (.var 1)) (.var 0))
-      (.u64Lit 0))
+    (.boolRec u64TyTerm
+      (.primBin .ne .u64 (.app (.defRef 0) (.var 0)) (u64LitTerm 0))
+      (.divUnchecked .u64 (u64LitTerm 20) (.app (.defRef 0) (.var 1))
+        (.var 0) .trueIntro)
+      (u64LitTerm 0))
   ok := ok && (<- assertEq "checkProgram rejects cap scrutinee proof leak"
     (isTypeError (checkProgram defaultFuel capBoolLeakProg)) true)
 
   let badPropPiMultProg := pureMain
     (.letIn .zero (.space 0)
-      (.pi .pure .many (.isTrue (.boolLit true)) .u64Ty) (.u64Lit 0))
+      (.pi .pure .many (.isTrue (.boolLit true)) u64TyTerm) (u64LitTerm 0))
   ok := ok && (<- assertEq "checkProgram rejects non-zero Prop in Pi"
     (isTypeError (checkProgram defaultFuel badPropPiMultProg)) true)
 
   let badPropSigmaMultProg := pureMain
     (.letIn .zero (.space 0)
-      (.sigma .many .many .unitTy (.isTrue (.boolLit true))) (.u64Lit 0))
+      (.sigma .many .many .unitTy (.isTrue (.boolLit true))) (u64LitTerm 0))
   ok := ok && (<- assertEq "checkProgram rejects non-zero Prop in Sigma"
     (isTypeError (checkProgram defaultFuel badPropSigmaMultProg)) true)
 
   let badPropLetMultProg := pureMain
-    (.letIn .many (.isTrue (.boolLit true)) .trueIntro (.u64Lit 0))
+    (.letIn .many (.isTrue (.boolLit true)) .trueIntro (u64LitTerm 0))
   ok := ok && (<- assertEq "checkProgram rejects non-zero Prop in letIn"
     (isTypeError (checkProgram defaultFuel badPropLetMultProg)) true)
+
+  let runtimeFalseElimProg := pureMain
+    (.neverRec u64TyTerm (.falseElim .trueIntro))
+  ok := ok && (<- assertEq "checkProgram rejects falseElim at runtime"
+    (isTypeError (checkProgram defaultFuel runtimeFalseElimProg)) true)
+
+  let eraseFalseElimProg := pureMain (.falseElim .trueIntro)
+  ok := ok && (<- assertEq "eraseProgram rejects falseElim in runtime expr"
+    (eraseProgram eraseFalseElimProg |>.map (fun _ => true))
+    (.error (.eraseError "falseElim in runtime expression")))
+
+  let noOvFromNeMinProof : Term :=
+    let xNeMin := Term.primBin .ne .s8 (.var 3) (intLitOf .s8 (-128))
+    let motive := Term.pi .pure .zero (.isTrue (.var 0))
+      (.sigma .many .zero .unitTy
+        (.isTrue (.boolRec .boolTy (.var 2) (.boolLit true)
+          (.primBin .ne .s8 (.var 6) (intLitOf .s8 (-1))))))
+    let thenBr := Term.lam (.pair .many .zero .unitLit .trueIntro)
+    let elseMotive := Term.sigma .many .zero .unitTy
+      (.isTrue (.primBin .ne .s8 (.var 6) (intLitOf .s8 (-1))))
+    let elseBr := Term.lam (.neverRec elseMotive (.falseElim (.var 0)))
+    .snd .many .zero (.app (.boolRec motive xNeMin thenBr elseBr) (.var 0))
+
+  let s8FalseElimDivProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "div_ne_min"
+        unfold := false
+        piKind := .pure
+        params := [
+          { mult := .many, ty := .intTy .s8 },
+          { mult := .many, ty := .intTy .s8 },
+          { mult := .zero
+            ty := .isTrue (.primBin .ne .s8 (.var 0) (intLitOf .s8 0)) },
+          { mult := .zero
+            ty := .isTrue (.primBin .ne .s8 (.var 2) (intLitOf .s8 (-128))) }
+        ]
+        retTy := .intTy .s8
+        body := .divUnchecked .s8 (.var 3) (.var 2) (.var 1)
+          noOvFromNeMinProof },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := .intTy .s8
+        body := .boolRec (.intTy .s8)
+          (.primBin .ne .s8 (intLitOf .s8 (-1)) (intLitOf .s8 0))
+          (.boolRec (.intTy .s8)
+            (.primBin .ne .s8 (intLitOf .s8 (-100)) (intLitOf .s8 (-128)))
+            (.app (.app (.app (.app (.defRef 0)
+              (intLitOf .s8 (-100))) (intLitOf .s8 (-1))) (.var 1)) (.var 0))
+            (intLitOf .s8 0))
+          (intLitOf .s8 0) }
+    ]
+    mainId := 1
+  }
+  ok := ok &&
+    (<- assertEq "checkProgram accepts falseElim disjunctive noOv proof"
+      (checkProgram defaultFuel s8FalseElimDivProg) (.ok ()))
+  ok := ok &&
+    (<- assertEq "eraseAndRun falseElim disjunctive div -100 / -1 = 100"
+      (eraseAndRun s8FalseElimDivProg) (.ok (.ok (intValOf .s8 100))))
   return ok
 
 public def runTests : IO Bool := do

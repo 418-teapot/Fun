@@ -4,6 +4,7 @@ public import Proof.Core.Soundness.Universe
 
 namespace Proof.Core
 
+open Fun.Common
 open Fun.Core
 
 noncomputable section
@@ -46,8 +47,9 @@ public theorem updateAssign_of_lt {prog : CProgram} (ρ : Nat → SemEntry prog)
     SemEntry prog) : Nat → CVal :=
   fun l => (ρ l).cval
 
-@[expose] public def sortedU64 (prog : CProgram) : SortedCode prog .s0 :=
-  .s0 ⟨SemType.u64, .u64⟩
+@[expose] public def sortedInt (prog : CProgram) (ty : IntType) :
+    SortedCode prog .s0 :=
+  .s0 ⟨SemType.int ty, .int ty⟩
 
 @[expose] public def sortedUnit (prog : CProgram) : SortedCode prog .s0 :=
   .s0 ⟨SemType.unit, .unit⟩
@@ -80,9 +82,9 @@ public inductive SEvalRaw (prog : CProgram) (Δ : DefTable prog) :
   | prop (sEnv : List (SemEntry prog)) :
       SEvalRaw prog Δ sEnv .prop (SemTy.sortTy .s1) (sortedPropTy
         prog).pack .prop
-  | u64Ty (sEnv : List (SemEntry prog)) :
-      SEvalRaw prog Δ sEnv .u64Ty (SemTy.sortTy .s0) (sortedU64
-        prog).pack .u64Ty
+  | intTy (sEnv : List (SemEntry prog)) (ty : IntType) :
+      SEvalRaw prog Δ sEnv (.intTy ty) (SemTy.sortTy .s0) (sortedInt prog
+        ty).pack (.intTy ty)
   | unitTy (sEnv : List (SemEntry prog)) :
       SEvalRaw prog Δ sEnv .unitTy (SemTy.sortTy .s0) (sortedUnit
         prog).pack .unitTy
@@ -96,8 +98,9 @@ public inductive SEvalRaw (prog : CProgram) (Δ : DefTable prog) :
       SEvalRaw prog Δ sEnv .unitLit SemTy.unit SemVal.mkUnit .unit
   | boolLit (sEnv : List (SemEntry prog)) (b : Bool) :
       SEvalRaw prog Δ sEnv (.boolLit b) SemTy.bool (SemVal.mkBool b) (.bool b)
-  | u64Lit (sEnv : List (SemEntry prog)) (w : BitVec 64) :
-      SEvalRaw prog Δ sEnv (.u64Lit w) SemTy.u64 (SemVal.mkU64 w) (.u64 w)
+  | intLit (sEnv : List (SemEntry prog)) (v : IntVal) :
+      SEvalRaw prog Δ sEnv (.intLit v) (SemTy.int v.ty) (SemVal.mkInt v.bits)
+        (.intLit v)
   | trueIntro (sEnv : List (SemEntry prog)) :
       SEvalRaw prog Δ sEnv .trueIntro (SemTy.prop (SemProp.isTrue true))
         (SemVal.mkIsTrue rfl) .trueIntro
@@ -194,38 +197,59 @@ public inductive SEvalRaw (prog : CProgram) (Δ : DefTable prog) :
       (hRel : Tv.toSemType.valRel cV sv) :
       SEvalRaw prog Δ (⟨Tv, sv, cV, hRel⟩ :: sEnv) body Tb sb cB →
       SEvalRaw prog Δ sEnv (.letIn m ty val body) Tb sb cB
-  | primBinAdd {sEnv : List (SemEntry prog)} {l r : Term} {lv rv : BitVec 64}
+  | primBinAdd {sEnv : List (SemEntry prog)} {ty : IntType} {l r : Term}
+      {lv rv : BitVec ty.width.bits} {Tl Tr : SemTy prog} {sl : SemVal Tl}
+      {sr : SemVal Tr} :
+      SEvalRaw prog Δ sEnv l Tl sl (.intLit ⟨ty, lv⟩) →
+      SemTyEquiv Tl (SemTy.int ty) →
+        SemValEquiv Tl (SemTy.int ty) sl (SemVal.mkInt lv) →
+      SEvalRaw prog Δ sEnv r Tr sr (.intLit ⟨ty, rv⟩) →
+      SemTyEquiv Tr (SemTy.int ty) →
+        SemValEquiv Tr (SemTy.int ty) sr (SemVal.mkInt rv) →
+      SEvalRaw prog Δ sEnv (.primBin .wrappingAdd ty l r) (SemTy.int ty)
+        (SemVal.mkInt (lv + rv)) (.intLit ⟨ty, lv + rv⟩)
+  | primBinCmp {sEnv : List (SemEntry prog)} {op : CoreBinOp} {ty : IntType}
+      {l r : Term} {lv rv : BitVec ty.width.bits} {b : Bool}
       {Tl Tr : SemTy prog} {sl : SemVal Tl} {sr : SemVal Tr} :
-      SEvalRaw prog Δ sEnv l Tl sl (.u64 lv) →
-      SemTyEquiv Tl SemTy.u64 → SemValEquiv Tl SemTy.u64 sl (SemVal.mkU64 lv) →
-      SEvalRaw prog Δ sEnv r Tr sr (.u64 rv) →
-      SemTyEquiv Tr SemTy.u64 → SemValEquiv Tr SemTy.u64 sr (SemVal.mkU64 rv) →
-      SEvalRaw prog Δ sEnv (.primBin .wrappingAdd l r) SemTy.u64
-        (SemVal.mkU64 (lv + rv)) (.u64 (lv + rv))
-  | primBinCmp {sEnv : List (SemEntry prog)} {op : CoreBinOp} {l r : Term}
-      {lv rv : BitVec 64} {b : Bool}
-      {Tl Tr : SemTy prog} {sl : SemVal Tl} {sr : SemVal Tr} :
-      evalPureCVal op lv rv = .bool b →
-      SEvalRaw prog Δ sEnv l Tl sl (.u64 lv) →
-      SemTyEquiv Tl SemTy.u64 → SemValEquiv Tl SemTy.u64 sl (SemVal.mkU64 lv) →
-      SEvalRaw prog Δ sEnv r Tr sr (.u64 rv) →
-      SemTyEquiv Tr SemTy.u64 → SemValEquiv Tr SemTy.u64 sr (SemVal.mkU64 rv) →
-      SEvalRaw prog Δ sEnv (.primBin op l r) SemTy.bool (SemVal.mkBool b) (.bool
-        b)
-  | divUnchecked {sEnv : List (SemEntry prog)} {l r p : Term}
-      {lv rv : BitVec 64} {Tl Tr Tp : SemTy prog} {sl : SemVal Tl} {sr : SemVal
-        Tr} {sp : SemVal Tp}
-      {pSv : SemVal (SemTy.prop (SemProp.isTrue (rv != 0)))} {cP : CVal} :
-      SEvalRaw prog Δ sEnv l Tl sl (.u64 lv) →
-      SemTyEquiv Tl SemTy.u64 → SemValEquiv Tl SemTy.u64 sl (SemVal.mkU64 lv) →
-      SEvalRaw prog Δ sEnv r Tr sr (.u64 rv) →
-      SemTyEquiv Tr SemTy.u64 → SemValEquiv Tr SemTy.u64 sr (SemVal.mkU64 rv) →
-      SEvalRaw prog Δ sEnv p Tp sp cP →
-      SemTyEquiv Tp (SemTy.prop (SemProp.isTrue (rv != 0))) →
-      SemValEquiv Tp (SemTy.prop (SemProp.isTrue (rv != 0))) sp pSv →
-      rv ≠ 0 →
-      SEvalRaw prog Δ sEnv (.divUnchecked l r p) SemTy.u64
-        (SemVal.mkU64 (lv / rv)) (.u64 (lv / rv))
+      evalPureCVal op ⟨ty, lv⟩ ⟨ty, rv⟩ = .bool b →
+      SEvalRaw prog Δ sEnv l Tl sl (.intLit ⟨ty, lv⟩) →
+      SemTyEquiv Tl (SemTy.int ty) →
+        SemValEquiv Tl (SemTy.int ty) sl (SemVal.mkInt lv) →
+      SEvalRaw prog Δ sEnv r Tr sr (.intLit ⟨ty, rv⟩) →
+      SemTyEquiv Tr (SemTy.int ty) →
+        SemValEquiv Tr (SemTy.int ty) sr (SemVal.mkInt rv) →
+      SEvalRaw prog Δ sEnv (.primBin op ty l r) SemTy.bool (SemVal.mkBool b)
+        (.bool b)
+  | divUnchecked {sEnv : List (SemEntry prog)} {ty : IntType}
+      {l r nz noOv : Term} {lv rv : BitVec ty.width.bits}
+      {Tl Tr Tnz Tnov : SemTy prog}
+      {sl : SemVal Tl} {sr : SemVal Tr} {snz : SemVal Tnz} {snov : SemVal Tnov}
+      {nzSv : SemVal (SemTy.prop (SemProp.isTrue (!(IntVal.isZero ⟨ty, rv⟩))))}
+      {novSv : SemVal (SemTy.prop (SemProp.isTrue
+        (!IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩)))}
+      {cNz cNov : CVal} :
+      SEvalRaw prog Δ sEnv l Tl sl (.intLit ⟨ty, lv⟩) →
+      SemTyEquiv Tl (SemTy.int ty) →
+        SemValEquiv Tl (SemTy.int ty) sl (SemVal.mkInt lv) →
+      SEvalRaw prog Δ sEnv r Tr sr (.intLit ⟨ty, rv⟩) →
+      SemTyEquiv Tr (SemTy.int ty) →
+        SemValEquiv Tr (SemTy.int ty) sr (SemVal.mkInt rv) →
+      SEvalRaw prog Δ sEnv nz Tnz snz cNz →
+      SemTyEquiv Tnz (SemTy.prop (SemProp.isTrue (!(IntVal.isZero ⟨ty, rv⟩)))) →
+      SemValEquiv Tnz (SemTy.prop (SemProp.isTrue (!(IntVal.isZero ⟨ty, rv⟩))))
+        snz nzSv →
+      SEvalRaw prog Δ sEnv noOv Tnov snov cNov →
+      SemTyEquiv Tnov (SemTy.prop (SemProp.isTrue
+        (!IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩))) →
+      SemValEquiv Tnov (SemTy.prop (SemProp.isTrue
+        (!IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩))) snov novSv →
+      (IntVal.mk ty rv).isZero = false →
+      IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩ = false →
+      SEvalRaw prog Δ sEnv (.divUnchecked ty l r nz noOv) (SemTy.int ty)
+        (SemVal.mkInt (if ty.signed then BitVec.sdiv lv rv
+          else BitVec.udiv lv rv))
+        (.intLit ⟨ty, if ty.signed then BitVec.sdiv lv rv
+          else BitVec.udiv lv rv⟩)
   | sigma {sEnv : List (SemEntry prog)} {m1 m2 : Mult} {sA sB : TySort}
       {hA : sA ≠ .prop} {aTerm bTerm : Term}
       {A : SortedCode prog sA} {B : SemVal (SemTy.ofSorted A) →
@@ -446,13 +470,13 @@ public theorem SEvalRaw.toCEval {prog : CProgram} {Δ : DefTable prog}
   | space0 => exact .space _ 0
   | space1 => exact .space _ 1
   | prop => exact .prop _
-  | u64Ty => exact .u64Ty _
+  | intTy _ ty => exact .intTy _ ty
   | unitTy => exact .unitTy _
   | boolTy => exact .boolTy _
   | neverTy => exact .neverTy _
   | unitLit => exact .unitLit _
   | boolLit _ b => exact .boolLit _ b
-  | u64Lit _ w => exact .u64Lit _ w
+  | intLit _ v => exact .intLit _ v
   | trueIntro => exact .trueIntro _
   | isTrue _ _ _ ih => exact .isTrue ih
   | var hGet => exact .var (by simp [semEnvCvals, hGet])
@@ -461,12 +485,22 @@ public theorem SEvalRaw.toCEval {prog : CProgram} {Δ : DefTable prog}
   | lam => exact .lam _ _
   | app _ _ _ _ _ _ hBody ihFn ihArg => exact .app ihFn ihArg hBody
   | letIn _ _ _ _ _ ihV ihB => exact .letIn ihV ihB
-  | primBinAdd _ _ _ _ _ _ ihL ihR => exact .primBin ihL ihR
-  | @primBinCmp _ op _ _ _ _ _ _ _ _ _ hOp _ _ _ _ _ _ ihL ihR =>
-    have hP := CEval.primBin (op := op) ihL ihR
+  | @primBinAdd _ ty _ _ lv rv _ _ _ _ _ _ _ _ _ _ ihL ihR =>
+    have hP := CEval.primBin (op := .wrappingAdd) (ty := ty) rfl rfl ihL ihR
+    have hAdd : evalPureCVal .wrappingAdd ⟨ty, lv⟩ ⟨ty, rv⟩ =
+        .intLit ⟨ty, lv + rv⟩ := by
+      simp [evalPureCVal, IntVal.wrappingAdd?, IntVal.castBits]
+    rw [hAdd] at hP; exact hP
+  | @primBinCmp _ op ty _ _ lv rv _ _ _ _ _ hOp _ _ _ _ _ _ ihL ihR =>
+    have hP := CEval.primBin (op := op) (ty := ty) rfl rfl ihL ihR
     rw [hOp] at hP; exact hP
-  | divUnchecked _ _ _ _ _ _ _ _ _ hNe ihL ihR _ =>
-      exact .divUnchecked ihL ihR hNe
+  | @divUnchecked _ ty _ _ _ _ lv rv _ _ _ _ _ _ _ _ _ _ _ _ hL _ _ hR _ _
+      _ _ _ _ _ _ hZ hOv ihL ihR _ _ =>
+    have hDiv : IntVal.div? ⟨ty, lv⟩ ⟨ty, rv⟩ =
+        some ⟨ty, if ty.signed then BitVec.sdiv lv rv
+          else BitVec.udiv lv rv⟩ := by
+      simp [IntVal.div?, IntVal.castBits]
+    exact .divUnchecked rfl rfl hZ hOv hDiv ihL ihR
   | sigma _ _ _ _ _ _ ihA _ => exact .sigma ihA
   | pair _ _ _ _ _ _ ihA ihB => exact .pair ihA ihB
   | fst _ _ _ ihP => exact .fst ihP
@@ -497,9 +531,9 @@ public theorem SEvalRaw.toRel {prog : CProgram} {Δ : DefTable prog}
     (h : SEvalRaw prog Δ sEnv t T sv c) :
     T.toSemType.valRel c sv := by
   induction h with
-  | space0 | space1 | prop | u64Ty | unitTy | boolTy | neverTy | trueIntro
+  | space0 | space1 | prop | intTy | unitTy | boolTy | neverTy | trueIntro
       | isTrue => trivial
-  | unitLit | boolLit | u64Lit => rfl
+  | unitLit | boolLit | intLit => rfl
   | @var _ _ e _ => exact e.rel
   | @defRef _ _ _ e _ _ _ _ => exact e.rel
   | pi | sigma | liftTy => exact sortTy_valRel_true _ _ _
@@ -569,13 +603,13 @@ public theorem SEvalRaw.mono {prog : CProgram} {Δ1 Δ2 : DefTable prog}
   | space0 => exact .space0 _
   | space1 => exact .space1 _
   | prop => exact .prop _
-  | u64Ty => exact .u64Ty _
+  | intTy _ ty => exact .intTy _ ty
   | unitTy => exact .unitTy _
   | boolTy => exact .boolTy _
   | neverTy => exact .neverTy _
   | unitLit => exact .unitLit _
   | boolLit _ b => exact .boolLit _ b
-  | u64Lit _ w => exact .u64Lit _ w
+  | intLit _ v => exact .intLit _ v
   | trueIntro => exact .trueIntro _
   | isTrue _ hT hV ih => exact .isTrue ih hT hV
   | var hGet => exact .var hGet
@@ -590,8 +624,10 @@ public theorem SEvalRaw.mono {prog : CProgram} {Δ1 Δ2 : DefTable prog}
     exact .primBinAdd ihL hTl hVl ihR hTr hVr
   | primBinCmp hOp _ hTl hVl _ hTr hVr ihL ihR =>
     exact .primBinCmp hOp ihL hTl hVl ihR hTr hVr
-  | divUnchecked _ hTl hVl _ hTr hVr _ hTp hVp hNe ihL ihR ihP =>
-    exact .divUnchecked ihL hTl hVl ihR hTr hVr ihP hTp hVp hNe
+  | divUnchecked _ hTl hVl _ hTr hVr _ hTnz hVnz _ hTnov hVnov hNz hNoOv
+      ihL ihR ihNz ihNov =>
+    exact .divUnchecked ihL hTl hVl ihR hTr hVr ihNz hTnz hVnz ihNov hTnov
+      hVnov hNz hNoOv
   | sigma _ hT hV _ hTb hVb ihA ihB => exact .sigma ihA hT hV ihB hTb hVb
   | pair _ hTa hVa _ hTb hVb ihA ihB => exact .pair ihA hTa hVa ihB hTb hVb
   | fst _ hT hV ihP => exact .fst ihP hT hV
@@ -654,9 +690,9 @@ mutual
     | prop :
         EvalValSemRaw prog Δ lvl ρ .prop (SemTy.sortTy .s1) (sortedPropTy
           prog).pack .prop
-    | u64Ty :
-        EvalValSemRaw prog Δ lvl ρ .u64Ty (SemTy.sortTy .s0) (sortedU64
-          prog).pack .u64Ty
+    | intTy (ty : IntType) :
+        EvalValSemRaw prog Δ lvl ρ (.intTy ty) (SemTy.sortTy .s0) (sortedInt
+          prog ty).pack (.intTy ty)
     | unitTy :
         EvalValSemRaw prog Δ lvl ρ .unitTy (SemTy.sortTy .s0) (sortedUnit
           prog).pack .unitTy
@@ -671,9 +707,9 @@ mutual
     | boolLit (b : Bool) :
         EvalValSemRaw prog Δ lvl ρ (.boolLit b) SemTy.bool (SemVal.mkBool b)
           (.bool b)
-    | u64Lit (w : BitVec 64) :
-        EvalValSemRaw prog Δ lvl ρ (.u64Lit w) SemTy.u64 (SemVal.mkU64 w) (.u64
-          w)
+    | intLit (v : IntVal) :
+        EvalValSemRaw prog Δ lvl ρ (.intLit v) (SemTy.int v.ty)
+          (SemVal.mkInt v.bits) (.intLit v)
     | trueIntro :
         EvalValSemRaw prog Δ lvl ρ .trueIntro (SemTy.prop (SemProp.isTrue true))
           (SemVal.mkIsTrue rfl) .trueIntro
@@ -800,43 +836,61 @@ mutual
         CEval prog (cA :: cl.env) cl.body cRes →
         EvalNeuSem prog Δ lvl ρ (.app fn arg)
           (SemTy.ofSorted (B a)) (SortedCode.mkPi_app f a) cRes
-    | primBinAdd {l r : Val} {lv rv : BitVec 64}
+    | primBinAdd {ty : IntType} {l r : Val} {lv rv : BitVec ty.width.bits}
         {Tl Tr : SemTy prog} {sl : SemVal Tl} {sr : SemVal Tr} :
-        EvalValSemRaw prog Δ lvl ρ l Tl sl (.u64 lv) →
-        SemTyEquiv Tl SemTy.u64 →
-          SemValEquiv Tl SemTy.u64 sl (SemVal.mkU64 lv) →
-        EvalValSemRaw prog Δ lvl ρ r Tr sr (.u64 rv) →
-        SemTyEquiv Tr SemTy.u64 →
-          SemValEquiv Tr SemTy.u64 sr (SemVal.mkU64 rv) →
-        EvalNeuSem prog Δ lvl ρ (.primBin .wrappingAdd l r)
-          SemTy.u64 (SemVal.mkU64 (lv + rv)) (.u64 (lv + rv))
-    | primBinCmp {op : CoreBinOp} {l r : Val} {lv rv : BitVec 64} {b : Bool}
+        EvalValSemRaw prog Δ lvl ρ l Tl sl (.intLit ⟨ty, lv⟩) →
+        SemTyEquiv Tl (SemTy.int ty) →
+          SemValEquiv Tl (SemTy.int ty) sl (SemVal.mkInt lv) →
+        EvalValSemRaw prog Δ lvl ρ r Tr sr (.intLit ⟨ty, rv⟩) →
+        SemTyEquiv Tr (SemTy.int ty) →
+          SemValEquiv Tr (SemTy.int ty) sr (SemVal.mkInt rv) →
+        EvalNeuSem prog Δ lvl ρ (.primBin .wrappingAdd ty l r)
+          (SemTy.int ty) (SemVal.mkInt (lv + rv)) (.intLit ⟨ty, lv + rv⟩)
+    | primBinCmp {op : CoreBinOp} {ty : IntType} {l r : Val}
+        {lv rv : BitVec ty.width.bits} {b : Bool}
         {Tl Tr : SemTy prog} {sl : SemVal Tl} {sr : SemVal Tr} :
-        evalPureCVal op lv rv = .bool b →
-        EvalValSemRaw prog Δ lvl ρ l Tl sl (.u64 lv) →
-        SemTyEquiv Tl SemTy.u64 →
-          SemValEquiv Tl SemTy.u64 sl (SemVal.mkU64 lv) →
-        EvalValSemRaw prog Δ lvl ρ r Tr sr (.u64 rv) →
-        SemTyEquiv Tr SemTy.u64 →
-          SemValEquiv Tr SemTy.u64 sr (SemVal.mkU64 rv) →
-        EvalNeuSem prog Δ lvl ρ (.primBin op l r)
+        evalPureCVal op ⟨ty, lv⟩ ⟨ty, rv⟩ = .bool b →
+        EvalValSemRaw prog Δ lvl ρ l Tl sl (.intLit ⟨ty, lv⟩) →
+        SemTyEquiv Tl (SemTy.int ty) →
+          SemValEquiv Tl (SemTy.int ty) sl (SemVal.mkInt lv) →
+        EvalValSemRaw prog Δ lvl ρ r Tr sr (.intLit ⟨ty, rv⟩) →
+        SemTyEquiv Tr (SemTy.int ty) →
+          SemValEquiv Tr (SemTy.int ty) sr (SemVal.mkInt rv) →
+        EvalNeuSem prog Δ lvl ρ (.primBin op ty l r)
           SemTy.bool (SemVal.mkBool b) (.bool b)
-    | divUnchecked {l r p : Val} {lv rv : BitVec 64}
-        {Tl Tr Tp : SemTy prog} {sl : SemVal Tl} {sr : SemVal Tr} {sp : SemVal
-          Tp}
-        {pSv : SemVal (SemTy.prop (SemProp.isTrue (rv != 0)))} {cP : CVal} :
-        EvalValSemRaw prog Δ lvl ρ l Tl sl (.u64 lv) →
-        SemTyEquiv Tl SemTy.u64 →
-          SemValEquiv Tl SemTy.u64 sl (SemVal.mkU64 lv) →
-        EvalValSemRaw prog Δ lvl ρ r Tr sr (.u64 rv) →
-        SemTyEquiv Tr SemTy.u64 →
-          SemValEquiv Tr SemTy.u64 sr (SemVal.mkU64 rv) →
-        EvalValSemRaw prog Δ lvl ρ p Tp sp cP →
-        SemTyEquiv Tp (SemTy.prop (SemProp.isTrue (rv != 0))) →
-        SemValEquiv Tp (SemTy.prop (SemProp.isTrue (rv != 0))) sp pSv →
-        rv ≠ 0 →
-        EvalNeuSem prog Δ lvl ρ (.divUnchecked l r p)
-          SemTy.u64 (SemVal.mkU64 (lv / rv)) (.u64 (lv / rv))
+    | divUnchecked {ty : IntType} {l r nz noOv : Val}
+        {lv rv : BitVec ty.width.bits} {Tl Tr Tnz Tnov : SemTy prog}
+        {sl : SemVal Tl} {sr : SemVal Tr}
+        {snz : SemVal Tnz} {snov : SemVal Tnov}
+        {nzSv : SemVal (SemTy.prop (SemProp.isTrue
+          (!(IntVal.isZero ⟨ty, rv⟩))))}
+        {novSv : SemVal (SemTy.prop (SemProp.isTrue
+          (!IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩)))}
+        {cNz cNov : CVal} :
+        EvalValSemRaw prog Δ lvl ρ l Tl sl (.intLit ⟨ty, lv⟩) →
+        SemTyEquiv Tl (SemTy.int ty) →
+          SemValEquiv Tl (SemTy.int ty) sl (SemVal.mkInt lv) →
+        EvalValSemRaw prog Δ lvl ρ r Tr sr (.intLit ⟨ty, rv⟩) →
+        SemTyEquiv Tr (SemTy.int ty) →
+          SemValEquiv Tr (SemTy.int ty) sr (SemVal.mkInt rv) →
+        EvalValSemRaw prog Δ lvl ρ nz Tnz snz cNz →
+        SemTyEquiv Tnz (SemTy.prop (SemProp.isTrue
+          (!(IntVal.isZero ⟨ty, rv⟩)))) →
+        SemValEquiv Tnz (SemTy.prop (SemProp.isTrue
+          (!(IntVal.isZero ⟨ty, rv⟩)))) snz nzSv →
+        EvalValSemRaw prog Δ lvl ρ noOv Tnov snov cNov →
+        SemTyEquiv Tnov (SemTy.prop (SemProp.isTrue
+          (!IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩))) →
+        SemValEquiv Tnov (SemTy.prop (SemProp.isTrue
+          (!IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩))) snov novSv →
+        (IntVal.mk ty rv).isZero = false →
+        IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩ = false →
+        EvalNeuSem prog Δ lvl ρ (.divUnchecked ty l r nz noOv)
+          (SemTy.int ty)
+          (SemVal.mkInt (if ty.signed then BitVec.sdiv lv rv
+            else BitVec.udiv lv rv))
+          (.intLit ⟨ty, if ty.signed then BitVec.sdiv lv rv
+            else BitVec.udiv lv rv⟩)
     | unitRec {mEnv : List Val} {mBody : Term} {sEnv : List (SemEntry prog)}
         {scrut : Neutral} {Ts Tb : SemTy prog} {s0 : SemVal Ts} {b0 : SemVal Tb}
         {bodyV : Val} {cB : CVal}
@@ -1017,13 +1071,13 @@ mutual
     | space0 => exact .space0
     | space1 => exact .space1
     | prop => exact .prop
-    | u64Ty => exact .u64Ty
+    | intTy ty => exact .intTy ty
     | unitTy => exact .unitTy
     | boolTy => exact .boolTy
     | neverTy => exact .neverTy
     | unitLit => exact .unitLit
     | boolLit b => exact .boolLit b
-    | u64Lit w => exact .u64Lit w
+    | intLit v => exact .intLit v
     | trueIntro => exact .trueIntro
     | isTrue hC hT hV => exact .isTrue (hC.weaken hLe hAg) hT hV
     | pi hD hT hV hE hC =>
@@ -1059,10 +1113,11 @@ mutual
     | primBinCmp hOp hL hTl hVl hR hTr hVr =>
       exact .primBinCmp hOp (hL.weaken hLe hAg) hTl hVl (hR.weaken hLe hAg) hTr
         hVr
-    | divUnchecked hL hTl hVl hR hTr hVr hP hTp hVp hNe =>
+    | divUnchecked hL hTl hVl hR hTr hVr hNz hTnz hVnz hNov hTnov hVnov hZ
+        hOv =>
       exact .divUnchecked (hL.weaken hLe hAg) hTl hVl (hR.weaken hLe hAg) hTr
-        hVr
-        (hP.weaken hLe hAg) hTp hVp hNe
+        hVr (hNz.weaken hLe hAg) hTnz hVnz (hNov.weaken hLe hAg) hTnov hVnov
+        hZ hOv
     | unitRec hME hM hS hTs hB hTb hVb =>
       exact .unitRec (hME.weaken hLe hAg) hM (hS.weaken hLe hAg) hTs (hB.weaken
         hLe hAg) hTb hVb
@@ -1144,13 +1199,13 @@ mutual
     | space0 => exact ⟨.space 0, trivial⟩
     | space1 => exact ⟨.space 1, trivial⟩
     | prop => exact ⟨.prop, trivial⟩
-    | u64Ty => exact ⟨.u64Ty, trivial⟩
+    | intTy ty => exact ⟨.intTy ty, trivial⟩
     | unitTy => exact ⟨.unitTy, trivial⟩
     | boolTy => exact ⟨.boolTy, trivial⟩
     | neverTy => exact ⟨.neverTy, trivial⟩
     | unitLit => exact ⟨.unitLit, rfl⟩
     | boolLit b => exact ⟨.boolLit b, rfl⟩
-    | u64Lit w => exact ⟨.u64Lit w, rfl⟩
+    | intLit v => exact ⟨.intLit v, rfl⟩
     | trueIntro => exact ⟨.trueIntro, trivial⟩
     | isTrue hC _ _ =>
       exact ⟨.isTrue hC.toEvalVal.1, trivial⟩
@@ -1199,14 +1254,27 @@ mutual
       have hEq := CEval_det hCEv hCEv'
       subst hEq
       exact ⟨.app hEvFn hEvA hCEv, hRelRes⟩
-    | primBinAdd hL _ _ hR _ _ =>
-      exact ⟨.primBin (op := .wrappingAdd) hL.toEvalVal.1 hR.toEvalVal.1, rfl⟩
-    | @primBinCmp op _ _ _ _ _ _ _ _ _ hOp hL _ _ hR _ _ =>
-      have hEv := EvalNeu.primBin (op := op) hL.toEvalVal.1 hR.toEvalVal.1
+    | @primBinAdd ty _ _ lv rv _ _ _ _ hL _ _ hR _ _ =>
+      have hEv := EvalNeu.primBin (op := .wrappingAdd) (ty := ty) rfl rfl
+        hL.toEvalVal.1 hR.toEvalVal.1
+      have hAdd : evalPureCVal .wrappingAdd ⟨ty, lv⟩ ⟨ty, rv⟩ =
+          .intLit ⟨ty, lv + rv⟩ := by
+        simp [evalPureCVal, IntVal.wrappingAdd?, IntVal.castBits]
+      rw [hAdd] at hEv
+      exact ⟨hEv, rfl⟩
+    | @primBinCmp op ty _ _ lv rv _ _ _ _ _ hOp hL _ _ hR _ _ =>
+      have hEv := EvalNeu.primBin (op := op) (ty := ty) rfl rfl
+        hL.toEvalVal.1 hR.toEvalVal.1
       rw [hOp] at hEv
       exact ⟨hEv, rfl⟩
-    | divUnchecked hL _ _ hR _ _ _ _ _ hNe =>
-      exact ⟨.divUnchecked hL.toEvalVal.1 hR.toEvalVal.1 hNe, rfl⟩
+    | @divUnchecked ty _ _ _ _ lv rv _ _ _ _ _ _ _ _ _ _ _ _ hL _ _ hR _ _
+        _ _ _ _ _ _ hZ hOv =>
+      have hDiv : IntVal.div? ⟨ty, lv⟩ ⟨ty, rv⟩ =
+          some ⟨ty, if ty.signed then BitVec.sdiv lv rv
+            else BitVec.udiv lv rv⟩ := by
+        simp [IntVal.div?, IntVal.castBits]
+      exact ⟨.divUnchecked rfl rfl hZ hOv hDiv
+        hL.toEvalVal.1 hR.toEvalVal.1, rfl⟩
     | unitRec _ _ hS _ hB hTb hVb =>
       exact ⟨.unitRec hS.toEvalVal.1 hB.toEvalVal.1,
         (SemValEquiv.valRelIff hTb hVb _).mp hB.toEvalVal.2⟩
@@ -1292,6 +1360,30 @@ public theorem evalValSem_to_neu {prog : CProgram} {Δ : DefTable prog}
   | ofProp _ _ => exact False.elim (hNotProp ⟨_, SemTyEquiv.symm hT⟩)
   | neu hN => exact ⟨T0, sv0, hN, hT, hV⟩
 
+private theorem evalPureCVal_not_lt {ty : IntType}
+    {lv rv : BitVec ty.width.bits} {b : Bool}
+    (h : evalPureCVal .lt ⟨ty, lv⟩ ⟨ty, rv⟩ = .bool b) :
+    evalPureCVal .le ⟨ty, rv⟩ ⟨ty, lv⟩ = .bool (!b) := by
+  have hMap := IntVal.not_lt?_eq_le? ⟨ty, lv⟩ ⟨ty, rv⟩
+  have hLt := IntVal.lt?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
+  have hLe := IntVal.le?_eq_some (a := ⟨ty, rv⟩) (b := ⟨ty, lv⟩) rfl
+  simp only [evalPureCVal, hLt, CVal.bool.injEq] at h
+  subst h
+  rw [hLt, hLe, Option.map_some, Option.some.injEq] at hMap
+  simp [evalPureCVal, hLe, hMap]
+
+private theorem evalPureCVal_not_le {ty : IntType}
+    {lv rv : BitVec ty.width.bits} {b : Bool}
+    (h : evalPureCVal .le ⟨ty, lv⟩ ⟨ty, rv⟩ = .bool b) :
+    evalPureCVal .lt ⟨ty, rv⟩ ⟨ty, lv⟩ = .bool (!b) := by
+  have hMap := IntVal.not_le?_eq_lt? ⟨ty, lv⟩ ⟨ty, rv⟩
+  have hLe := IntVal.le?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
+  have hLt := IntVal.lt?_eq_some (a := ⟨ty, rv⟩) (b := ⟨ty, lv⟩) rfl
+  simp only [evalPureCVal, hLe, CVal.bool.injEq] at h
+  subst h
+  rw [hLe, hLt, Option.map_some, Option.some.injEq] at hMap
+  simp [evalPureCVal, hLt, hMap]
+
 public theorem evalValSem_boolNotVal {prog : CProgram} {Δ : DefTable prog}
     {lvl : Nat} {ρ : Nat → SemEntry prog} {v : Val} {b : Bool}
     (h : EvalValSem prog Δ lvl ρ v SemTy.bool (SemVal.mkBool b) (.bool b)) :
@@ -1321,35 +1413,40 @@ public theorem evalValSem_boolNotVal {prog : CProgram} {Δ : DefTable prog}
             SEval.ofRaw (.boolTy _)) hN hT0 hV0 .nil (SEval.ofRaw (.boolLit _
             true))))
     cases n with
-    | primBin op l r =>
+    | primBin op ty l r =>
       cases hN with
-      | @primBinCmp _ _ _ lv rv _ _ _ _ _ hOp hL hTl hVl hR hTr hVr =>
+      | @primBinCmp _ _ _ _ lv rv _ _ _ _ _ hOp hL hTl hVl hR hTr hVr =>
         cases op with
-        | wrappingAdd => simp [evalPureCVal] at hOp
+        | wrappingAdd =>
+          have hAdd :=
+            IntVal.wrappingAdd?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
+          simp [evalPureCVal, hAdd] at hOp
         | eq =>
-          simp only [evalPureCVal, CVal.bool.injEq] at hOp; subst hOp
-          have hNeg : evalPureCVal .ne lv rv = .bool (!(lv == rv)) := by
-            simp [evalPureCVal, bne]
+          rw [evalPureCVal_eq_iff_beq
+            (a := IntVal.mk ty lv) (b := IntVal.mk ty rv) rfl] at hOp
+          cases CVal.bool.inj hOp
+          have hNeg : evalPureCVal .ne (IntVal.mk ty lv) (IntVal.mk ty rv) =
+              .bool (!(IntVal.mk ty lv == IntVal.mk ty rv)) := by
+            rw [evalPureCVal_ne_iff_bne
+              (a := IntVal.mk ty lv) (b := IntVal.mk ty rv) rfl]
+            simp [bne]
           exact EvalValSem.ofRaw (.neu (.primBinCmp hNeg hL hTl hVl hR hTr hVr))
         | ne =>
-          simp only [evalPureCVal, CVal.bool.injEq] at hOp; subst hOp
-          have hNeg : evalPureCVal .eq lv rv = .bool (!(lv != rv)) := by
-            simp [evalPureCVal, bne]
+          rw [evalPureCVal_ne_iff_bne
+            (a := IntVal.mk ty lv) (b := IntVal.mk ty rv) rfl] at hOp
+          cases CVal.bool.inj hOp
+          have hNeg : evalPureCVal .eq (IntVal.mk ty lv) (IntVal.mk ty rv) =
+              .bool (!(IntVal.mk ty lv != IntVal.mk ty rv)) := by
+            rw [evalPureCVal_eq_iff_beq
+              (a := IntVal.mk ty lv) (b := IntVal.mk ty rv) rfl]
+            simp [bne]
           exact EvalValSem.ofRaw (.neu (.primBinCmp hNeg hL hTl hVl hR hTr hVr))
         | lt =>
-          simp only [evalPureCVal, CVal.bool.injEq] at hOp; subst hOp
-          have hNeg : evalPureCVal .le rv lv = .bool (!(BitVec.ult lv rv)) := by
-            simp only [evalPureCVal, CVal.bool.injEq]
-            cases hU : BitVec.ult lv rv <;> simp [BitVec.ult,
-              BitVec.ule] at hU ⊢ <;> omega
-          exact EvalValSem.ofRaw (.neu (.primBinCmp hNeg hR hTr hVr hL hTl hVl))
+          exact EvalValSem.ofRaw
+            (.neu (.primBinCmp (evalPureCVal_not_lt hOp) hR hTr hVr hL hTl hVl))
         | le =>
-          simp only [evalPureCVal, CVal.bool.injEq] at hOp; subst hOp
-          have hNeg : evalPureCVal .lt rv lv = .bool (!(BitVec.ule lv rv)) := by
-            simp only [evalPureCVal, CVal.bool.injEq]
-            cases hU : BitVec.ule lv rv <;> simp [BitVec.ult,
-              BitVec.ule] at hU ⊢ <;> omega
-          exact EvalValSem.ofRaw (.neu (.primBinCmp hNeg hR hTr hVr hL hTl hVl))
+          exact EvalValSem.ofRaw
+            (.neu (.primBinCmp (evalPureCVal_not_le hOp) hR hTr hVr hL hTl hVl))
     | boolRec m s t e =>
       cases m with
       | mk mEnv mBody =>
@@ -1404,21 +1501,168 @@ public theorem evalValSem_boolNotVal {prog : CProgram} {Δ : DefTable prog}
     | _ => exact mkFallback
   | _ => cases hEv
 
-public theorem evalValSem_neZeroVal {prog : CProgram} {Δ : DefTable prog}
-    {lvl : Nat} {ρ : Nat → SemEntry prog} {v : Val} {w : BitVec 64}
-    (h : EvalValSem prog Δ lvl ρ v SemTy.u64 (SemVal.mkU64 w) (.u64 w)) :
-    EvalValSem prog Δ lvl ρ (neZeroVal v) SemTy.bool
-      (SemVal.mkBool (w != 0)) (.bool (w != 0)) := by
+public theorem evalValSem_neIntVal {prog : CProgram} {Δ : DefTable prog}
+    {lvl : Nat} {ρ : Nat → SemEntry prog} {ty : IntType} {v : Val}
+    {w : BitVec ty.width.bits} {c : IntVal} (hc : c.ty = ty)
+    (h : EvalValSem prog Δ lvl ρ v (SemTy.int ty) (SemVal.mkInt w)
+      (.intLit ⟨ty, w⟩)) :
+    EvalValSem prog Δ lvl ρ (neIntVal ty v c) SemTy.bool
+      (SemVal.mkBool (⟨ty, w⟩ != c)) (.bool (⟨ty, w⟩ != c)) := by
   have hEv := h.toEvalVal.1
+  cases c with | mk tc bc =>
+  have hTyEq : tc = ty := hc
+  subst tc
   cases v with
-  | u64Lit n =>
+  | intLit n =>
     cases hEv
-    exact EvalValSem.ofRaw (.boolLit (w != 0))
+    have hNe : IntVal.ne? (IntVal.mk ty w) (IntVal.mk ty bc) =
+        some (IntVal.mk ty w != IntVal.mk ty bc) := by
+      have hEq := IntVal.ne?_eq_some
+        (a := IntVal.mk ty w) (b := IntVal.mk ty bc) rfl
+      rw [hEq]
+      congr 1
+      apply Bool.eq_iff_iff.mpr
+      have hIff := IntVal.ne?_iff (IntVal.mk ty w) (IntVal.mk ty bc)
+      rw [hEq, Option.some.injEq] at hIff
+      simpa [bne_iff_ne] using hIff
+    simp only [neIntVal, hNe]
+    exact EvalValSem.ofRaw (.boolLit _)
   | neu n =>
     obtain ⟨T0, sv0, hRaw, hT, hV⟩ := h
-    exact EvalValSem.ofRaw (.neu (.primBinCmp (op := .ne) (b := w != 0) rfl
-      hRaw hT hV (.u64Lit 0) (SemTyEquiv.refl _) (SemValEquiv.refl _ _)))
+    exact EvalValSem.ofRaw (.neu (.primBinCmp (op := .ne)
+      (evalPureCVal_ne_iff_bne rfl)
+      hRaw hT hV (.intLit ⟨ty, bc⟩) (SemTyEquiv.refl _)
+      (SemValEquiv.refl _ _)))
   | _ => cases hEv
+
+public theorem evalValSem_neZeroVal {prog : CProgram} {Δ : DefTable prog}
+    {lvl : Nat} {ρ : Nat → SemEntry prog} {ty : IntType} {v : Val}
+    {w : BitVec ty.width.bits}
+    (h : EvalValSem prog Δ lvl ρ v (SemTy.int ty) (SemVal.mkInt w)
+      (.intLit ⟨ty, w⟩)) :
+    EvalValSem prog Δ lvl ρ (neZeroVal ty v) SemTy.bool
+      (SemVal.mkBool (!(IntVal.isZero ⟨ty, w⟩)))
+      (.bool (!(IntVal.isZero ⟨ty, w⟩))) := by
+  have hNe := evalValSem_neIntVal (IntVal.zero_ty ty) h
+  have hEqBool : (IntVal.mk ty w != IntVal.zero ty) =
+      (!(IntVal.isZero ⟨ty, w⟩)) := by
+    apply Bool.eq_iff_iff.mpr
+    have hIff := IntVal.isZero_iff ⟨ty, w⟩
+    simp only [bne_iff_ne, Bool.not_eq_true', Bool.eq_false_iff, ne_eq]
+    exact not_congr hIff.symm
+  simpa [neZeroVal, hEqBool] using hNe
+
+public theorem evalValSem_divNoOvVal {prog : CProgram} {Δ : DefTable prog}
+    {lvl : Nat} {ρ : Nat → SemEntry prog} {ty : IntType} {lVal rVal : Val}
+    {lv rv : BitVec ty.width.bits}
+    (hl : EvalValSem prog Δ lvl ρ lVal (SemTy.int ty) (SemVal.mkInt lv)
+      (.intLit ⟨ty, lv⟩))
+    (hr : EvalValSem prog Δ lvl ρ rVal (SemTy.int ty) (SemVal.mkInt rv)
+      (.intLit ⟨ty, rv⟩)) :
+    EvalValSem prog Δ lvl ρ (divNoOvVal ty lVal rVal) SemTy.bool
+      (SemVal.mkBool (!IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩))
+      (.bool (!IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩)) := by
+  unfold divNoOvVal
+  cases hSgn : ty.signed with
+  | false =>
+    have hNoOv : IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩ = false := by
+      simp [IntVal.isDivOverflow, hSgn]
+    simp [hNoOv]
+    exact EvalValSem.ofRaw (.boolLit true)
+  | true =>
+    have hLMin : (IntVal.mk ty lv != IntVal.minVal ty) =
+        (!(IntVal.isMin ⟨ty, lv⟩)) := by
+      apply Bool.eq_iff_iff.mpr
+      have hIff := IntVal.isMin_iff ⟨ty, lv⟩ hSgn
+      simp only [bne_iff_ne, Bool.not_eq_true', Bool.eq_false_iff, ne_eq]
+      exact not_congr hIff.symm
+    have hRNeg : (IntVal.mk ty rv != IntVal.negOne ty) =
+        (!(IntVal.isNegOne ⟨ty, rv⟩)) := by
+      apply Bool.eq_iff_iff.mpr
+      have hIff := IntVal.isNegOne_iff ⟨ty, rv⟩
+      simp only [bne_iff_ne, Bool.not_eq_true', Bool.eq_false_iff, ne_eq]
+      exact not_congr hIff.symm
+    have hOvEq : (!IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩) =
+        (!(IntVal.isMin ⟨ty, lv⟩) || !(IntVal.isNegOne ⟨ty, rv⟩)) := by
+      simp [IntVal.isDivOverflow, hSgn, Bool.not_and]
+    rw [hOvEq]
+    simp only [Bool.not_true]
+    have hL := evalValSem_neIntVal (IntVal.minVal_ty ty) hl
+    have hR := evalValSem_neIntVal (IntVal.negOne_ty ty) hr
+    rw [hLMin] at hL
+    rw [hRNeg] at hR
+    cases hRV : neIntVal ty rVal (IntVal.negOne ty) with
+    | boolLit rb =>
+      rw [hRV] at hR
+      have hREv := hR.toEvalVal.1
+      cases hREv
+      cases hBN : !(IntVal.isNegOne ⟨ty, rv⟩)
+      · simp only [Bool.or_false]
+        cases hLV : neIntVal ty lVal (IntVal.minVal ty) with
+        | boolLit lb =>
+          rw [hLV] at hL
+          have hLEv := hL.toEvalVal.1
+          cases hLEv
+          cases !(IntVal.isMin ⟨ty, lv⟩) <;> exact EvalValSem.ofRaw (.boolLit _)
+        | neu ln =>
+          rw [hLV] at hL; exact hL
+        | _ => rw [hLV] at hL; cases hL.toEvalVal.1
+      · simp only [Bool.or_true]
+        cases hLV : neIntVal ty lVal (IntVal.minVal ty) with
+        | boolLit lb =>
+          cases lb <;> exact EvalValSem.ofRaw (.boolLit true)
+        | _ => exact EvalValSem.ofRaw (.boolLit true)
+    | neu rn =>
+      rw [hRV] at hR
+      cases hLV : neIntVal ty lVal (IntVal.minVal ty) with
+      | boolLit lb =>
+        rw [hLV] at hL
+        have hLEv := hL.toEvalVal.1
+        cases hLEv
+        cases hAN : !(IntVal.isMin ⟨ty, lv⟩)
+        · simp only [Bool.false_or]; exact hR
+        · simp only [Bool.true_or]; exact EvalValSem.ofRaw (.boolLit true)
+      | neu ln =>
+        rw [hLV] at hL
+        obtain ⟨T0, sv0, hLN, hT0, hV0⟩ :=
+          evalValSem_to_neu not_isPropTy_bool hL
+        cases hMin : !(IntVal.isMin ⟨ty, lv⟩)
+        · simp only [Bool.false_or]
+          have hVar1 : SEval prog Δ
+              [⟨SemTy.prop (SemProp.isTrue true), SemVal.mkIsTrue rfl,
+                .trueIntro, trivial⟩,
+                ⟨SemTy.int ty, SemVal.mkInt rv, .intLit ⟨ty, rv⟩,
+                  hr.toEvalVal.2⟩]
+              (.var 1) (SemTy.int ty) (SemVal.mkInt rv) (.intLit ⟨ty, rv⟩) :=
+            SEval.ofRaw (.var (e := ⟨SemTy.int ty, SemVal.mkInt rv,
+              .intLit ⟨ty, rv⟩, hr.toEvalVal.2⟩) rfl)
+          have hNeg1 : SEval prog Δ
+              [⟨SemTy.prop (SemProp.isTrue true), SemVal.mkIsTrue rfl,
+                .trueIntro, trivial⟩,
+                ⟨SemTy.int ty, SemVal.mkInt rv, .intLit ⟨ty, rv⟩,
+                  hr.toEvalVal.2⟩]
+              (.intLit (IntVal.negOne ty)) (SemTy.int ty)
+              (SemVal.mkInt (BitVec.allOnes ty.width.bits))
+              (.intLit (IntVal.negOne ty)) :=
+            SEval.ofRaw (.intLit _ (IntVal.negOne ty))
+          obtain ⟨_, _, hRVar, hTVar, hVVar⟩ := hVar1
+          obtain ⟨_, _, hRNeg1, hTNeg1, hVNeg1⟩ := hNeg1
+          have hOp : evalPureCVal .ne ⟨ty, rv⟩ (IntVal.negOne ty) =
+              .bool (!(IntVal.isNegOne ⟨ty, rv⟩)) := by
+            rw [evalPureCVal_ne_iff_bne (IntVal.negOne_ty ty).symm, hRNeg]
+          have hBody := SEval.ofRaw (.primBinCmp hOp hRVar hTVar hVVar
+            hRNeg1 hTNeg1 hVNeg1)
+          rw [hMin] at hLN hV0
+          exact EvalValSem.ofRaw (.neu (.boolRecFalse (M := fun _ =>
+            sortedBool prog) .nil (fun _ _ _ => SEval.ofRaw (.boolTy _))
+            hLN hT0 hV0 (EvalValListSem.consSem hr .nil) hBody))
+        · simp only [Bool.true_or]
+          rw [hMin] at hLN hV0
+          exact EvalValSem.ofRaw (.neu (.boolRecTrue (M := fun _ =>
+            sortedBool prog) .nil (fun _ _ _ => SEval.ofRaw (.boolTy _))
+            hLN hT0 hV0 .nil (SEval.ofRaw (.boolLit _ true))))
+      | _ => rw [hLV] at hL; cases hL.toEvalVal.1
+    | _ => rw [hRV] at hR; cases hR.toEvalVal.1
 
 public theorem fstVal_sound_sem {prog : CProgram} {Δ : DefTable prog}
     {lvl : Nat} {ρ : Nat → SemEntry prog} {m1 m2 : Mult}
@@ -1539,9 +1783,10 @@ mutual
       | prop =>
         simp only [Fun.Core.eval,
           Except.ok.injEq] at hEval; subst hEval; exact EvalValSem.ofRaw .prop
-      | u64Ty =>
+      | intTy _ ty =>
         simp only [Fun.Core.eval,
-          Except.ok.injEq] at hEval; subst hEval; exact EvalValSem.ofRaw .u64Ty
+          Except.ok.injEq] at hEval; subst hEval; exact EvalValSem.ofRaw
+          (.intTy ty)
       | unitTy =>
         simp only [Fun.Core.eval,
           Except.ok.injEq] at hEval; subst hEval; exact EvalValSem.ofRaw .unitTy
@@ -1560,10 +1805,10 @@ mutual
         simp only [Fun.Core.eval,
           Except.ok.injEq] at hEval; subst hEval; exact EvalValSem.ofRaw
           (.boolLit b)
-      | u64Lit _ w =>
+      | intLit _ v =>
         simp only [Fun.Core.eval,
           Except.ok.injEq] at hEval; subst hEval; exact EvalValSem.ofRaw
-          (.u64Lit w)
+          (.intLit v)
       | trueIntro =>
         simp only [Fun.Core.eval,
           Except.ok.injEq] at hEval; subst hEval; exact
@@ -1620,19 +1865,24 @@ mutual
           (EvalValListSem.consSem (eval_sound_sem hDefValid hValEv hEnv ⟨_, _,
             hVal, hTv, hVv⟩) hEnv)
           (SEval.ofRaw hBody)
-      | primBinAdd hL hTl hVl hR hTr hVr =>
+      | @primBinAdd _ ty _ _ lv rv _ _ _ _ hL hTl hVl hR hTr hVr =>
         unfold Fun.Core.eval at hEval
         obtain ⟨lV, hLEv, h1⟩ := except_bind_ok hEval
         obtain ⟨rV, hREv, h2⟩ := except_bind_ok h1
         have hEL := eval_sound_sem hDefValid hLEv hEnv ⟨_, _, hL, hTl, hVl⟩
         have hER := eval_sound_sem hDefValid hREv hEnv ⟨_, _, hR, hTr, hVr⟩
         cases lV with
-        | u64Lit a =>
+        | intLit a' =>
           cases rV with
-          | u64Lit b =>
-            simp only [Except.ok.injEq] at h2; subst h2
+          | intLit b' =>
             cases hEL.toEvalVal.1; cases hER.toEvalVal.1
-            exact EvalValSem.ofRaw (.u64Lit _)
+            have hAdd : IntVal.wrappingAdd? ⟨ty, lv⟩ ⟨ty, rv⟩ =
+                some ⟨ty, lv + rv⟩ := by
+              simp [IntVal.wrappingAdd?, IntVal.castBits]
+            simp only [evalPrimBin, beq_self_eq_true, Bool.and_self, ↓reduceIte,
+              hAdd, Except.ok.injEq] at h2
+            subst h2
+            exact EvalValSem.ofRaw (.intLit _)
           | _ =>
             simp only [Except.ok.injEq] at h2; subst h2
             obtain ⟨_, _, hRL, hTL, hVL⟩ := hEL
@@ -1643,51 +1893,98 @@ mutual
           obtain ⟨_, _, hRL, hTL, hVL⟩ := hEL
           obtain ⟨_, _, hRR, hTR, hVR⟩ := hER
           exact EvalValSem.ofRaw (.neu (.primBinAdd hRL hTL hVL hRR hTR hVR))
-      | @primBinCmp _ op _ _ lv rv b _ _ _ _ hOp hL hTl hVl hR hTr hVr =>
+      | @primBinCmp _ op ty _ _ lv rv b _ _ _ _ hOp hL hTl hVl hR hTr hVr =>
         unfold Fun.Core.eval at hEval
         obtain ⟨lV, hLEv, h1⟩ := except_bind_ok hEval
         obtain ⟨rV, hREv, h2⟩ := except_bind_ok h1
         have hEL := eval_sound_sem hDefValid hLEv hEnv ⟨_, _, hL, hTl, hVl⟩
         have hER := eval_sound_sem hDefValid hREv hEnv ⟨_, _, hR, hTr, hVr⟩
-        split at h2
-        · simp [evalPureCVal] at hOp
-        · cases h2; cases hEL.toEvalVal.1; cases hER.toEvalVal.1
-          simp only [evalPureCVal, CVal.bool.injEq] at hOp; subst hOp
-          exact EvalValSem.ofRaw (.boolLit _)
-        · cases h2; cases hEL.toEvalVal.1; cases hER.toEvalVal.1
-          simp only [evalPureCVal, CVal.bool.injEq] at hOp; subst hOp
-          exact EvalValSem.ofRaw (.boolLit _)
-        · cases h2; cases hEL.toEvalVal.1; cases hER.toEvalVal.1
-          simp only [evalPureCVal, CVal.bool.injEq] at hOp; subst hOp
-          exact EvalValSem.ofRaw (.boolLit _)
-        · cases h2; cases hEL.toEvalVal.1; cases hER.toEvalVal.1
-          simp only [evalPureCVal, CVal.bool.injEq] at hOp; subst hOp
-          exact EvalValSem.ofRaw (.boolLit _)
-        · cases h2
+        cases lV with
+        | intLit a' =>
+          cases rV with
+          | intLit b' =>
+            cases hEL.toEvalVal.1; cases hER.toEvalVal.1
+            simp only [evalPrimBin, beq_self_eq_true, Bool.and_self,
+              ↓reduceIte] at h2
+            cases op
+            · have hAdd :=
+                IntVal.wrappingAdd?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
+              simp [evalPureCVal, hAdd] at hOp
+            · have hEq :=
+                IntVal.eq?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
+              rw [hEq] at h2
+              simp only [evalPureCVal, hEq, CVal.bool.injEq] at hOp
+              subst hOp; cases h2; exact EvalValSem.ofRaw (.boolLit _)
+            · have hNe :=
+                IntVal.ne?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
+              rw [hNe] at h2
+              simp only [evalPureCVal, hNe, CVal.bool.injEq] at hOp
+              subst hOp; cases h2; exact EvalValSem.ofRaw (.boolLit _)
+            · have hLt :=
+                IntVal.lt?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
+              rw [hLt] at h2
+              simp only [evalPureCVal, hLt, CVal.bool.injEq] at hOp
+              subst hOp; cases h2; exact EvalValSem.ofRaw (.boolLit _)
+            · have hLe :=
+                IntVal.le?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl
+              rw [hLe] at h2
+              simp only [evalPureCVal, hLe, CVal.bool.injEq] at hOp
+              subst hOp; cases h2; exact EvalValSem.ofRaw (.boolLit _)
+          | _ =>
+            simp only [Except.ok.injEq] at h2; subst h2
+            obtain ⟨_, _, hRL, hTL, hVL⟩ := hEL
+            obtain ⟨_, _, hRR, hTR, hVR⟩ := hER
+            exact EvalValSem.ofRaw (.neu (.primBinCmp hOp hRL hTL hVL hRR hTR
+              hVR))
+        | _ =>
+          simp only [Except.ok.injEq] at h2; subst h2
           obtain ⟨_, _, hRL, hTL, hVL⟩ := hEL
           obtain ⟨_, _, hRR, hTR, hVR⟩ := hER
           exact EvalValSem.ofRaw (.neu (.primBinCmp hOp hRL hTL hVL hRR hTR
             hVR))
-      | @divUnchecked _ _ _ _ lv rv _ _ _ _ _ _ _ _ hL hTl hVl hR hTr hVr hP hTp
-          hVp hNe =>
+      | @divUnchecked _ ty _ _ _ _ lv rv _ _ _ _ _ _ _ _ _ _ _ _ hL hTl hVl
+          hR hTr hVr hNz hTnz hVnz hNov hTnov hVnov hZ hOv =>
         unfold Fun.Core.eval at hEval
         obtain ⟨lV, hLEv, h1⟩ := except_bind_ok hEval
         obtain ⟨rV, hREv, h2⟩ := except_bind_ok h1
-        obtain ⟨pV, hPEv, h3⟩ := except_bind_ok h2
+        obtain ⟨nzV, hNzEv, h3⟩ := except_bind_ok h2
+        obtain ⟨novV, hNovEv, h4⟩ := except_bind_ok h3
         have hEL := eval_sound_sem hDefValid hLEv hEnv ⟨_, _, hL, hTl, hVl⟩
         have hER := eval_sound_sem hDefValid hREv hEnv ⟨_, _, hR, hTr, hVr⟩
-        have hEP := eval_sound_sem hDefValid hPEv hEnv ⟨_, _, hP, hTp, hVp⟩
-        split at h3
-        · cases hEL.toEvalVal.1; cases hER.toEvalVal.1
-          have hBne : (rv != 0) = true := by simp [bne]; exact hNe
-          simp only [hBne, ↓reduceIte, Except.ok.injEq] at h3; subst h3
-          exact EvalValSem.ofRaw (.u64Lit (lv / rv))
-        · cases h3
+        have hENz := eval_sound_sem hDefValid hNzEv hEnv ⟨_, _, hNz, hTnz, hVnz⟩
+        have hENov := eval_sound_sem hDefValid hNovEv hEnv
+          ⟨_, _, hNov, hTnov, hVnov⟩
+        cases lV with
+        | intLit a' =>
+          cases rV with
+          | intLit b' =>
+            cases hEL.toEvalVal.1; cases hER.toEvalVal.1
+            have hCond : (ty == ty && ty == ty && !(IntVal.mk ty rv).isZero &&
+                !IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩) = true := by
+              simp [hZ, hOv]
+            have hDiv : IntVal.div? ⟨ty, lv⟩ ⟨ty, rv⟩ =
+                some ⟨ty, if ty.signed then BitVec.sdiv lv rv
+                  else BitVec.udiv lv rv⟩ := by
+              simp [IntVal.div?, IntVal.castBits]
+            simp only [hCond, ↓reduceIte, hDiv, Except.ok.injEq] at h4
+            subst h4
+            exact EvalValSem.ofRaw (.intLit _)
+          | _ =>
+            cases h4
+            obtain ⟨_, _, hRL, hTL, hVL⟩ := hEL
+            obtain ⟨_, _, hRR, hTR, hVR⟩ := hER
+            obtain ⟨_, _, hRNz, hTNz, hVNz⟩ := hENz
+            obtain ⟨_, _, hRNov, hTNov, hVNov⟩ := hENov
+            exact EvalValSem.ofRaw (.neu (.divUnchecked hRL hTL hVL hRR hTR hVR
+              hRNz hTNz hVNz hRNov hTNov hVNov hZ hOv))
+        | _ =>
+          cases h4
           obtain ⟨_, _, hRL, hTL, hVL⟩ := hEL
           obtain ⟨_, _, hRR, hTR, hVR⟩ := hER
-          obtain ⟨_, _, hRP, hTP, hVP⟩ := hEP
+          obtain ⟨_, _, hRNz, hTNz, hVNz⟩ := hENz
+          obtain ⟨_, _, hRNov, hTNov, hVNov⟩ := hENov
           exact EvalValSem.ofRaw (.neu (.divUnchecked hRL hTL hVL hRR hTR hVR
-            hRP hTP hVP hNe))
+            hRNz hTNz hVNz hRNov hTNov hVNov hZ hOv))
       | sigma hA hTa hVa hB hTb hVb =>
         unfold Fun.Core.eval at hEval
         obtain ⟨aV, hAEv, hOk⟩ := except_bind_ok hEval

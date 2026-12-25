@@ -40,6 +40,7 @@ public inductive TokenKind where
   | orOr
   | arrow
   | plus
+  | minus
   | slash
   | eof
   deriving Repr, BEq, DecidableEq
@@ -80,6 +81,7 @@ public def describe : TokenKind -> String
   | .orOr       => "`||`"
   | .arrow      => "`->`"
   | .plus       => "`+`"
+  | .minus      => "`-`"
   | .slash      => "`/`"
   | .eof        => "end of file"
 
@@ -226,7 +228,7 @@ private def lexSymbol (chars : Array Char) (idx : Nat) (loc : Loc)
     | '>' => op '=' .ge     (some .gt)
     | '&' => op '&' .andAnd none
     | '|' => op '|' .orOr   none
-    | '-' => op '>' .arrow  none
+    | '-' => op '>' .arrow  (some .minus)
     | _   => .error (FunError.lex loc s!"unexpected character `{c}`")
 
 private def lexLoop (chars : Array Char) (idx0 : Nat) (loc0 : Loc)

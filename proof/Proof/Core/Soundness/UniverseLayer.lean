@@ -2969,7 +2969,7 @@ end
     SemType.{u + 2} where
   Carrier := Quotient (nextSpaceSetoid L Atom elAtom)
   valRel _ _ := True
-  realized _ := ⟨.u64Ty, trivial⟩
+  realized _ := ⟨.intTy .u64, trivial⟩
 
 @[expose] public def nextLayer.{u} {prog : CProgram} (L : SemLayer.{u} prog)
     (Atom : Type (u + 1)) (elAtom : Atom → SemType.{u + 1}) :

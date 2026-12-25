@@ -5,6 +5,7 @@ public import Proof.Core.Soundness.SemEval
 
 namespace Proof.Core
 
+open Fun.Common
 open Fun.Core
 
 noncomputable section
@@ -13,8 +14,8 @@ noncomputable section
 
 @[expose] public def termSpaceLe (k : Nat) : Term → Prop
   | .space lvl => lvl ≤ k
-  | .cap | .u64Ty | .unitTy | .unitLit | .boolTy | .boolLit _
-  | .neverTy | .capRef _ | .var _ | .defRef _ | .u64Lit _
+  | .cap | .intTy _ | .unitTy | .unitLit | .boolTy | .boolLit _
+  | .neverTy | .capRef _ | .var _ | .defRef _ | .intLit _
   | .prop | .trueIntro => True
   | .unitRec m s b => termSpaceLe k m ∧ termSpaceLe k s ∧ termSpaceLe k b
   | .boolRec m s t e => termSpaceLe k m ∧ termSpaceLe k s ∧ termSpaceLe k t ∧
@@ -22,14 +23,15 @@ noncomputable section
   | .neverRec m s => termSpaceLe k m ∧ termSpaceLe k s
   | .trapAbort _ c => termSpaceLe k c
   | .ann t ty => termSpaceLe k t ∧ termSpaceLe k ty
-  | .pi _ _ a b | .sigma _ _ a b | .pair _ _ a b | .primBin _ a b =>
+  | .pi _ _ a b | .sigma _ _ a b | .pair _ _ a b | .primBin _ _ a b =>
     termSpaceLe k a ∧ termSpaceLe k b
   | .app a b => termSpaceLe k a ∧ termSpaceLe k b
   | .lam b | .fst _ _ b | .snd _ _ b | .liftTy _ b | .lift b | .lower b
-      | .isTrue b =>
+      | .isTrue b | .falseElim b =>
     termSpaceLe k b
   | .letIn _ ty v b => termSpaceLe k ty ∧ termSpaceLe k v ∧ termSpaceLe k b
-  | .divUnchecked l r p => termSpaceLe k l ∧ termSpaceLe k r ∧ termSpaceLe k p
+  | .divUnchecked _ l r nz noOv =>
+    termSpaceLe k l ∧ termSpaceLe k r ∧ termSpaceLe k nz ∧ termSpaceLe k noOv
 
 public theorem termSpaceLe_of_maxSort {k : Nat} :
     ∀ {t : Term}, termMaxSort t ≤ k + 1 → termSpaceLe k t := by
@@ -37,8 +39,8 @@ public theorem termSpaceLe_of_maxSort {k : Nat} :
   induction t with
   | space lvl =>
     intro h; simp only [termMaxSort] at h; simp only [termSpaceLe]; omega
-  | cap | u64Ty | unitTy | unitLit | boolTy | boolLit _
-  | neverTy | capRef _ | var _ | defRef _ | u64Lit _
+  | cap | intTy _ | unitTy | unitLit | boolTy | boolLit _
+  | neverTy | capRef _ | var _ | defRef _ | intLit _
   | prop | trueIntro =>
     intro _; trivial
   | unitRec m s b ihm ihs ihb =>
@@ -56,13 +58,13 @@ public theorem termSpaceLe_of_maxSort {k : Nat} :
     intro h; simp only [termMaxSort, Nat.max_le] at h
     exact ⟨iht h.2.1, ihty h.2.2⟩
   | pi _ _ a b iha ihb | sigma _ _ a b iha ihb
-  | pair _ _ a b iha ihb | primBin _ a b iha ihb =>
+  | pair _ _ a b iha ihb | primBin _ _ a b iha ihb =>
     intro h; simp only [termMaxSort, Nat.max_le] at h
     exact ⟨iha h.1, ihb h.2⟩
   | app a b iha ihb =>
     intro h; simp only [termMaxSort, Nat.max_le] at h
     exact ⟨iha h.2.1, ihb h.2.2⟩
-  | lam b ihb | lift b ihb | isTrue b ihb =>
+  | lam b ihb | lift b ihb | isTrue b ihb | falseElim b ihb =>
     intro h; simp only [termMaxSort] at h; exact ihb h
   | fst _ _ b ihb | snd _ _ b ihb | lower b ihb =>
     intro h; simp only [termMaxSort, Nat.max_le] at h; exact ihb h.2
@@ -71,9 +73,9 @@ public theorem termSpaceLe_of_maxSort {k : Nat} :
   | letIn _ ty v b ihty ihv ihb =>
     intro h; simp only [termMaxSort, Nat.max_le] at h
     exact ⟨ihty h.2.1, ihv h.2.2.1, ihb h.2.2.2⟩
-  | divUnchecked l r p ihl ihr ihp =>
+  | divUnchecked _ l r nz noOv ihl ihr ihnz ihnov =>
     intro h; simp only [termMaxSort, Nat.max_le] at h
-    exact ⟨ihl h.1, ihr h.2.1, ihp h.2.2⟩
+    exact ⟨ihl h.1, ihr h.2.1, ihnz h.2.2.1, ihnov h.2.2.2⟩
 
 public theorem termSpaceLe_wrapLams {k : Nat} {t : Term} (h : termSpaceLe k t) :
     ∀ n, termSpaceLe k (wrapLams n t)
@@ -133,14 +135,14 @@ mutual
   public inductive ValSpaceLe (k lvl : Nat) : Val → Prop where
     | space {l} : l ≤ k → ValSpaceLe k lvl (.space l)
     | cap : ValSpaceLe k lvl .cap
-    | u64Ty : ValSpaceLe k lvl .u64Ty
+    | intTy {ty} : ValSpaceLe k lvl (.intTy ty)
     | unitTy : ValSpaceLe k lvl .unitTy
     | unitLit : ValSpaceLe k lvl .unitLit
     | boolTy : ValSpaceLe k lvl .boolTy
     | boolLit {b} : ValSpaceLe k lvl (.boolLit b)
     | neverTy : ValSpaceLe k lvl .neverTy
     | capRef {id} : ValSpaceLe k lvl (.capRef id)
-    | u64Lit {w} : ValSpaceLe k lvl (.u64Lit w)
+    | intLit {w} : ValSpaceLe k lvl (.intLit w)
     | prop : ValSpaceLe k lvl .prop
     | trueIntro : ValSpaceLe k lvl .trueIntro
     | pi {pk m dom clEnv codBody} :
@@ -167,8 +169,8 @@ mutual
     | defRef {id} : NeuSpaceLe k lvl (.defRef id)
     | app {f a} : NeuSpaceLe k lvl f → ValSpaceLe k lvl a →
         NeuSpaceLe k lvl (.app f a)
-    | primBin {op l r} : ValSpaceLe k lvl l → ValSpaceLe k lvl r →
-        NeuSpaceLe k lvl (.primBin op l r)
+    | primBin {op ty l r} : ValSpaceLe k lvl l → ValSpaceLe k lvl r →
+        NeuSpaceLe k lvl (.primBin op ty l r)
     | unitRec {mEnv mBody s b} :
         ValListSpaceLe k lvl mEnv → termSpaceLe k mBody →
         NeuSpaceLe k lvl s → ValSpaceLe k lvl b →
@@ -185,9 +187,11 @@ mutual
     | fst {m1 m2 p} : NeuSpaceLe k lvl p → NeuSpaceLe k lvl (.fst m1 m2 p)
     | snd {m1 m2 p} : NeuSpaceLe k lvl p → NeuSpaceLe k lvl (.snd m1 m2 p)
     | lower {v} : NeuSpaceLe k lvl v → NeuSpaceLe k lvl (.lower v)
-    | divUnchecked {l r p} :
-        ValSpaceLe k lvl l → ValSpaceLe k lvl r → ValSpaceLe k lvl p →
-        NeuSpaceLe k lvl (.divUnchecked l r p)
+    | falseElim {p} : ValSpaceLe k lvl p → NeuSpaceLe k lvl (.falseElim p)
+    | divUnchecked {ty l r nz noOv} :
+        ValSpaceLe k lvl l → ValSpaceLe k lvl r →
+        ValSpaceLe k lvl nz → ValSpaceLe k lvl noOv →
+        NeuSpaceLe k lvl (.divUnchecked ty l r nz noOv)
 
   public inductive ValListSpaceLe (k lvl : Nat) : List Val → Prop where
     | nil : ValListSpaceLe k lvl []
@@ -201,14 +205,14 @@ mutual
     cases h with
     | space hl => exact .space hl
     | cap => exact .cap
-    | u64Ty => exact .u64Ty
+    | intTy => exact .intTy
     | unitTy => exact .unitTy
     | unitLit => exact .unitLit
     | boolTy => exact .boolTy
     | boolLit => exact .boolLit
     | neverTy => exact .neverTy
     | capRef => exact .capRef
-    | u64Lit => exact .u64Lit
+    | intLit => exact .intLit
     | prop => exact .prop
     | trueIntro => exact .trueIntro
     | pi hd he hc => exact .pi (hd.mono_lvl hLe) (he.mono_lvl hLe) hc
@@ -238,9 +242,10 @@ mutual
     | fst hp => exact .fst (hp.mono_lvl hLe)
     | snd hp => exact .snd (hp.mono_lvl hLe)
     | lower hv => exact .lower (hv.mono_lvl hLe)
-    | divUnchecked hl hr hp =>
-        exact .divUnchecked (hl.mono_lvl hLe) (hr.mono_lvl hLe) (hp.mono_lvl
-        hLe)
+    | falseElim hp => exact .falseElim (hp.mono_lvl hLe)
+    | divUnchecked hl hr hnz hnov =>
+        exact .divUnchecked (hl.mono_lvl hLe) (hr.mono_lvl hLe)
+          (hnz.mono_lvl hLe) (hnov.mono_lvl hLe)
 
   public theorem ValListSpaceLe.mono_lvl {k lvl lvl' : Nat} (hLe : lvl ≤ lvl')
       {vs : List Val} (h : ValListSpaceLe k lvl vs) : ValListSpaceLe k lvl'
@@ -258,7 +263,7 @@ mutual
       (hEv : EvalVal prog γ1 v c) : EvalVal prog γ2 v c := by
     cases hEv with
     | space l => exact .space l
-    | u64Ty => exact .u64Ty
+    | intTy _ => exact .intTy _
     | unitTy => exact .unitTy
     | unitLit => exact .unitLit
     | boolTy => exact .boolTy
@@ -266,7 +271,7 @@ mutual
     | neverTy => exact .neverTy
     | prop => exact .prop
     | trueIntro => exact .trueIntro
-    | u64Lit w => exact .u64Lit w
+    | intLit w => exact .intLit w
     | pi hD hE =>
       cases hSp with | pi hSD hSE _ =>
       exact .pi (hD.agree_lt hAgree hSD) (hE.agree_lt hAgree hSE)
@@ -305,9 +310,9 @@ mutual
     | app hF hA hC =>
       cases hSp with | app hSF hSA =>
       exact .app (hF.agree_lt hAgree hSF) (hA.agree_lt hAgree hSA) hC
-    | primBin hL hR =>
+    | primBin hlTy hrTy hL hR =>
       cases hSp with | primBin hSL hSR =>
-      exact .primBin (hL.agree_lt hAgree hSL) (hR.agree_lt hAgree hSR)
+      exact .primBin hlTy hrTy (hL.agree_lt hAgree hSL) (hR.agree_lt hAgree hSR)
     | unitRec hS hB =>
       cases hSp with | unitRec _ _ hSS hSB =>
       exact .unitRec (hS.agree_lt hAgree hSS) (hB.agree_lt hAgree hSB)
@@ -323,9 +328,10 @@ mutual
       cases hSp with | snd hSP => exact .snd (hP.agree_lt hAgree hSP)
     | lower hV =>
       cases hSp with | lower hSV => exact .lower (hV.agree_lt hAgree hSV)
-    | divUnchecked hL hR hNz =>
-      cases hSp with | divUnchecked hSL hSR _ =>
-      exact .divUnchecked (hL.agree_lt hAgree hSL) (hR.agree_lt hAgree hSR) hNz
+    | divUnchecked ha hb hZ hOv hDiv hL hR =>
+      cases hSp with | divUnchecked hSL hSR _ _ =>
+      exact .divUnchecked ha hb hZ hOv hDiv (hL.agree_lt hAgree hSL)
+        (hR.agree_lt hAgree hSR)
 
   public theorem EvalValList.agree_lt {prog : CProgram} {k lvl : Nat} {γ1 γ2 :
       Nat → CVal}
@@ -362,13 +368,13 @@ mutual
     | space0 => exact .space0
     | space1 => exact .space1
     | prop => exact .prop
-    | u64Ty => exact .u64Ty
+    | intTy ty => exact .intTy ty
     | unitTy => exact .unitTy
     | boolTy => exact .boolTy
     | neverTy => exact .neverTy
     | unitLit => exact .unitLit
     | boolLit b => exact .boolLit b
-    | u64Lit w => exact .u64Lit w
+    | intLit w => exact .intLit w
     | trueIntro => exact .trueIntro
     | isTrue hC hT hV =>
       cases hSp with | isTrue hSC => exact .isTrue (hC.strengthen hSC) hT hV
@@ -414,11 +420,12 @@ mutual
       cases hSp with | primBin hSL hSR =>
       exact .primBinCmp hOp (hL.strengthen hSL) hTl hVl (hR.strengthen hSR) hTr
         hVr
-    | divUnchecked hL hTl hVl hR hTr hVr hP hTp hVp hNz =>
-      cases hSp with | divUnchecked hSL hSR hSP =>
+    | divUnchecked hL hTl hVl hR hTr hVr hNz hTnz hVnz hNov hTnov hVnov hZ
+        hOv =>
+      cases hSp with | divUnchecked hSL hSR hSNz hSNov =>
       exact .divUnchecked (hL.strengthen hSL) hTl hVl (hR.strengthen hSR) hTr
-        hVr
-        (hP.strengthen hSP) hTp hVp hNz
+        hVr (hNz.strengthen hSNz) hTnz hVnz (hNov.strengthen hSNov) hTnov
+        hVnov hZ hOv
     | unitRec hM hMS hS hTs hB hTb hVb =>
       cases hSp with | unitRec hSM _ hSS hSB =>
       exact .unitRec (hM.strengthen hSM) hMS (hS.strengthen hSS) hTs
@@ -527,7 +534,7 @@ public theorem ValSpaceLe.boolNotVal {k lvl : Nat} {v : Val} (h : ValSpaceLe k
   | neu n =>
     cases h with | neu hn =>
     cases n with
-    | primBin op l r =>
+    | primBin op ty l r =>
       cases hn with | primBin hl hr =>
       cases op <;> first
         | exact .neu (.primBin hl hr)
@@ -566,6 +573,24 @@ public theorem ValSpaceLe.boolPathPremise {k lvl : Nat} {prog : CProgram}
     · exact .isTrue h.boolNotVal
   · exact .isTrue .boolLit
 
+private theorem ValSpaceLe.evalPrimBin {k lvl : Nat} {op : CoreBinOp}
+    {ty : IntType} {lv rv : Val}
+    (hl : ValSpaceLe k lvl lv) (hr : ValSpaceLe k lvl rv) :
+    ValSpaceLe k lvl (Fun.Core.evalPrimBin op ty lv rv) := by
+  cases lv with
+  | intLit a =>
+    cases rv with
+    | intLit b =>
+      unfold Fun.Core.evalPrimBin
+      dsimp only
+      split
+      · cases op <;> dsimp only <;> split <;>
+          (first | exact .intLit | exact .boolLit |
+            exact .neu (.primBin hl hr))
+      · exact .neu (.primBin hl hr)
+    | _ => exact .neu (.primBin hl hr)
+  | _ => exact .neu (.primBin hl hr)
+
 mutual
   public theorem eval_valSpaceLe {fuel : Nat} {prog : CProgram} {lvl : Nat}
       (hProg : progSpaceBounded 2 prog = true)
@@ -582,8 +607,8 @@ mutual
         exact .space hT
       | cap => simp only [Fun.Core.eval,
           Except.ok.injEq] at hEv; subst hEv; exact .cap
-      | u64Ty => simp only [Fun.Core.eval,
-          Except.ok.injEq] at hEv; subst hEv; exact .u64Ty
+      | intTy _ => simp only [Fun.Core.eval,
+          Except.ok.injEq] at hEv; subst hEv; exact .intTy
       | unitTy => simp only [Fun.Core.eval,
           Except.ok.injEq] at hEv; subst hEv; exact .unitTy
       | unitLit => simp only [Fun.Core.eval,
@@ -599,8 +624,8 @@ mutual
         split at hEv
         · cases hEv; exact .capRef
         · cases hEv
-      | u64Lit w => simp only [Fun.Core.eval,
-          Except.ok.injEq] at hEv; subst hEv; exact .u64Lit
+      | intLit w => simp only [Fun.Core.eval,
+          Except.ok.injEq] at hEv; subst hEv; exact .intLit
       | prop => simp only [Fun.Core.eval,
           Except.ok.injEq] at hEv; subst hEv; exact .prop
       | trueIntro => simp only [Fun.Core.eval,
@@ -641,31 +666,30 @@ mutual
         obtain ⟨vv, hVv, hBv⟩ := except_bind_ok hEv
         exact eval_valSpaceLe hProg (.cons (eval_valSpaceLe hProg hEnv hT.2.1
           hVv) hEnv) hT.2.2 hBv
-      | primBin op l r =>
+      | primBin op ty l r =>
         unfold Fun.Core.eval at hEv; dsimp only at hEv
         obtain ⟨lv, hLv, h1⟩ := except_bind_ok hEv
         obtain ⟨rv, hRv, h2⟩ := except_bind_ok h1
-        have hL := eval_valSpaceLe hProg hEnv hT.1 hLv
-        have hR := eval_valSpaceLe hProg hEnv hT.2 hRv
-        split at h2 <;> (
-          cases h2
-          first
-            | exact .u64Lit
-            | exact .boolLit
-            | exact .neu (.primBin hL hR))
-      | divUnchecked l r p =>
+        cases h2
+        exact ValSpaceLe.evalPrimBin
+          (eval_valSpaceLe hProg hEnv hT.1 hLv)
+          (eval_valSpaceLe hProg hEnv hT.2 hRv)
+      | divUnchecked ty l r nz noOv =>
         unfold Fun.Core.eval at hEv; dsimp only at hEv
         obtain ⟨lv, hLv, h1⟩ := except_bind_ok hEv
         obtain ⟨rv, hRv, h2⟩ := except_bind_ok h1
-        obtain ⟨pv, hPv, h3⟩ := except_bind_ok h2
+        obtain ⟨nzv, hNzv, h3⟩ := except_bind_ok h2
+        obtain ⟨novv, hNovv, h4⟩ := except_bind_ok h3
         have hL := eval_valSpaceLe hProg hEnv hT.1 hLv
         have hR := eval_valSpaceLe hProg hEnv hT.2.1 hRv
-        have hP := eval_valSpaceLe hProg hEnv hT.2.2 hPv
-        split at h3
-        · split at h3
-          · cases h3; exact .u64Lit
-          · cases h3; exact .neu (.divUnchecked hL hR hP)
-        · cases h3; exact .neu (.divUnchecked hL hR hP)
+        have hNz := eval_valSpaceLe hProg hEnv hT.2.2.1 hNzv
+        have hNov := eval_valSpaceLe hProg hEnv hT.2.2.2 hNovv
+        split at h4
+        · split at h4
+          · split at h4 <;> (cases h4; first | exact .intLit |
+              exact .neu (.divUnchecked hL hR hNz hNov))
+          · cases h4; exact .neu (.divUnchecked hL hR hNz hNov)
+        · cases h4; exact .neu (.divUnchecked hL hR hNz hNov)
       | sigma m1 m2 a b =>
         unfold Fun.Core.eval at hEv; dsimp only at hEv
         obtain ⟨av, hAv, hOk⟩ := except_bind_ok hEv; cases hOk
@@ -706,6 +730,11 @@ mutual
         obtain ⟨cv, hCv, hOk⟩ := except_bind_ok hEv; cases hOk
         change termSpaceLe 1 c at hT
         exact .isTrue (eval_valSpaceLe hProg hEnv hT hCv)
+      | falseElim p =>
+        unfold Fun.Core.eval at hEv; dsimp only at hEv
+        obtain ⟨pv, hPv, hOk⟩ := except_bind_ok hEv; cases hOk
+        change termSpaceLe 1 p at hT
+        exact .neu (.falseElim (eval_valSpaceLe hProg hEnv hT hPv))
       | unitRec m s b =>
         unfold Fun.Core.eval at hEv; dsimp only at hEv
         obtain ⟨sv, hSv, h1⟩ := except_bind_ok hEv
@@ -858,17 +887,17 @@ mutual
         exact ⟨fun n hn => by cases hn; exact Nat.le_refl _, Or.inr ⟨l + 1, rfl,
           Nat.le_refl _⟩⟩
     | .cap => subst hTerm; simp [inferTerm] at hInf
-    | .u64Ty | .unitTy | .boolTy | .neverTy =>
+    | .intTy _ | .unitTy | .boolTy | .neverTy =>
       subst hTerm; unfold inferTerm at hInf
       split at hInf
       · cases hInf
       · simp only [Except.ok.injEq] at hInf; subst hInf
         exact ⟨fun n hn => by cases hn; exact Nat.zero_le _,
           Or.inl (.space (by omega))⟩
-    | .unitLit | .boolLit _ | .u64Lit _ =>
+    | .unitLit | .boolLit _ | .intLit _ =>
       subst hTerm; simp only [inferTerm, Except.ok.injEq] at hInf; subst hInf
       exact ⟨fun _ hn => (by cases hn),
-        Or.inl (by first | exact .unitTy | exact .boolTy | exact .u64Ty)⟩
+        Or.inl (by first | exact .unitTy | exact .boolTy | exact .intTy)⟩
     | .prop =>
       subst hTerm; unfold inferTerm at hInf
       split at hInf
@@ -888,6 +917,12 @@ mutual
       · cases hInf
       · obtain ⟨_, _, hOk⟩ := except_bind_ok hInf; cases hOk
         exact ⟨fun _ hn => (by cases hn), Or.inl .prop⟩
+    | .falseElim _ =>
+      subst hTerm; unfold inferTerm at hInf
+      split at hInf
+      · cases hInf
+      · obtain ⟨_, _, hOk⟩ := except_bind_ok hInf; cases hOk
+        exact ⟨fun _ hn => (by cases hn), Or.inl .neverTy⟩
     | .capRef _ =>
       subst hTerm; unfold inferTerm at hInf
       split at hInf
@@ -905,7 +940,7 @@ mutual
         · obtain ⟨_, _, hOk⟩ := except_bind_ok hInf; cases hOk
           exact ⟨fun _ hn => (by cases hn), Or.inl .neverTy⟩
     | .lam _ | .pair _ _ _ _ | .lift _ => subst hTerm; simp [inferTerm] at hInf
-    | .primBin op _ _ =>
+    | .primBin op _ _ _ =>
       subst hTerm; unfold inferTerm at hInf
       obtain ⟨_, _, h1⟩ := except_bind_ok hInf
       obtain ⟨_, _, h2⟩ := except_bind_ok h1
@@ -913,14 +948,16 @@ mutual
         simp only [Except.ok.injEq] at h2
         subst h2
         exact ⟨fun _ hn => (by cases hn),
-          Or.inl (by first | exact .u64Ty | exact .boolTy)⟩)
-    | .divUnchecked _ _ _ =>
+          Or.inl (by first | exact .intTy | exact .boolTy)⟩)
+    | .divUnchecked _ _ _ _ _ =>
       subst hTerm; unfold inferTerm at hInf
       obtain ⟨_, _, h1⟩ := except_bind_ok hInf
       obtain ⟨_, _, h2⟩ := except_bind_ok h1
       obtain ⟨_, _, h3⟩ := except_bind_ok h2
-      obtain ⟨_, _, hOk⟩ := except_bind_ok h3; cases hOk
-      exact ⟨fun _ hn => (by cases hn), Or.inl .u64Ty⟩
+      obtain ⟨_, _, h4⟩ := except_bind_ok h3
+      obtain ⟨_, _, h5⟩ := except_bind_ok h4
+      obtain ⟨_, _, hOk⟩ := except_bind_ok h5; cases hOk
+      exact ⟨fun _ hn => (by cases hn), Or.inl .intTy⟩
     | .var ix =>
       subst hTerm; unfold inferTerm at hInf
       cases hGet : ctx.entries[ix]? with

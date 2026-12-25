@@ -1,6 +1,10 @@
 module
 
+public import Fun.Common.Int
+
 namespace Fun.Core
+
+open Fun.Common
 
 /-- Semiring multiplicities: `zero` (erased), `one` (reserved for linear
     capabilities), and `many` (managed values and shared capabilities). -/
@@ -97,7 +101,7 @@ end CoreTrapReason
 public inductive Term where
   | space     (lvl : Nat)
   | cap
-  | u64Ty
+  | intTy     (ty : IntType)
   | unitTy
   | unitLit
   | unitRec   (motive scrutinee body : Term)
@@ -115,8 +119,8 @@ public inductive Term where
   | var       (ix : Nat)
   | defRef    (id : Nat)
   | letIn     (mult : Mult) (ty val body : Term)
-  | u64Lit    (value : BitVec 64)
-  | primBin   (op : CoreBinOp) (left right : Term)
+  | intLit    (value : IntVal)
+  | primBin   (op : CoreBinOp) (ty : IntType) (left right : Term)
   | sigma     (m1 m2 : Mult) (fstTy sndTy : Term)
   | pair      (m1 m2 : Mult) (fst snd : Term)
   | fst       (m1 m2 : Mult) (pair : Term)
@@ -127,7 +131,8 @@ public inductive Term where
   | prop
   | isTrue       (cond : Term)
   | trueIntro
-  | divUnchecked (left right proof : Term)
+  | falseElim    (proof : Term)
+  | divUnchecked (ty : IntType) (left right nzProof noOvProof : Term)
   deriving Repr, BEq
 
 public structure CCapField where
@@ -224,7 +229,7 @@ end CoreError
 @[expose] public def termSize : Term -> Nat
   | .space _ => 1
   | .cap => 1
-  | .u64Ty => 1
+  | .intTy _ => 1
   | .unitTy => 1
   | .unitLit => 1
   | .unitRec m s b => 1 + termSize m + termSize s + termSize b
@@ -243,8 +248,8 @@ end CoreError
   | .var _ => 1
   | .defRef _ => 1
   | .letIn _ ty v b => 1 + termSize ty + termSize v + termSize b
-  | .u64Lit _ => 1
-  | .primBin _ l r => 1 + termSize l + termSize r
+  | .intLit _ => 1
+  | .primBin _ _ l r => 1 + termSize l + termSize r
   | .sigma _ _ f s => 1 + termSize f + termSize s
   | .pair _ _ f s => 1 + termSize f + termSize s
   | .fst _ _ p => 1 + termSize p
@@ -254,7 +259,9 @@ end CoreError
   | .lower v => 1 + termSize v
   | .prop | .trueIntro => 1
   | .isTrue c => 1 + termSize c
-  | .divUnchecked l r p => 1 + termSize l + termSize r + termSize p
+  | .falseElim p => 1 + termSize p
+  | .divUnchecked _ l r nz noOv =>
+    1 + termSize l + termSize r + termSize nz + termSize noOv
 
 public theorem termSize_pos (t : Term) : 0 < termSize t := by
   cases t <;> simp [termSize] <;> omega
@@ -268,8 +275,8 @@ public theorem termSize_pos (t : Term) : 0 < termSize t := by
 /-- Syntactic fuel-free check that a term uses no capabilities. -/
 @[expose] public def isNoCapTerm (prog : CProgram) (capMask : List Bool) :
     Term -> Bool
-  | .space _ | .u64Ty | .unitTy | .unitLit | .boolTy | .boolLit _
-  | .neverTy | .u64Lit _ | .prop | .trueIntro => true
+  | .space _ | .intTy _ | .unitTy | .unitLit | .boolTy | .boolLit _
+  | .neverTy | .intLit _ | .prop | .trueIntro => true
   | .cap | .capRef _ | .trapAbort _ _ => false
   | .var ix => !(capMask[ix]?.getD false)
   | .defRef id =>
@@ -297,16 +304,16 @@ public theorem termSize_pos (t : Term) : 0 < termSize t := by
   | .letIn _ ty v b =>
     isNoCapTerm prog capMask ty && isNoCapTerm prog capMask v &&
       isNoCapTerm prog (false :: capMask) b
-  | .primBin _ l r =>
+  | .primBin _ _ l r =>
     isNoCapTerm prog capMask l && isNoCapTerm prog capMask r
   | .sigma _ _ a b =>
     isNoCapTerm prog capMask a && isNoCapTerm prog (false :: capMask) b
   | .pair _ _ a b =>
     isNoCapTerm prog capMask a && isNoCapTerm prog capMask b
   | .fst _ _ p | .snd _ _ p | .liftTy _ p | .lift p | .lower p
-  | .isTrue p => isNoCapTerm prog capMask p
-  | .divUnchecked l r p =>
+  | .isTrue p | .falseElim p => isNoCapTerm prog capMask p
+  | .divUnchecked _ l r nz noOv =>
     isNoCapTerm prog capMask l && isNoCapTerm prog capMask r &&
-      isNoCapTerm prog capMask p
+      isNoCapTerm prog capMask nz && isNoCapTerm prog capMask noOv
 
 end Fun.Core

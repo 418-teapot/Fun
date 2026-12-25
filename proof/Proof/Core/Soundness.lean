@@ -8,6 +8,7 @@ import Proof.Core.Soundness.SpaceBound
 
 namespace Proof.Core
 
+open Fun.Common
 open Fun.Core
 open Fun.Lower
 open Fun.Runtime
@@ -569,12 +570,44 @@ private theorem sortTy_eq_of_space {prog : CProgram} {Δ : DefTable prog}
       first | rfl | omega
   subst hsEq; exact hEq
 
-private theorem ValSpaceLe.neZeroVal {k lvl : Nat} {v : Val} (h : ValSpaceLe k
-    lvl v) :
-    ValSpaceLe k lvl (neZeroVal v) := by
+private theorem ValSpaceLe.neIntVal {k lvl : Nat} {ty : IntType}
+    {v : Val} {c : IntVal} (h : ValSpaceLe k lvl v) :
+    ValSpaceLe k lvl (Fun.Core.neIntVal ty v c) := by
   cases v with
-  | u64Lit _ => exact .boolLit
-  | _ => exact .neu (.primBin h .u64Lit)
+  | intLit n =>
+    unfold Fun.Core.neIntVal; dsimp only
+    split
+    · exact .boolLit
+    · exact .neu (.primBin .intLit .intLit)
+  | _ => exact .neu (.primBin h .intLit)
+
+private theorem ValSpaceLe.neZeroVal {k lvl : Nat} {ty : IntType}
+    {v : Val} (h : ValSpaceLe k lvl v) :
+    ValSpaceLe k lvl (Fun.Core.neZeroVal ty v) :=
+  h.neIntVal
+
+private theorem ValSpaceLe.divNoOvVal {k lvl : Nat} {ty : IntType}
+    {lVal rVal : Val} (hl : ValSpaceLe k lvl lVal)
+    (hr : ValSpaceLe k lvl rVal) :
+    ValSpaceLe k lvl (Fun.Core.divNoOvVal ty lVal rVal) := by
+  unfold Fun.Core.divNoOvVal
+  split
+  · exact .boolLit
+  · have hL : ValSpaceLe k lvl
+        (Fun.Core.neIntVal ty lVal (IntVal.minVal ty)) := hl.neIntVal
+    have hR : ValSpaceLe k lvl
+        (Fun.Core.neIntVal ty rVal (IntVal.negOne ty)) := hr.neIntVal
+    dsimp only
+    split
+    · exact .boolLit
+    · exact .boolLit
+    · exact hL
+    · exact hR
+    · rw [‹Fun.Core.neIntVal ty lVal (IntVal.minVal ty) = Val.neu _›] at hL
+      cases hL with | neu hLN =>
+      exact .neu (.boolRec .nil trivial hLN .nil trivial (.cons hr .nil)
+        ⟨trivial, trivial⟩)
+    · exact .boolLit
 
 private theorem isCapDom_not_cap {prog : CProgram} {Δ : DefTable prog}
     {lvl : Nat} {ρ : Nat → SemEntry prog} {domVal : Val} {T : SemTy prog}
@@ -744,15 +777,15 @@ mutual
         | _ + 2 => omega
     | .cap =>
       subst hTerm; simp [inferTerm] at hInfer
-    | .u64Ty =>
+    | .intTy ty =>
       subst hTerm; unfold inferTerm at hInfer
       split at hInfer
       · cases hInfer
       · simp only [Except.ok.injEq] at hInfer; subst hInfer
-        refine Or.inr (Or.inr ⟨SemTy.sortTy .s0, (sortedU64 prog).pack,
+        refine Or.inr (Or.inr ⟨SemTy.sortTy .s0, (sortedInt prog ty).pack,
           fun _ _ _ => evalTySem_space_of_sort (s := .s0) (by decide),
           Or.inr ⟨.s1, _, SemTyEquiv.refl _⟩,
-          fun sEnv _ _ => ⟨.u64Ty, SEval.ofRaw (.u64Ty sEnv)⟩⟩)
+          fun sEnv _ _ => ⟨.intTy ty, SEval.ofRaw (.intTy sEnv ty)⟩⟩)
     | .unitTy =>
       subst hTerm; unfold inferTerm at hInfer
       split at hInfer
@@ -796,13 +829,14 @@ mutual
           fun _ _ _ => evalTySem_space_of_sort (s := .s0) (by decide),
           Or.inr ⟨.s1, _, SemTyEquiv.refl _⟩,
           fun sEnv _ _ => ⟨.neverTy, SEval.ofRaw (.neverTy sEnv)⟩⟩)
-    | .u64Lit w =>
+    | .intLit w =>
       subst hTerm; simp only [inferTerm,
         Except.ok.injEq] at hInfer; subst hInfer
-      refine Or.inr (Or.inr ⟨SemTy.u64, SemVal.mkU64 w,
-        fun _ _ _ => .sort (EvalValSem.ofRaw .u64Ty) (SortedCode.unpack_pack _),
+      refine Or.inr (Or.inr ⟨SemTy.int w.ty, SemVal.mkInt w.bits,
+        fun _ _ _ => .sort (EvalValSem.ofRaw (.intTy w.ty))
+          (SortedCode.unpack_pack _),
         Or.inr ⟨.s0, _, SemTyEquiv.refl _⟩,
-        fun sEnv _ _ => ⟨.u64 w, SEval.ofRaw (.u64Lit sEnv w)⟩⟩)
+        fun sEnv _ _ => ⟨.intLit w, SEval.ofRaw (.intLit sEnv w)⟩⟩)
     | .prop =>
       subst hTerm; unfold inferTerm at hInfer
       split at hInfer
@@ -824,6 +858,20 @@ mutual
               _),
           Or.inr ⟨.prop, _, SemTyEquiv.refl _⟩,
           fun sEnv _ _ => ⟨.trueIntro, SEval.ofRaw (.trueIntro sEnv)⟩⟩)
+    | .falseElim p =>
+      subst hTerm; unfold inferTerm at hInfer
+      split at hInfer
+      · cases hInfer
+      · obtain ⟨_, hChk, _⟩ := except_bind_ok hInfer
+        have hMaxP : termMaxSort p ≤ 2 := by simpa [termMaxSort] using hMax
+        obtain ⟨svP, _⟩ :=
+          checkTerm_sem_sound hProg hDefValid hDefCov hCtxSp hBundle hMaxP hChk
+          (.isTrue .boolLit) (T := SemTy.prop (SemProp.isTrue false))
+          (fun _ _ _ => .sort (EvalValSem.ofRaw (.isTrue (.boolLit false)
+            (SemTyEquiv.refl _) (SemValEquiv.refl _ _)))
+            (SortedCode.unpack_pack _))
+          ⟨.prop, _, SemTyEquiv.refl _⟩
+        exact False.elim (by cases SemVal.isTrue_holds svP)
     | .isTrue cTerm =>
       subst hTerm; unfold inferTerm at hInfer
       split at hInfer
@@ -949,7 +997,7 @@ mutual
             · intro _ _ _
               exact ⟨e.cval,
                 SEval.ofRaw (.defRef hDef hPure hDelta hBodySEv.toCEval)⟩
-    | .primBin op l r =>
+    | .primBin op ty l r =>
       subst hTerm; unfold inferTerm at hInfer
       obtain ⟨_, hChkL, h1⟩ := except_bind_ok hInfer
       obtain ⟨_, hChkR, h2⟩ := except_bind_ok h1
@@ -957,28 +1005,29 @@ mutual
         simp [termMaxSort, Nat.max_le] at hMax; exact hMax.1
       have hMaxR : termMaxSort r ≤ 2 := by
         simp [termMaxSort, Nat.max_le] at hMax; exact hMax.2
-      have hU64Ty : ∀ sEnv ρ, S sEnv ρ →
-        EvalTySem prog Δ lvl ρ .u64Ty SemTy.u64 :=
-        fun _ _ _ => .sort (EvalValSem.ofRaw .u64Ty) (SortedCode.unpack_pack _)
+      have hIntTy : ∀ sEnv ρ, S sEnv ρ →
+        EvalTySem prog Δ lvl ρ (.intTy ty) (SemTy.int ty) :=
+        fun _ _ _ => .sort (EvalValSem.ofRaw (.intTy ty))
+          (SortedCode.unpack_pack _)
       obtain ⟨svL, hSEvL⟩ :=
         checkTerm_sem_sound hProg hDefValid hDefCov hCtxSp hBundle hMaxL hChkL
-        .u64Ty hU64Ty ⟨.s0, _, SemTyEquiv.refl _⟩
+        .intTy hIntTy ⟨.s0, _, SemTyEquiv.refl _⟩
       obtain ⟨svR, hSEvR⟩ :=
         checkTerm_sem_sound hProg hDefValid hDefCov hCtxSp hBundle hMaxR hChkR
-        .u64Ty hU64Ty ⟨.s0, _, SemTyEquiv.refl _⟩
-      let lv := svL.unU64; let rv := svR.unU64
-      have hLvEq : svL = SemVal.mkU64 lv := by rcases svL with ⟨⟨⟨w⟩⟩⟩; rfl
-      have hRvEq : svR = SemVal.mkU64 rv := by rcases svR with ⟨⟨⟨w⟩⟩⟩; rfl
+        .intTy hIntTy ⟨.s0, _, SemTyEquiv.refl _⟩
+      let lv := svL.unInt; let rv := svR.unInt
+      have hLvEq : svL = SemVal.mkInt lv := by rcases svL with ⟨⟨⟨w⟩⟩⟩; rfl
+      have hRvEq : svR = SemVal.mkInt rv := by rcases svR with ⟨⟨⟨w⟩⟩⟩; rfl
       rw [hLvEq] at hSEvL; rw [hRvEq] at hSEvR
       have hCmp : ∀ (op0 : CoreBinOp) (b : Bool),
-          evalPureCVal op0 lv rv = .bool b →
+          evalPureCVal op0 ⟨ty, lv⟩ ⟨ty, rv⟩ = .bool b →
           tyVal = .boolTy →
           ∃ (T : SemTy prog) (sv : SemVal T),
             (∀ sEnv ρ, S sEnv ρ → EvalTySem prog Δ lvl ρ tyVal T) ∧
             (tyVal = .space 2 ∨ ∃ (s : TySort) (code : SortedCode prog s),
               SemTyEquiv T (SemTy.ofSorted code)) ∧
             (∀ sEnv ρ, S sEnv ρ → ∃ c,
-              SEval prog Δ sEnv (.primBin op0 l r) T sv c) := by
+              SEval prog Δ sEnv (.primBin op0 ty l r) T sv c) := by
         intro op0 b hEval hTyEq
         subst hTyEq
         refine ⟨SemTy.bool, SemVal.mkBool b,
@@ -988,8 +1037,8 @@ mutual
           fun sEnv ρ hS => by
             obtain ⟨cL, hEvL⟩ := hSEvL sEnv ρ hS
             obtain ⟨cR, hEvR⟩ := hSEvR sEnv ρ hS
-            have hCL : cL = .u64 lv := hEvL.toRel; subst hCL
-            have hCR : cR = .u64 rv := hEvR.toRel; subst hCR
+            have hCL : cL = .intLit ⟨ty, lv⟩ := hEvL.toRel; subst hCL
+            have hCR : cR = .intLit ⟨ty, rv⟩ := hEvR.toRel; subst hCR
             obtain ⟨_, _, hRL, hTL, hVL⟩ := hEvL
             obtain ⟨_, _, hRR, hTR, hVR⟩ := hEvR
             exact ⟨.bool b, SEval.ofRaw (.primBinCmp (op :=
@@ -997,88 +1046,131 @@ mutual
       cases op with
       | wrappingAdd =>
         simp only [Except.ok.injEq] at h2; subst h2
-        refine Or.inr (Or.inr ⟨SemTy.u64, SemVal.mkU64 (lv + rv), hU64Ty,
+        refine Or.inr (Or.inr ⟨SemTy.int ty, SemVal.mkInt (lv + rv), hIntTy,
           Or.inr ⟨.s0, _, SemTyEquiv.refl _⟩,
           fun sEnv ρ hS => by
             obtain ⟨cL, hEvL⟩ := hSEvL sEnv ρ hS
             obtain ⟨cR, hEvR⟩ := hSEvR sEnv ρ hS
-            have hCL : cL = .u64 lv := hEvL.toRel; subst hCL
-            have hCR : cR = .u64 rv := hEvR.toRel; subst hCR
+            have hCL : cL = .intLit ⟨ty, lv⟩ := hEvL.toRel; subst hCL
+            have hCR : cR = .intLit ⟨ty, rv⟩ := hEvR.toRel; subst hCR
             obtain ⟨_, _, hRL, hTL, hVL⟩ := hEvL
             obtain ⟨_, _, hRR, hTR, hVR⟩ := hEvR
-            exact ⟨.u64 (lv + rv),
+            exact ⟨.intLit ⟨ty, lv + rv⟩,
               SEval.ofRaw (.primBinAdd hRL hTL hVL hRR hTR hVR)⟩⟩)
       | eq =>
         simp only [Except.ok.injEq] at h2
-        exact Or.inr (Or.inr (hCmp .eq (lv == rv) rfl h2.symm))
+        exact Or.inr (Or.inr (hCmp .eq (IntVal.mk ty lv == IntVal.mk ty rv)
+          (evalPureCVal_eq_iff_beq rfl) h2.symm))
       | ne =>
         simp only [Except.ok.injEq] at h2
-        exact Or.inr (Or.inr (hCmp .ne (lv != rv) rfl h2.symm))
+        exact Or.inr (Or.inr (hCmp .ne (IntVal.mk ty lv != IntVal.mk ty rv)
+          (evalPureCVal_ne_iff_bne rfl) h2.symm))
       | lt =>
         simp only [Except.ok.injEq] at h2
-        exact Or.inr (Or.inr (hCmp .lt (BitVec.ult lv rv) rfl h2.symm))
+        exact Or.inr (Or.inr (hCmp .lt
+          (if ty.signed then BitVec.slt lv rv else BitVec.ult lv rv)
+          (by simp [evalPureCVal, IntVal.lt?, IntVal.castBits]) h2.symm))
       | le =>
         simp only [Except.ok.injEq] at h2
-        exact Or.inr (Or.inr (hCmp .le (BitVec.ule lv rv) rfl h2.symm))
-    | .divUnchecked l r p =>
+        exact Or.inr (Or.inr (hCmp .le
+          (if ty.signed then BitVec.sle lv rv else BitVec.ule lv rv)
+          (by simp [evalPureCVal, IntVal.le?, IntVal.castBits]) h2.symm))
+    | .divUnchecked ty l r nzProof noOvProof =>
       subst hTerm; unfold inferTerm at hInfer
       obtain ⟨_, hChkL, h1⟩ := except_bind_ok hInfer
       obtain ⟨_, hChkR, h2⟩ := except_bind_ok h1
-      obtain ⟨rVal, hREv, h3⟩ := except_bind_ok h2
-      obtain ⟨_, hChkP, hOk⟩ := except_bind_ok h3
+      obtain ⟨lVal, hLEv, h3⟩ := except_bind_ok h2
+      obtain ⟨rVal, hREv, h4⟩ := except_bind_ok h3
+      obtain ⟨_, hChkNz, h5⟩ := except_bind_ok h4
+      obtain ⟨_, hChkNov, hOk⟩ := except_bind_ok h5
       cases hOk
       have hMaxL : termMaxSort l ≤ 2 := by
         simp [termMaxSort, Nat.max_le] at hMax; exact hMax.1
       have hMaxR : termMaxSort r ≤ 2 := by
         simp [termMaxSort, Nat.max_le] at hMax; exact hMax.2.1
-      have hMaxP : termMaxSort p ≤ 2 := by
-        simp [termMaxSort, Nat.max_le] at hMax; exact hMax.2.2
-      have hU64Ty : ∀ sEnv ρ, S sEnv ρ →
-        EvalTySem prog Δ lvl ρ .u64Ty SemTy.u64 :=
-        fun _ _ _ => .sort (EvalValSem.ofRaw .u64Ty) (SortedCode.unpack_pack _)
+      have hMaxNz : termMaxSort nzProof ≤ 2 := by
+        simp [termMaxSort, Nat.max_le] at hMax; exact hMax.2.2.1
+      have hMaxNov : termMaxSort noOvProof ≤ 2 := by
+        simp [termMaxSort, Nat.max_le] at hMax; exact hMax.2.2.2
+      have hIntTy : ∀ sEnv ρ, S sEnv ρ →
+        EvalTySem prog Δ lvl ρ (.intTy ty) (SemTy.int ty) :=
+        fun _ _ _ => .sort (EvalValSem.ofRaw (.intTy ty))
+          (SortedCode.unpack_pack _)
       obtain ⟨svL, hSEvL⟩ :=
         checkTerm_sem_sound hProg hDefValid hDefCov hCtxSp hBundle hMaxL hChkL
-        .u64Ty hU64Ty ⟨.s0, _, SemTyEquiv.refl _⟩
+        .intTy hIntTy ⟨.s0, _, SemTyEquiv.refl _⟩
       obtain ⟨svR, hSEvR⟩ :=
         checkTerm_sem_sound hProg hDefValid hDefCov hCtxSp hBundle hMaxR hChkR
-        .u64Ty hU64Ty ⟨.s0, _, SemTyEquiv.refl _⟩
-      let lv := svL.unU64; let rv := svR.unU64
-      have hLvEq : svL = SemVal.mkU64 lv := by rcases svL with ⟨⟨⟨w⟩⟩⟩; rfl
-      have hRvEq : svR = SemVal.mkU64 rv := by rcases svR with ⟨⟨⟨w⟩⟩⟩; rfl
+        .intTy hIntTy ⟨.s0, _, SemTyEquiv.refl _⟩
+      let lv := svL.unInt; let rv := svR.unInt
+      have hLvEq : svL = SemVal.mkInt lv := by rcases svL with ⟨⟨⟨w⟩⟩⟩; rfl
+      have hRvEq : svR = SemVal.mkInt rv := by rcases svR with ⟨⟨⟨w⟩⟩⟩; rfl
       rw [hLvEq] at hSEvL; rw [hRvEq] at hSEvR
+      have hLValSp : ValSpaceLe 1 lvl lVal :=
+        eval_valSpaceLe hProg hCtxSp.1 (termSpaceLe_of_maxSort hMaxL) hLEv
       have hRValSp : ValSpaceLe 1 lvl rVal :=
         eval_valSpaceLe hProg hCtxSp.1 (termSpaceLe_of_maxSort hMaxR) hREv
-      have hPremTy : ∀ sEnv ρ, S sEnv ρ →
-          EvalTySem prog Δ lvl ρ (.isTrue (neZeroVal rVal))
-            (SemTy.prop (SemProp.isTrue (rv != 0))) := by
+      have hNzTy : ∀ sEnv ρ, S sEnv ρ →
+          EvalTySem prog Δ lvl ρ (.isTrue (neZeroVal ty rVal))
+            (SemTy.prop (SemProp.isTrue (!(IntVal.isZero ⟨ty, rv⟩)))) := by
         intro sEnv ρ hS
         obtain ⟨_, hCtx⟩ := hBundle.2 sEnv ρ hS
         obtain ⟨cR, hEvR⟩ := hSEvR sEnv ρ hS
-        have hCR : cR = .u64 rv := hEvR.toRel; subst hCR
+        have hCR : cR = .intLit ⟨ty, rv⟩ := hEvR.toRel; subst hCR
         have hRVal := eval_sound_sem hDefValid hREv hCtx.2.2.1 hEvR
         obtain ⟨_, _, hRawNe, hTNe, hVNe⟩ := evalValSem_neZeroVal hRVal
         exact .sort (EvalValSem.ofRaw (.isTrue hRawNe hTNe hVNe))
           (SortedCode.unpack_pack _)
-      obtain ⟨svP, hSEvP⟩ :=
-        checkTerm_sem_sound hProg hDefValid hDefCov hCtxSp hBundle hMaxP hChkP
-        (.isTrue hRValSp.neZeroVal) hPremTy ⟨.prop, _, SemTyEquiv.refl _⟩
-      have hNe : rv ≠ 0 := by
-        have hBne : (rv != 0) = true := svP.down.down.down.down.1
-        simpa [bne] using hBne
-      refine Or.inr (Or.inr ⟨SemTy.u64, SemVal.mkU64 (lv / rv), hU64Ty,
-        Or.inr ⟨.s0, _, SemTyEquiv.refl _⟩,
+      have hNovTy : ∀ sEnv ρ, S sEnv ρ →
+          EvalTySem prog Δ lvl ρ (.isTrue (divNoOvVal ty lVal rVal))
+            (SemTy.prop (SemProp.isTrue
+              (!IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩))) := by
+        intro sEnv ρ hS
+        obtain ⟨_, hCtx⟩ := hBundle.2 sEnv ρ hS
+        obtain ⟨cL, hEvL⟩ := hSEvL sEnv ρ hS
+        obtain ⟨cR, hEvR⟩ := hSEvR sEnv ρ hS
+        have hCL : cL = .intLit ⟨ty, lv⟩ := hEvL.toRel; subst hCL
+        have hCR : cR = .intLit ⟨ty, rv⟩ := hEvR.toRel; subst hCR
+        have hLVal := eval_sound_sem hDefValid hLEv hCtx.2.2.1 hEvL
+        have hRVal := eval_sound_sem hDefValid hREv hCtx.2.2.1 hEvR
+        obtain ⟨_, _, hRawNov, hTNov, hVNov⟩ :=
+          evalValSem_divNoOvVal hLVal hRVal
+        exact .sort (EvalValSem.ofRaw (.isTrue hRawNov hTNov hVNov))
+          (SortedCode.unpack_pack _)
+      obtain ⟨svNz, hSEvNz⟩ :=
+        checkTerm_sem_sound hProg hDefValid hDefCov hCtxSp hBundle hMaxNz
+        hChkNz (.isTrue hRValSp.neZeroVal) hNzTy ⟨.prop, _, SemTyEquiv.refl _⟩
+      obtain ⟨svNov, hSEvNov⟩ :=
+        checkTerm_sem_sound hProg hDefValid hDefCov hCtxSp hBundle hMaxNov
+        hChkNov (.isTrue (hLValSp.divNoOvVal hRValSp)) hNovTy
+        ⟨.prop, _, SemTyEquiv.refl _⟩
+      have hNz : (IntVal.mk ty rv).isZero = false := by
+        have hB : (!(IntVal.isZero ⟨ty, rv⟩)) = true :=
+          svNz.down.down.down.down.1
+        simpa using hB
+      have hOv : IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩ = false := by
+        have hB : (!IntVal.isDivOverflow ⟨ty, lv⟩ ⟨ty, rv⟩) = true :=
+          svNov.down.down.down.down.1
+        simpa using hB
+      refine Or.inr (Or.inr ⟨SemTy.int ty,
+        SemVal.mkInt (if ty.signed then BitVec.sdiv lv rv
+          else BitVec.udiv lv rv),
+        hIntTy, Or.inr ⟨.s0, _, SemTyEquiv.refl _⟩,
         fun sEnv ρ hS => by
           obtain ⟨cL, hEvL⟩ := hSEvL sEnv ρ hS
           obtain ⟨cR, hEvR⟩ := hSEvR sEnv ρ hS
-          obtain ⟨cP, hEvP⟩ := hSEvP sEnv ρ hS
-          have hCL : cL = .u64 lv := hEvL.toRel; subst hCL
-          have hCR : cR = .u64 rv := hEvR.toRel; subst hCR
+          obtain ⟨cNz, hEvNz⟩ := hSEvNz sEnv ρ hS
+          obtain ⟨cNov, hEvNov⟩ := hSEvNov sEnv ρ hS
+          have hCL : cL = .intLit ⟨ty, lv⟩ := hEvL.toRel; subst hCL
+          have hCR : cR = .intLit ⟨ty, rv⟩ := hEvR.toRel; subst hCR
           obtain ⟨_, _, hRL, hTL, hVL⟩ := hEvL
           obtain ⟨_, _, hRR, hTR, hVR⟩ := hEvR
-          obtain ⟨_, _, hRP, hTP, hVP⟩ := hEvP
-          exact ⟨.u64 (lv / rv),
-            SEval.ofRaw (.divUnchecked hRL hTL hVL hRR hTR hVR hRP hTP hVP
-            hNe)⟩⟩)
+          obtain ⟨_, _, hRNz, hTNz, hVNz⟩ := hEvNz
+          obtain ⟨_, _, hRNov, hTNov, hVNov⟩ := hEvNov
+          exact ⟨.intLit ⟨ty, if ty.signed then BitVec.sdiv lv rv
+              else BitVec.udiv lv rv⟩,
+            SEval.ofRaw (.divUnchecked hRL hTL hVL hRR hTR hVR
+              hRNz hTNz hVNz hRNov hTNov hVNov hNz hOv)⟩⟩)
     | .ann inner tyTerm =>
       subst hTerm; unfold inferTerm at hInfer
       obtain ⟨tySort, hTyInf, h1⟩ := except_bind_ok hInfer
@@ -3063,10 +3155,9 @@ private theorem checkDef_pure_sound {fuel : Nat} {prog : CProgram} {idx : Nat}
         retVal = .ok () := by
         have hCapFalse : (PiKind.pure == PiKind.cap) = false := rfl
         split at h3
-        · obtain ⟨_, _, h4⟩ := except_bind_ok h3
-          split at h4
-          · cases h4
-          · rw [hCapFalse] at h4; exact h4
+        · split at h3
+          · rw [hCapFalse] at h3; exact h3
+          · cases h3
         · rw [hCapFalse] at h3; exact h3
       obtain ⟨hPsMax, hRetMax, hBodyMax⟩ := defMaxSort_parts hDefMax
       obtain ⟨code, sv, hTyAll, hBodyAll⟩ :=
@@ -3256,7 +3347,8 @@ private theorem mainDef_params_nil_of_pure {fuel : Nat} {prog : CProgram}
 
 /-- End-to-end trap-freedom for all well-typed pure Core programs with universes
     bounded by `Space 2` (`progSpaceBounded 2 prog = true`), including programs
-    that use `divUnchecked` with statically proven nonzero divisors. -/
+    that use `divUnchecked` with statically proven nonzero divisors and
+    signed division no-overflow contracts. -/
 public theorem checkProgram_pure_div_trap_freedom {fuel : Nat}
     {prog : CProgram} {rProg : RProgram} {mainDef : CDef}
     (hSpace : progSpaceBounded 2 prog = true)

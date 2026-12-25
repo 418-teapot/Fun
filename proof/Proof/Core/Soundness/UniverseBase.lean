@@ -4,6 +4,7 @@ public import Proof.Core.Soundness.CEval
 
 namespace Proof.Core
 
+open Fun.Common
 open Fun.Core
 
 /-! ## Stratified Semantic Types and Values (`SemTy` / `SemVal`) -/
@@ -303,7 +304,7 @@ public inductive SemSort : Type 0 where
 /-! ### Level 0 Structural Codes & Quotient Universe `Space 0` -/
 
 public inductive TyView0 (prog : CProgram) : SemType.{0} → Type 1 where
-  | u64 : TyView0 prog SemType.u64
+  | int (ty : IntType) : TyView0 prog (SemType.int ty)
   | bool : TyView0 prog SemType.bool
   | unit : TyView0 prog SemType.unit
   | never : TyView0 prog SemType.never
@@ -324,7 +325,7 @@ public inductive TyView0 (prog : CProgram) : SemType.{0} → Type 1 where
 
 @[expose] public def TyView0.propOf {prog : CProgram} :
     {A : SemType.{0}} → TyView0 prog A → Option SemProp
-  | _, .u64 => none
+  | _, .int _ => none
   | _, .bool => none
   | _, .unit => none
   | _, .never => none
@@ -347,7 +348,7 @@ public inductive TyView0 (prog : CProgram) : SemType.{0} → Type 1 where
 public theorem TyView0.propOf_bij {prog : CProgram} :
     ∀ {A : SemType.{0}} (v : TyView0 prog A) {p : SemProp},
       v.propOf = some p → IsSemBij A (SemType.ofProp p) (fun _ _ => True)
-  | _, .u64, _, h => by cases h
+  | _, .int _, _, h => by cases h
   | _, .bool, _, h => by cases h
   | _, .unit, _, h => by cases h
   | _, .never, _, h => by cases h
@@ -537,7 +538,7 @@ public abbrev sig0ValAux {prog : CProgram} (m1 m2 : Mult) (A1 : SemType.{0})
 mutual
   @[expose] public def Eq0 {prog : CProgram} :
       {A1 : SemType.{0}} → TyView0 prog A1 → Ty0OrP prog → Prop
-    | _, .u64, T2 => T2 = .s0 SemType.u64 .u64
+    | _, .int ty1, T2 => T2 = .s0 (SemType.int ty1) (.int ty1)
     | _, .bool, T2 => T2 = .s0 SemType.bool .bool
     | _, .unit, T2 => T2 = .s0 SemType.unit .unit
     | _, .never, T2 => T2 = .s0 SemType.never .never
@@ -567,8 +568,8 @@ mutual
   @[expose] public def ValEq0 {prog : CProgram} :
       {A1 : SemType.{0}} → TyView0 prog A1 → (T2 : Ty0OrP prog) →
       A1.Carrier → T2.toSemType.Carrier → Prop
-    | _, .u64, .s0 _ .u64, w1, w2 => w1 = w2
-    | _, .u64, _, _, _ => False
+    | _, .int ty1, .s0 _ (.int ty2), w1, w2 => ty1 = ty2 ∧ HEq w1 w2
+    | _, .int _, _, _, _ => False
     | _, .bool, .s0 _ .bool, b1, b2 => b1 = b2
     | _, .bool, _, _, _ => False
     | _, .unit, .s0 _ .unit, _, _ => True
@@ -1097,17 +1098,23 @@ public theorem props0P_sigma {prog : CProgram} (T1 : Ty0OrP prog)
 
 public theorem props0P_view {prog : CProgram} :
     ∀ {A : SemType.{0}} (v : TyView0 prog A), Props0P prog (.s0 A v)
-  | _, .u64 =>
+  | _, .int ty =>
     { refl := rfl
-      reflV := fun _ => rfl
+      reflV := fun _ => ⟨rfl, HEq.rfl⟩
       symm := fun T2 h => by cases h; rfl
       trans := fun T2 T3 h12 h23 => by cases h12; exact h23
-      bij := fun T2 h => by cases h; exact IsSemBij.refl SemType.u64
-      symmV := fun T2 h _ _ => by cases h; exact Eq.comm
+      bij := fun T2 h => by
+        cases h
+        exact (IsSemBij.refl (SemType.int ty)).congr (fun a b =>
+          ⟨fun hEq => ⟨rfl, heq_of_eq hEq⟩, fun ⟨_, hEq⟩ => eq_of_heq hEq⟩)
+      symmV := fun T2 h _ _ => by
+        cases h
+        exact ⟨fun ⟨_, hEq⟩ => ⟨rfl, hEq.symm⟩,
+          fun ⟨_, hEq⟩ => ⟨rfl, hEq.symm⟩⟩
       transV := fun T2 T3 h12 h23 _ _ _ h1 h2 => by
-        cases h12; cases h23; exact h1.trans h2
+        cases h12; cases h23; exact ⟨rfl, h1.2.trans h2.2⟩
       triV := fun T2 T3 h12 h23 _ _ _ h1 h2 => by
-        cases h12; cases h23; exact h1.symm.trans h2 }
+        cases h12; cases h23; exact ⟨rfl, h1.2.symm.trans h2.2⟩ }
   | _, .bool =>
     { refl := rfl
       reflV := fun _ => rfl
@@ -1319,7 +1326,7 @@ public theorem props0P_view {prog : CProgram} :
 @[expose] public def SemType.space0 (prog : CProgram) : SemType.{1} where
   Carrier := Quotient (space0Setoid prog)
   valRel _ _ := True
-  realized _ := ⟨.u64Ty, trivial⟩
+  realized _ := ⟨.intTy .u64, trivial⟩
 
 
 end

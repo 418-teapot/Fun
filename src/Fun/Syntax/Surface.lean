@@ -43,7 +43,7 @@ mutual
     deriving Repr, BEq
 
   public inductive SExpr where
-    | num        (loc : Loc) (value : Nat)
+    | num        (loc : Loc) (value : Int)
     | boolLit    (loc : Loc) (value : Bool)
     | unitLit    (loc : Loc)
     | var        (loc : Loc) (name : String)

@@ -289,7 +289,25 @@ mutual
                   | true =>
                     try dsimp only at hok ⊢
                     bind_as hok rOk := conv_fuel_mono hle'
-                    cases rOk <;> exact hok))
+                    cases rOk <;> exact hok)
+                | (
+                  bind_as hok lOk := conv_fuel_mono hle'
+                  cases lOk with
+                  | false => exact hok
+                  | true =>
+                    try dsimp only at hok ⊢
+                    bind_as hok rOk := conv_fuel_mono hle'
+                    cases rOk with
+                    | false => exact hok
+                    | true =>
+                      try dsimp only at hok ⊢
+                      bind_as hok nzOk := conv_fuel_mono hle'
+                      cases nzOk with
+                      | false => exact hok
+                      | true =>
+                        try dsimp only at hok ⊢
+                        bind_as hok novOk := conv_fuel_mono hle'
+                        cases novOk <;> exact hok))
           | (
             bind_as hok fRes := convNeutral_fuel_mono hle'
             cases fRes with
@@ -346,21 +364,11 @@ mutual
                         bind_step hok (applyClosure_fuel_mono hle')
                         exact hok))
           | (
+            bind_as hok pOk := conv_fuel_mono hle'
+            cases pOk <;> exact hok)
+          | (
             bind_step hok (convNeutral_fuel_mono hle')
             exact hok)
-          | (
-            bind_as hok lOk := conv_fuel_mono hle'
-            cases lOk with
-            | false => exact hok
-            | true =>
-              try dsimp only at hok ⊢
-              bind_as hok rOk := conv_fuel_mono hle'
-              cases rOk with
-              | false => exact hok
-              | true =>
-                try dsimp only at hok ⊢
-                bind_step hok (conv_fuel_mono hle')
-                exact hok)
   termination_by f1
 end
 
