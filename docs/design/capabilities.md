@@ -8,7 +8,7 @@ Fun 能力系统围绕以下五项原则设计：
 
 1. **权限即能力，授权即传参**：语言取消全局隐式环境权限（No Ambient Authority）与独立返回侧效应语法；外部资源访问、控制流中止与非终止边界均通过显式持有的能力对象表达。
 2. **纯度硬隔离**：不含能力的函数与数据结构属于纯且确定终止的计算世界，可安全参与静态 `where` 契约与路径相等推理；任何能力类型与能力调用严禁进入 `where`、`comptime` 与 `Prop` 语境。
-3. **统一上下文传递**：`using` 仅定义基于当前作用域唯一匹配的上下文参数自动填充规则，统一服务纯接口字典（如 `Ord(T)`）与能力对象（如 `Trap`、`FileSystem`）；纯度与安全红线由 `struct` 与 `cap struct` 的类型定义区分。
+3. **显式传递与参数化模块**：所有纯接口字典与能力对象均作为普通参数显式传递，不引入隐式上下文查找或自动填充机制；多函数共享参数与重复转发通过参数化 `module` 显式绑定解决。
 4. **可组合与最小权限**：能力对象复用结构体和函数语法。普通函数可以缩小权限、包装操作或替换测试依赖，无需专用处理器。
 5. **权限令牌擦除**：纯权限令牌（如 `Trap`）在降级时擦除。外部资源保留实际的运行时句柄或结构体值。消除包装和间接调用属于编译优化目标。
 
@@ -30,29 +30,28 @@ Closure    ::= [ "cap" ] "|" [ IdentList ] "|" Expr
 - **能力函数类型（`cap (...) -> ...`）**：表示捕获或调用了能力的非纯函数类型。`cap struct` 中的能力操作字段须声明为 `cap` 函数类型，确保单独提取该方法值后仍携带非纯标记，无法伪装为纯函数传入契约或纯高阶接口。
 - **能力闭包（`cap |...| ...`）**：允许捕获外层作用域中的能力对象；普通纯闭包 `|...| ...` 严格禁止捕获任何能力对象。
 
-### 2.2 四段参数顺序与 `using` 语法
+### 2.2 三段参数顺序与参数化模块
 
-函数参数与结构体头部参数统一按四段顺序组织：`comptime` -> 普通参数 -> `using` -> `where`。各段内部及段间以逗号分隔，支持尾随逗号。
+函数参数、结构体头部参数与参数化模块头部参数统一按三段顺序组织：`comptime` -> 普通参数 -> `where`。各段内部及段间以逗号分隔，支持尾随逗号。
 
 ```ebnf
-ParamList     ::= [ ComptimeList ] [ ValueList ] [ UsingList ] [ WhereList ]
+ParamList     ::= [ ComptimeList ] [ ValueList ] [ WhereList ]
 
 ComptimeParam ::= "comptime" IDENT ":" TypeExpr
 ValueParam    ::= IDENT ":" TypeExpr
-UsingParam    ::= "using" IDENT ":" TypeExpr
 WhereClause   ::= "where" [ IDENT ":" ] Expr
 
+ModuleDecl    ::= "module" IDENT "(" [ ParamList ] ")" "{" { ModuleItem } "}"
+ModuleInst    ::= "module" IDENT "=" IDENT "(" [ ArgList ] ")" [ ";" ]
 LetStmt       ::= "let" IDENT [ ":" TypeExpr ] "=" Expr ";"
-CallArg       ::= [ IDENT ":" ] Expr
 ```
 
 作用域与对齐规则：
 
-- **`comptime` 段（第 1 段）**：声明泛型类型与编译期常量参数，作用域覆盖后续全部参数段与返回类型。
-- **普通参数段（第 2 段）**：连续排列全部显式数据输入，使调用点位置实参与形参保持一对一连续对齐。
-- **`using` 段（第 3 段）**：声明由当前作用域自动填充的上下文参数，可引用前两段的 `comptime` 参数与普通值参数（例如 `root: Path, using dir: ReadOnlyDir(root)`）。
-- **`where` 段（第 4 段）**：声明静态前置契约。可以引用前三段中的纯参数，禁止引用能力对象或调用依赖能力的函数。
-- **显式覆盖与命名实参**：普通 `let x = expr;` 不进入隐式上下文池；调用点按 `形参名: 实参`（位置实参在前、命名实参在后）显式传入或覆盖 `using` 参数，未提及的 `using` 参数仍由当前作用域自动填充。
+- **`comptime` 段（第 1 段）**：声明泛型类型与编译期常量参数，作用域覆盖后续全部参数段与返回类型。所有 `comptime` 实参在调用点按位置显式传递，不做类型实参推断。
+- **普通参数段（第 2 段）**：连续排列全部显式数据输入、纯接口字典与能力对象，调用点位置实参与形参一一对应。
+- **`where` 段（第 3 段）**：声明静态前置契约。可以引用前两段中的纯参数，禁止引用能力对象或调用依赖能力的函数。
+- **参数化模块绑定**：通过 `module M = Target(args...)` 一次性显式绑定一组 `comptime` 参数、纯字典或能力对象，后续通过 `M::f(...)` 调用模块内函数，避免在每个调用点重复转发共享参数。
 
 ### 2.3 核心能力模型
 
@@ -84,7 +83,7 @@ cap struct ReadOnlyDir(root: Path) {
 
 fun restrict_read_only(
   root: Path,
-  using fs: FileSystem,
+  fs: FileSystem,
 ) -> ReadOnlyDir(root) {
   ReadOnlyDir {
     read: cap |rel| {
@@ -98,7 +97,7 @@ fun restrict_read_only(
 fun with_logging(
   root: Path,
   inner: ReadOnlyDir(root),
-  using log: Logger,
+  log: Logger,
 ) -> ReadOnlyDir(root) {
   ReadOnlyDir {
     read: cap |rel| {
@@ -108,52 +107,62 @@ fun with_logging(
   }
 }
 
-// 3. 用同一个排序字典检查输入和执行查找
-fun binary_search(
-  comptime T: Type,
-  xs: Array(T),
-  target: T,
-  using ord: Ord(T),
-  where is_sorted(xs, ord: ord),
-) -> Option(u64) {
-  ...
+// 3. 参数化模块绑定同一排序字典，供契约检查与二分查找共用
+module Search(comptime T: Type, ord: Ord(T)) {
+  #[unfold]
+  fun is_sorted(xs: Array(T)) -> bool {
+    ...
+  }
+
+  fun binary_search(
+    xs: Array(T),
+    target: T,
+    where is_sorted(xs),
+  ) -> Option(u64) {
+    ...
+  }
 }
 
 fun binary_search_checked(
   comptime T: Type,
   xs: Array(T),
   target: T,
+  ord: Ord(T),
   trap: Trap,
-  using ord: Ord(T),
 ) -> Option(u64) {
-  trap.assert(is_sorted(xs, ord: ord));
-  binary_search(xs, target, ord: ord)
+  module S = Search(T, ord);
+  trap.assert(S::is_sorted(xs));
+  S::binary_search(xs, target)
 }
 
-// 4. 入口注入、权限衰减与命名实参覆盖
-fun load_config(
+// 4. 入口注入、权限衰减与局部模块显式绑定能力
+module ConfigLoader(
   root: Path,
-  name: RelPath,
-  using dir: ReadOnlyDir(root),
-  using trap: Trap,
-) -> Config {
-  match dir.read(name) {
-    Ok(bytes) => parse_config(bytes),
-    Err(_)    => trap.abort(IoFailure),
+  dir: ReadOnlyDir(root),
+  trap: Trap,
+) {
+  fun load(name: RelPath) -> Config {
+    match dir.read(name) {
+      Ok(bytes) => parse_config(bytes),
+      Err(_)    => trap.abort(IoFailure),
+    }
   }
 }
 
 fun main(
-  using trap: Trap,
-  using fs: FileSystem,
-  using log: Logger,
+  trap: Trap,
+  fs: FileSystem,
+  log: Logger,
 ) -> u64 {
   let root = Path::from("/etc/app");
-  let raw_dir = restrict_read_only(root);
-  let dir = with_logging(root, raw_dir);
+  let raw_dir = restrict_read_only(root, fs);
+  let dir = with_logging(root, raw_dir, log);
 
-  let cfg1 = load_config(root, RelPath::from("app.conf"), dir: dir);
-  let cfg2 = load_config(root, RelPath::from("alt.conf"), dir: raw_dir);
+  module audited = ConfigLoader(root, dir, trap);
+  module plain = ConfigLoader(root, raw_dir, trap);
+
+  let cfg1 = audited::load(RelPath::from("app.conf"));
+  let cfg2 = plain::load(RelPath::from("alt.conf"));
   cfg1.port + cfg2.port
 }
 ```
@@ -165,21 +174,17 @@ fun main(
 编译器通过以下四条静态规则维护纯计算世界与受控能力世界的隔离：
 
 1. **结构体纯度闭合**：普通 `struct` 禁止包含任何 `cap` 类型字段或 `cap` 函数字段；包含能力的复合结构必须声明为 `cap struct`。
-2. **禁止进入证明世界**：`cap` 类型、能力实例以及任何依赖 `cap` 参数（无论显式还是 `using`）的函数调用，一律禁止出现在 `where`、`comptime` 与 `Prop` 语境中。
+2. **禁止进入证明世界**：`cap` 类型、能力实例以及任何依赖 `cap` 参数的函数调用，一律禁止出现在 `where`、`comptime` 与 `Prop` 语境中。
 3. **禁止纯闭包捕获能力**：普通纯函数类型 `(A) -> B` 及其闭包 `|...| ...` 禁止捕获外层作用域中的任何 `cap` 值；捕获能力的闭包必须显式标为 `cap |...| ...`，其类型为 `cap (A) -> B`。
 4. **禁止全局能力常量**：任何 `cap` 类型禁止声明为顶层常量或全局静态变量。源头能力仅允许由程序/隔离域入口注入，或由极少数受隔离的底层特权原语模块创建。
 
-### 3.2 `using` 隐式解析规则
+### 3.2 显式参数传递与参数化模块规则
 
-Elaborator 在类型检查阶段将全部 `using` 参数消解为显式参数：
+Elaborator 不维护隐式上下文池，也不执行隐式参数填充或类型实参推断：
 
-- **隐式上下文池**：仅当前词法作用域中的 `using` 形参以及导入作用域的纯接口字典实例参与隐式解析；普通 `let` 绑定不进入隐式池。
-- **单步唯一匹配原则**：当被调函数需要 `using x: T` 且调用点未显式提供时，Elaborator 仅在当前隐式池中按类型做**单步精确匹配**（不执行递归实例合成或回溯搜索，以避免搜索停机与相干性问题）：
-  - 恰好存在 1 个匹配项时自动填入；
-  - 存在 0 个匹配项时静态报错；
-  - 存在 2 个及以上匹配项时静态报错，禁止按就近原则静默选择，要求调用方通过 `x: expr` 命名实参显式指定。
-- **签名显式性**：`using` 仅允许省略调用点实参，绝不向未声明对应 `using` 参数的外层函数静默透传。
-- **类型类与能力的一致性**：纯接口字典（如 `struct Ord(T)`）与能力对象（如 `cap struct Trap`）共用同一 `using` 解析机制。区别仅在于：纯接口字典允许作为顶层纯常量导入，且允许在 `where` 中使用；`cap struct` 禁止全局声明且禁止进入 `where`。
+- **显式调用**：纯接口字典（如 `Ord(T)`）与能力对象（如 `Trap`、`FileSystem`）均按普通参数在调用点显式传递。纯字典可作为顶层纯常量导入并参与 `where` 契约；`cap struct` 禁止全局声明且禁止进入 `where`。
+- **定义点独立检查**：参数化 `module` 在定义处由 Elaborator 提升为带前缀参数的顶层函数，并以抽象参数完成一次完整的类型检查与契约验证，不将检查延迟到实例化点。
+- **实例绑定与展开**：顶层 `module M = Target(args...)` 仅允许绑定编译期值与顶层纯常量（禁止绑定 `cap` 对象）；函数体内的局部 `module m = Target(args...)` 可绑定局部运行时值与 `cap` 能力对象（若实参为复合表达式，则先求值并绑定至临时局部量，避免每次调用重复求值）。调用 `m::f(x)` 时，Elaborator 直接将其展开为带实例化前缀的显式函数调用；相同实参的实例化展开后在内核中定义相等。
 
 ### 3.3 `Trap` 断言与中止边界
 
@@ -197,21 +202,23 @@ Elaborator 在类型检查阶段将全部 `using` 参数消解为显式参数：
 
 ## 4. 类型内核与运行时映射
 
-类型内核采用**纯同伦宇宙与能力宇宙硬隔离**结构，以保证 `Trap.abort -> never` 等底类型能力操作不破坏逻辑一致性：
+类型内核采用**二元纯度格索引宇宙 `U(Purity)`**维护纯计算与能力边界的硬隔离，同时支持通用容器跨纯度复用：
 
-- **独立能力宇宙 `Cap`**：所有 `cap struct` 与 `cap (A) -> B` 均属于独立的 `Cap` 宇宙，与纯宇宙（`Prop` / `Type` / `Space n`）互斥，禁止进入 `where`、`comptime`、`Prop` 与 `Path`。
-- **纯函数与能力函数分离（`Π` vs `Π_cap`）**：纯函数 `Π` 仅接受纯宇宙参数并产生纯宇宙结果，可参与 `conv` 归约与静态契约；凡参数含 `Cap` 或显式标为 `cap` 的函数均映射为 `Π_cap`（位于 `Cap` 层），其能力原语在 `conv` 中永不展开求值。
-- **防逻辑爆炸规则**：在 `0`-multiplicity 证明上下文（`where`、`comptime`、`Prop`）中彻底屏蔽一切 `Cap` 项与 `Π_cap` 调用。`trap.abort(reason) : never` 仅允许在运行期可执行死分支中消去结果类型，绝不能作为 `0`-multiplicity 证明项构造 `Empty`。
+- **纯度格与索引宇宙 `U(p)`**：内核定义二元纯度格 `Purity ::= Pure | Impure`（合并运算 `⊔` 满足 `Pure ⊔ Pure = Pure`，其余为 `Impure`），并以 `p : Purity` 索引宇宙 `U(p)`。表层 `Type` 对应 `U(Pure)`，表层 `Cap` 对应 `U(Impure)`。
+- **跨纯度泛型与正向查表**：通用容器与多态函数可在表层声明 `comptime T: AnyType`，由前端展开为内核参数 `(0 p: Purity, 0 T: U(p))`。调用点（如 `Option(u64)`、`Result(File, IoErr)`）由前端对显式给出的类型实参执行正向类型查表确定纯度 `p`，无需统一化搜索；复合容器纯度取元素纯度的并（如 `Option(u64) : U(Pure)`，`Result(File, IoErr) : U(Impure)`）。
+- **纯函数与能力函数分离（`Π` vs `Π_cap`）**：纯函数 `Π` 仅接受纯宇宙参数并产生纯宇宙结果，可参与 `conv` 归约与静态契约；凡参数含 `U(Impure)` 或显式标为 `cap` 的函数均映射为 `Π_cap`（位于 `U(Impure)`），其能力原语在 `conv` 中永不展开求值。
+- **防逻辑爆炸规则**：在 `0`-multiplicity 证明上下文（`where`、`comptime`、`Prop`）中仅接受 `U(Pure)` 宇宙的项，彻底屏蔽一切 `U(Impure)` 项、抽象 `AnyType` 值与 `Π_cap` 调用。`trap.abort(reason) : never` 仅允许在运行期可执行死分支中消去结果类型，绝不能作为 `0`-multiplicity 证明项构造 `Empty`。
 
-Elaborator 完成纯度检查、闭包捕获检查与 `using` 参数补全后，表层能力结构按以下规则降级至类型内核、运行时 IR 与操作语义层：
+Elaborator 完成纯度检查、闭包捕获检查与参数化模块展开后，表层能力结构按以下规则降级至类型内核、运行时 IR 与操作语义层：
 
 | 表层构造 | 类型内核与 Elaborator 表示 | 运行时 IR 表示 | 操作语义与形式证明 |
 | :--- | :--- | :--- | :--- |
-| 无 `cap` 纯函数 | 纯总 Cubical HoTT 函数 `Π`（位于 `Space n`） | 普通 `RFunc` | 纯确定终止归约；满足 `Trap-Freedom` |
-| `using` 纯字典（如 `Ord(T)`） | 补全为显式普通参数 | 普通结构体值参数 | 与普通纯函数一致 |
-| `trap: Trap` 或 `using trap: Trap` | 位于 `Cap` 宇宙的能力令牌，触发函数归为 `Π_cap` | 零大小令牌，形参与实参完全擦除 | 映射至 `Except Trap Value` 与 CEK `trapBubble` |
+| 无 `cap` 纯函数 | 纯总 Cubical HoTT 函数 `Π`（位于 `U(Pure)`） | 普通 `RFunc` | 纯确定终止归约；满足 `Trap-Freedom` |
+| 纯接口字典（如 `Ord(T)`） | 普通纯结构体参数（位于 `U(Pure)`） | 普通结构体值参数 | 与普通纯函数一致 |
+| `trap: Trap` | 位于 `U(Impure)` 的能力令牌，触发函数归为 `Π_cap` | 零大小令牌，形参与实参完全擦除 | 映射至 `Except Trap Value` 与 CEK `trapBubble` |
 | `trap.abort(reason)` | 仅在 `Π_cap` 可执行分支合法的底类型原语，禁止进 `0`-重数证明 | 原语中止指令（`.trap reason`） | 步进至 `State.trap` 并沿帧栈冒泡 |
-| 外部资源/装饰器 `cap struct` | 位于 `Cap` 宇宙的受控非纯结构体，能力原语在 `conv` 中不可归约 | 普通结构体/句柄值与闭包记录 | 带可观测外部事件的小步语义（LTS） |
+| 外部资源/装饰器 `cap struct` | 位于 `U(Impure)` 的受控非纯结构体，能力原语在 `conv` 中不可归约 | 普通结构体/句柄值与闭包记录 | 带可观测外部事件的小步语义（LTS） |
+| 含能力元素的通用容器（如 `Result(File, IoErr)`） | `U(Impure)` 宇宙中的实例化容器，禁止进入 `where`/`comptime` | 普通容器值与句柄字段 | 沿容器结构保持能力隔离与外部事件语义 |
 
 上述映射覆盖普通能力调用。若允许能力闭包封装其他能力，仅检查签名中是否直接声明 `Trap` 无法证明无中止。间接效应与可挂起调用的验证边界见[语言设计与风险分析](../language-design.md#14-根本性风险与验证条件)。
 

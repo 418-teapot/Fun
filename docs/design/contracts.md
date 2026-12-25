@@ -15,15 +15,14 @@ Fun 契约系统围绕以下六项原则设计：
 
 ## 2. 表层语法
 
-### 2.1 四段参数顺序、统一项列表与 `where`
+### 2.1 三段参数顺序、统一项列表与 `where`
 
-Fun 将函数与结构体头部参数统一按四段顺序组织：`comptime` -> 普通参数 -> `using` -> `where`；函数返回列表使用 `RetList`（至少包含一个显式值类型，无需引用返回值名时可省略名称），精化类型与结构体字段使用 `EntryList`（值项均具名）。每条约束以 `where` 引导，默认匿名，支持可选具名 `where name: Expr`。
+Fun 将函数、结构体与参数化模块头部参数统一按三段顺序组织：`comptime` -> 普通参数 -> `where`；函数返回列表使用 `RetList`（至少包含一个显式值类型，无需引用返回值名时可省略名称），精化类型与结构体字段使用 `EntryList`（值项均具名）。每条约束以 `where` 引导，默认匿名，支持可选具名 `where name: Expr`。
 
 ```ebnf
-ParamList     ::= [ ComptimeList ] [ ValueList ] [ UsingList ] [ WhereList ]
+ParamList     ::= [ ComptimeList ] [ ValueList ] [ WhereList ]
 ComptimeParam ::= "comptime" IDENT ":" TypeExpr
 ValueParam    ::= IDENT ":" TypeExpr
-UsingParam    ::= "using" IDENT ":" TypeExpr
 WhereClause   ::= "where" [ IDENT ":" ] Expr
 
 EntryList     ::= Entry { "," Entry } [ "," ]
@@ -43,11 +42,13 @@ RetType       ::= "(" RetList ")"
 
 Struct        ::= [ "cap" ] "struct" IDENT [ "(" ParamList ")" ] "{" [ EntryList ] "}"
 TypeAlias     ::= "type" IDENT [ "(" ParamList ")" ] "=" TypeExpr
+ModuleDecl    ::= "module" IDENT "(" [ ParamList ] ")" "{" { ModuleItem } "}"
+ModuleInst    ::= "module" IDENT "=" IDENT "(" [ ArgList ] ")" [ ";" ]
 ```
 
 语义映射规则：
 
-- **四段参数顺序**：函数与结构体头部参数按 `comptime`（编译期参数）、普通值参数、`using`（隐式上下文参数，含纯接口字典与能力对象）、`where`（静态前置契约）四段依次排列，使调用点位置实参与普通参数段保持一对一连续对齐，同时允许后段引用前段参数。
+- **三段参数顺序**：函数、结构体与参数化模块头部参数按 `comptime`（编译期参数）、普通参数（数据输入、纯接口字典与能力对象）、`where`（静态前置契约）三段依次排列。调用点按位置显式传入全部 `comptime` 与普通实参，同时允许后段引用前段参数。
 - **输入前置条件**：参数括号内 `where` 段的 `where P` 表示调用方必须满足的前提。多条 `, where` 表示逻辑与（且）。
 - **输出后置条件**：返回括号 `-> (r: R, where Q)` 中的 `where Q` 表示函数正常返回时的承诺，作用域覆盖全部输入参数与返回值名；单值无约束返回仍写作 `-> R`。
 - **多返回值关系**：返回括号可声明多个具名返回值及其跨值约束，如 `-> (q: u64, r: u64, where r < b, where q * b + r == a)`。
@@ -144,50 +145,46 @@ struct Ord(comptime T: Type) {
 }
 
 #[unfold]
-fun is_sorted(
-  comptime T: Type,
-  xs: Array(T),
-  using ord: Ord(T),
-) -> bool {
-  all_of(0..xs.len(), |i| all_of(i + 1..xs.len(), |j| ord.le(xs[i], xs[j])))
-}
-
-#[unfold]
 comptime fun is_perm(comptime T: Type, a: Array(T), b: Array(T)) -> Prop {
-  to_bag(a) == to_bag(b)
+  to_bag(T, a) == to_bag(T, b)
 }
 
-fun sort(
-  comptime T: Type,
-  xs: Array(T),
-  using ord: Ord(T),
-) -> (r: Array(T), where is_sorted(r, ord: ord), where is_perm(xs, r)) {
-  ...
-}
+module Sort(comptime T: Type, ord: Ord(T)) {
+  #[unfold]
+  fun is_sorted(xs: Array(T)) -> bool {
+    all_of(0..xs.len(), |i| all_of(i + 1..xs.len(), |j| ord.le(xs[i], xs[j])))
+  }
 
-fun binary_search(
-  comptime T: Type,
-  xs: Array(T),
-  target: T,
-  using ord: Ord(T),
-  where is_sorted(xs, ord: ord),
-) -> (
-  r: Option(u64),
-  where match r {
-    Some(i) => i < xs.len() && xs[i] == target,
-    None    => all_of(xs, |x| x != target),
-  },
-) {
-  ...
+  fun sort(
+    xs: Array(T),
+  ) -> (r: Array(T), where is_sorted(r), where is_perm(T, xs, r)) {
+    ...
+  }
+
+  fun binary_search(
+    xs: Array(T),
+    target: T,
+    where is_sorted(xs),
+  ) -> (
+    r: Option(u64),
+    where match r {
+      Some(i) => i < xs.len() && xs[i] == target,
+      None    => all_of(xs, |x| x != target),
+    },
+  ) {
+    ...
+  }
 }
 ```
 
 ## 3. 静态语义与 Elaborator 规则
 
-### 3.1 `comptime` 与 `using` 参数隐式填充
+### 3.1 显式参数传递与参数化模块展开
 
-- 调用带有 `comptime` 参数的函数时，Elaborator 根据后续实参类型自动推断可唯一确定的 `comptime` 参数（例如由 `xs: Array(T)` 推断 `T`）。无法唯一推断时，调用方须显式传参。
-- 调用带有 `using` 参数的函数时，Elaborator 从当前作用域隐式上下文池中按类型做单步唯一精确匹配并自动填入（不做递归实例合成，如纯接口字典 `ord: Ord(T)` 或能力对象 `trap: Trap`）；纯接口字典允许在 `where` 契约中使用，能力对象禁止进入 `where`（详见 `capabilities.md`）。
+- 调用带有 `comptime` 参数的函数时，所有 `comptime` 实参均按位置显式传入，Elaborator 不执行 `comptime` 类型实参推断或隐式上下文查找。
+- 纯接口字典（如 `ord: Ord(T)`）作为普通参数显式传入，允许在 `where` 契约中使用；能力对象禁止进入 `where`（详见 `capabilities.md`）。
+- 共享同一组 `comptime` 参数或纯接口字典的函数与谓词可组织在参数化 `module` 内。Elaborator 在定义处将模块内声明提升为带前缀参数的顶层函数并完成一次性独立验证；调用方通过 `module M = Target(args...)` 显式实例化一次后，即可通过 `M::f(...)` 复用绑定前缀。
+- 跨纯度通用容器使用 `comptime T: AnyType`，Elaborator 通过对显式类型实参的正向类型查表确定其纯度索引 `Purity`，无需统一化搜索。
 
 ### 3.2 `bool` 到 `Prop` 的单向提升与相等语义
 
@@ -201,16 +198,18 @@ fun binary_search(
 - 在 `Prop` 语境下，检查 `P && Q` 时按从左到右顺序进行：先检查 `P`，再将 `P` 作为已知前提加入局部上下文后检查 `Q`。因此 `i < xs.len() && xs[i] == target` 中的数组索引可直接利用左侧条件消解越界义务。
 - 检查 `all_of(lo..hi, |i| P)` 与 `any_of(lo..hi, |i| P)`（含特例 `0..n`）时，回调参数 `i` 自动携带 `lo <= i && i < hi` 的上下文前提。
 
-### 3.4 精化类型的确定性拆包与打包
+### 3.4 精化类型的展平、透传投影与双向打包/拆包
 
-类型内核不包含通用子类型（subtyping）关系。精化类型的易用性完全由表层 Elaborator 的两条确定性双向规则提供：
+类型内核不包含通用子类型（subtyping）关系。精化类型的组合性与易用性由表层 Elaborator 的四条确定性规则提供：
 
-1. **隐式拆包（消除）**：当表达式 `e` 具有类型 `(x: T, where P)` 而期望类型为 `T` 时，Elaborator 自动投影其值分量 `e.val`，并将 `e.proof : P[e.val/x]` 注入当前上下文供后续契约证明使用。
-2. **隐式打包（引入）**：当表达式 `e` 具有类型 `T` 而期望类型为 `(x: T, where P)` 时，Elaborator 自动构造依赖对 `(e, ?goal)`，并生成 `0`-multiplicity 证明义务 `?goal : P[e/x]`。
+1. **结构精化默认展平**：嵌套的单值结构精化（如 `(n: (x: T, where P), where Q)`）在精化阶段展平为单层 `(n: T, where P[n/x], where Q)`，使同源嵌套精化与等价扁平精化在内核中定义相等（包括作为容器元素类型时直接互换）。展平仅作用于结构精化记录，**不穿透具名 `struct`**，以维持名义类型封装。
+2. **单值精化透传字段投影**：当单值精化的底层类型为结构体（如 `d: (m: Meter, where m.val > 0)`）时，允许直接通过 `d.val` 访问底层结构体字段；Elaborator 先按单值精化拆包并注入精化证明至上下文，再执行底层字段投影。
+3. **隐式拆包（消除）**：当表达式 `e` 具有单值精化类型 `(x: T, where P)` 而期望类型为 `T` 时，Elaborator 自动投影其值分量 `e.val`，并将 `e.proof : P[e.val/x]` 注入当前上下文供后续契约证明使用。
+4. **隐式打包（引入）与重打包兜底**：当表达式 `e` 具有类型 `T` 而期望类型为 `(x: T, where P)` 时，Elaborator 自动构造依赖对 `(e, ?goal)`，并生成 `0`-multiplicity 证明义务 `?goal : P[e/x]`。对于约束顺序不同（逻辑等价但内核非定义相等）或泛型精化别名延迟实例化产生的嵌套 `Sigma`，Elaborator 通过“沿精化链拆包收集全部事实 -> 按目标精化重新打包”统一桥接。
 
 若 `f()` 的返回类型为 `(x: u64, y: u64, where x != y)`，则 `let p = f();` 中的 `p` 保留完整的返回类型，字段投影 `p.x` 和 `p.y` 的类型均为 `u64`，后续证明可使用约束 `p.x != p.y`。
 
-Elaborator **不执行**容器类型的自动协变转换（例如不将 `Array(NonZero)` 自动视为 `Array(u64)`），以保持类型推断的可预测性与内核简洁性。
+Elaborator **不执行**容器类型的自动协变转换（例如不将 `Array(NonZero)` 自动视为 `Array(u64)`），以保持类型检查的可预测性与内核简洁性。
 
 ### 3.5 展开控制
 
@@ -242,7 +241,7 @@ Fun 的目标类型内核基于直谓笛卡尔立方类型论（Cubical HoTT / c
 | `where` 中的一般 `P \|\| Q` | 命题截断析取（`hProp` HIT） | 完全擦除 |
 | `some(A)` | 命题截断（`hProp` HIT） | 完全擦除 |
 
-说明：表层语言隐藏区间 `I`、`coe`、`hcom` 与 `hSet`/`hProp` 等立方原语，由前端在降级至中端 Cubical HoTT 内核时统一完成映射。表层 `Type` 降级为内核 `hSet`（完整高阶同伦宇宙为 `Space`，受控非纯能力宇宙为 `Cap` 且不参与 `Path` 相等与 `where`）、契约约束限定在 `Prop`（`hProp`）上，确保任意 `T : Type` 的值级 `Path` 相等自动满足 `hProp`，并在比较精化值时可依据证明无关性忽略证明分量；由于 `Type`（`hSet`）宇宙自身位于 `Space 1` 且是 1-groupoid 而非 `hSet`，`where` 中的 `==` 仅直接作用于值级相等，类型级相等不直接作为 `hProp` 约束。
+说明：表层语言隐藏区间 `I`、`coe`、`hcom` 与 `hSet`/`hProp` 等立方原语，由前端在降级至中端 Cubical HoTT 内核时统一完成映射。表层 `Type` 降级为纯宇宙 `U(Pure)`（内核 `hSet`，完整高阶同伦宇宙为 `Space`），受控非纯能力宇宙 `Cap` 对应 `U(Impure)` 且不参与 `Path` 相等与 `where`；契约约束限定在 `Prop`（`hProp`）上，确保任意 `T : Type` 的值级 `Path` 相等自动满足 `hProp`，并在比较精化值时可依据证明无关性忽略证明分量；由于 `Type`（`hSet`）宇宙自身位于 `Space 1` 且是 1-groupoid 而非 `hSet`，`where` 中的 `==` 仅直接作用于值级相等，类型级相等不直接作为 `hProp` 约束。
 
 ## 5. 证明消解与诊断
 
@@ -291,11 +290,12 @@ fun binary_search_checked(
   comptime T: Type,
   xs: Array(T),
   target: T,
+  ord: Ord(T),
   trap: Trap,
-  using ord: Ord(T),
 ) -> Option(u64) {
-  trap.assert(is_sorted(xs, ord: ord));
-  binary_search(xs, target, ord: ord)
+  module S = Sort(T, ord);
+  trap.assert(S::is_sorted(xs));
+  S::binary_search(xs, target)
 }
 ```
 
