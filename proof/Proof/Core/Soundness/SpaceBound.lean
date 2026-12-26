@@ -26,7 +26,8 @@ mutual
     | .ann t ty => termSpaceLe k t ∧ termSpaceLe k ty
     | .pi _ _ a b | .primBin _ _ a b | .app a b
     | .refineTy a b | .refineMk a b | .propAnd a b
-    | .predOf a b | .propAndIntro a b | .propWeaken a b =>
+    | .predOf a b | .propAndIntro a b | .propWeaken a b
+    | .liaProof _ a b _ =>
       termSpaceLe k a ∧ termSpaceLe k b
     | .lam b | .tupleProj _ _ b | .baseOf b | .unrefine b | .proofOf b
     | .liftTy _ b | .lift b | .lower b | .isTrue b | .falseElim b =>
@@ -73,7 +74,7 @@ mutual
     | .propAnd a b | .predOf a b | .propAndIntro a b =>
       simp only [termMaxSort, Nat.max_le] at h
       exact ⟨termSpaceLe_of_maxSort h.1, termSpaceLe_of_maxSort h.2⟩
-    | .app a b | .refineMk a b | .propWeaken a b =>
+    | .app a b | .refineMk a b | .propWeaken a b | .liaProof _ a b _ =>
       simp only [termMaxSort, Nat.max_le] at h
       exact ⟨termSpaceLe_of_maxSort h.2.1, termSpaceLe_of_maxSort h.2.2⟩
     | .lam b | .lift b | .isTrue b | .falseElim b
@@ -136,7 +137,7 @@ mutual
       exact ⟨termSpaceLe_shiftTerm h.1, termSpaceLe_shiftTerm h.2⟩
     | .pi _ _ _ _ | .primBin _ _ _ _ | .app _ _ | .refineTy _ _
     | .refineMk _ _ | .propAnd _ _ | .predOf _ _ | .propAndIntro _ _
-    | .propWeaken _ _ =>
+    | .propWeaken _ _ | .liaProof _ _ _ _ =>
       exact ⟨termSpaceLe_shiftTerm h.1, termSpaceLe_shiftTerm h.2⟩
     | .lam b | .tupleProj _ _ b | .baseOf b | .unrefine b | .proofOf b
     | .liftTy _ b | .lift b | .lower b | .isTrue b | .falseElim b =>
@@ -987,7 +988,7 @@ mutual
           Except.ok.injEq] at hEv; subst hEv; exact .propTrue
       | trueIntro => simp only [Fun.Core.eval,
           Except.ok.injEq] at hEv; subst hEv; exact .trueIntro
-      | propAndIntro _ _ | propWeaken _ _ =>
+      | propAndIntro _ _ | propWeaken _ _ | liaProof _ _ _ _ =>
         simp only [Fun.Core.eval, Except.ok.injEq] at hEv; subst hEv
         exact .trueIntro
       | var ix =>
@@ -1453,7 +1454,7 @@ mutual
           | succ _ => cases h1
         | _ => cases h1
     | .propAndIntro _ _ => subst hTerm; simp [inferTerm] at hInf
-    | .propWeaken proof target =>
+    | .propWeaken proof target | .liaProof _ proof target _ =>
       subst hTerm; unfold inferTerm at hInf
       split at hInf
       · cases hInf

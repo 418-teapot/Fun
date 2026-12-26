@@ -1,6 +1,6 @@
 module
 
-public import Fun.Core.NbE
+public import Fun.Core.Lia
 
 namespace Fun.Core
 
@@ -416,6 +416,23 @@ mutual
             if ok then .ok tVal
             else .error (.typeError "propWeaken target not entailed by proof")
           | _ => .error (.typeError "propWeaken target must be a Prop")
+    | .liaProof ty proof target cert =>
+      if stage != .erased then
+        .error (.typeError "liaProof not allowed at runtime")
+      else do
+        let pTy <- inferTerm fuel prog bound .erased false ctx proof
+        let pIsProp <- isPropVal fuel prog ctx.tyEnv pTy
+        if !pIsProp then
+          .error (.typeError "liaProof proof must have a Prop type")
+        else do
+          let tSort <- inferTerm fuel prog bound .erased false ctx target
+          match tSort with
+          | .prop => do
+            let tVal <- eval fuel prog ctx.env target
+            let ok <- liaCheck fuel prog ctx.tyEnv ty pTy tVal cert
+            if ok then .ok tVal
+            else .error (.typeError "liaProof target not proved by certificate")
+          | _ => .error (.typeError "liaProof target must be a Prop")
     | .isTrue c =>
       if stage != .erased then
         .error (.typeError "isTrue not allowed at runtime")

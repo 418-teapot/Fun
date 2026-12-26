@@ -1255,11 +1255,232 @@ private def testCheck : IO Bool := do
       (eraseAndRun s8FalseElimDivProg) (.ok (.ok (intValOf .s8 100))))
   return ok
 
+private def testLia : IO Bool := do
+  let mut ok := true
+  -- Slice 1: Farkas proof for u8: (x <= y && y <= 10) -> x <= 10
+  let u8Ty := Term.intTy .u8
+  let xLeY := Term.primBin .le .u8 (.var 1) (.var 0)
+  let yLe10 := Term.primBin .le .u8 (.var 0) (intLitOf .u8 10)
+  let hypBool :=
+    Term.boolRec .boolTy xLeY (shiftTerm 1 0 yLe10) (.boolLit false)
+  let goalProp := Term.isTrue (Term.primBin .le .u8 (.var 2) (intLitOf .u8 10))
+  let cert1 : LiaCert := .farkas [(4, 1), (5, 1), (6, 1)]
+  let liaFarkasProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "trans_le"
+        unfold := false
+        piKind := .pure
+        params := [
+          { mult := .many, ty := u8Ty },
+          { mult := .many, ty := u8Ty },
+          { mult := .zero, ty := .isTrue hypBool }
+        ]
+        retTy := .refineTy u8Ty
+          (.isTrue (Term.primBin .le .u8 (.var 0) (intLitOf .u8 10)))
+        body := .refineMk (.var 2) (.liaProof .u8 (.var 0) goalProp cert1) },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := u8Ty
+        body := .unrefine
+          (.app (.app (.app (.defRef 0) (intLitOf .u8 3)) (intLitOf .u8 7))
+            .trueIntro) }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "checkProgram accepts farkas liaProof"
+    (checkProgram defaultFuel liaFarkasProg) (.ok ()))
+  ok := ok && (<- assertEq "eraseAndRun farkas liaProof = 3"
+    (eraseAndRun liaFarkasProg) (.ok (.ok (intValOf .u8 3))))
+
+  -- Slice 2: splitNe on != hyp with negation and propAnd
+  let s8Ty := Term.intTy .s8
+  let notXLt5 := Term.boolRec .boolTy
+    (Term.primBin .lt .s8 (.var 0) (intLitOf .s8 5))
+    (.boolLit false) (.boolLit true)
+  let xNe5 := Term.primBin .ne .s8 (.var 0) (intLitOf .s8 5)
+  let neHypProp := Term.propAnd (.isTrue notXLt5)
+    (.isTrue (shiftTerm 1 0 xNe5))
+  let gtGoal := Term.isTrue (Term.primBin .lt .s8 (intLitOf .s8 5) (.var 1))
+  let splitNeCert : LiaCert :=
+    .splitNe 0 (.farkas [(2, 1), (4, 1)]) (.farkas [(3, 1), (4, 1)])
+  let liaSplitNeProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "gt_from_ge_ne"
+        unfold := false
+        piKind := .pure
+        params := [
+          { mult := .many, ty := s8Ty },
+          { mult := .zero, ty := neHypProp }
+        ]
+        retTy := .refineTy s8Ty
+          (.isTrue (Term.primBin .lt .s8 (intLitOf .s8 5) (.var 0)))
+        body := .refineMk (.var 1)
+          (.liaProof .s8 (.var 0) gtGoal splitNeCert) },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := s8Ty
+        body := .unrefine
+          (.app (.app (.defRef 0) (intLitOf .s8 9))
+            (.propAndIntro .trueIntro .trueIntro)) }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "checkProgram accepts splitNe on != hyp and !"
+    (checkProgram defaultFuel liaSplitNeProg) (.ok ()))
+
+  -- Slice 3: unwrap for wrappingAdd and unproved-overflow rejection
+  let xLe100 := Term.primBin .le .u8 (.var 0) (intLitOf .u8 100)
+  let xAdd1 := Term.primBin .wrappingAdd .u8 (.var 1) (intLitOf .u8 1)
+  let addGoal := Term.isTrue (Term.primBin .le .u8 xAdd1 (intLitOf .u8 101))
+  let addCert : LiaCert := .unwrap 0
+    (.farkas [(0, 1), (6, 1)])
+    (.farkas [(4, 1), (6, 1)])
+    (.farkas [(4, 1), (5, 1), (6, 1)])
+  let liaUnwrapAddProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "add1_le"
+        unfold := false
+        piKind := .pure
+        params := [
+          { mult := .many, ty := u8Ty },
+          { mult := .zero, ty := .isTrue xLe100 }
+        ]
+        retTy := .refineTy u8Ty
+          (.isTrue (Term.primBin .le .u8
+            (Term.primBin .wrappingAdd .u8 (.var 2) (intLitOf .u8 1))
+            (intLitOf .u8 101)))
+        body := .refineMk (.var 1)
+          (.liaProof .u8 (.var 0) addGoal addCert) },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := u8Ty
+        body := .unrefine
+          (.app (.app (.defRef 0) (intLitOf .u8 50)) .trueIntro) }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "checkProgram accepts unwrap wrappingAdd"
+    (checkProgram defaultFuel liaUnwrapAddProg) (.ok ()))
+  ok := ok && (<- assertEq "eraseAndRun unwrap wrappingAdd = 50"
+    (eraseAndRun liaUnwrapAddProg) (.ok (.ok (intValOf .u8 50))))
+
+  let addOverflowGoal := Term.isTrue
+    (Term.primBin .lt .u8
+      (Term.primBin .wrappingAdd .u8 (.var 0) (intLitOf .u8 1))
+      (.var 0))
+  let badOverflowCert : LiaCert := .unwrap 0
+    (.farkas [(0, 1), (5, 1)])
+    (.farkas [(1, 1), (5, 1)])
+    (.farkas [(4, 1), (6, 1)])
+  let liaOverflowRejectProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "bad_add1"
+        unfold := false
+        piKind := .pure
+        params := [{ mult := .many, ty := u8Ty }]
+        retTy := .refineTy u8Ty
+          (.isTrue (Term.primBin .lt .u8
+            (Term.primBin .wrappingAdd .u8 (.var 0) (intLitOf .u8 1))
+            (.var 0)))
+        body := .refineMk (.var 0)
+          (.liaProof .u8 .trueIntro addOverflowGoal badOverflowCert) },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := u8Ty
+        body := intLitOf .u8 0 }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "checkProgram rejects unproved wrappingAdd overflow"
+    (isTypeError (checkProgram defaultFuel liaOverflowRejectProg)) true)
+
+  -- Slice 4: negative tests (tampered weights, OOB indices, runtime, non-Prop)
+  let tamperedCert : LiaCert := .farkas [(4, 1), (5, 2), (6, 1)]
+  let tamperedProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "trans_le_bad"
+        unfold := false
+        piKind := .pure
+        params := [
+          { mult := .many, ty := u8Ty },
+          { mult := .many, ty := u8Ty },
+          { mult := .zero, ty := .isTrue hypBool }
+        ]
+        retTy := .refineTy u8Ty
+          (.isTrue (Term.primBin .le .u8 (.var 0) (intLitOf .u8 10)))
+        body := .refineMk (.var 2)
+          (.liaProof .u8 (.var 0) goalProp tamperedCert) },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := u8Ty
+        body := intLitOf .u8 0 }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "checkProgram rejects tampered farkas weights"
+    (isTypeError (checkProgram defaultFuel tamperedProg)) true)
+
+  for (label, cert) in [
+    ("OOB farkas", LiaCert.farkas [(99, 1)]),
+    ("OOB splitNe", LiaCert.splitNe 99 (.farkas []) (.farkas [])),
+    ("OOB unwrap", LiaCert.unwrap 99 (.farkas []) (.farkas []) (.farkas []))
+  ] do
+    let oobProg := pureMain
+      (.unrefine (.refineMk (intLitOf .u8 3)
+        (.liaProof .u8 .trueIntro
+          (.isTrue (Term.primBin .le .u8 (intLitOf .u8 3) (intLitOf .u8 10)))
+          cert)))
+      #[] u8Ty
+    ok := ok && (<- assertEq s!"checkProgram rejects {label} index"
+      (isTypeError (checkProgram defaultFuel oobProg)) true)
+
+  let runtimeLiaProg := pureMain
+    (.liaProof .u8 .trueIntro
+      (.isTrue (Term.primBin .le .u8 (intLitOf .u8 1) (intLitOf .u8 2)))
+      (.farkas [(0, 1)]))
+    #[] u8Ty
+  ok := ok && (<- assertEq "checkProgram rejects liaProof at runtime"
+    (isTypeError (checkProgram defaultFuel runtimeLiaProg)) true)
+  ok := ok && (<- assertEq "eraseProgram rejects liaProof in runtime expr"
+    (eraseProgram runtimeLiaProg |>.map (fun _ => true))
+    (.error (.eraseError "non-runtime term in erased value position")))
+
+  let nonPropProofProg := pureMain
+    (.unrefine (.refineMk (intLitOf .u8 3)
+      (.liaProof .u8 (intLitOf .u8 0)
+        (.isTrue (Term.primBin .le .u8 (intLitOf .u8 3) (intLitOf .u8 10)))
+        (.farkas [(0, 1)]))))
+    #[] u8Ty
+  ok := ok && (<- assertEq "checkProgram rejects non-Prop proof in liaProof"
+    (isTypeError (checkProgram defaultFuel nonPropProofProg)) true)
+
+  ok := ok && (<- assertEq "NbE liaProof reduces to trueIntro"
+    (evalQuote emptyProg [] 0
+      (.liaProof .u8 .trueIntro (.isTrue (.boolLit true)) (.farkas [])))
+    (.ok .trueIntro))
+  return ok
+
 public def runTests : IO Bool := do
   let ok1 <- testNbE
   let ok2 <- testErase
   let ok3 <- testCheck
-  let ok := ok1 && ok2 && ok3
+  let ok4 <- testLia
+  let ok := ok1 && ok2 && ok3 && ok4
   if ok then
     IO.println "[Core] tests passed."
   return ok

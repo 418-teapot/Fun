@@ -3,6 +3,7 @@ module
 public import Fun.Core.Check
 public import Proof.Core.Soundness.CEval
 public import Proof.Core.Soundness.Universe
+import Proof.Core.Lia
 import Proof.Core.Soundness.Conv
 import Proof.Core.Soundness.SemEval
 import Proof.Core.Soundness.SpaceBound
@@ -3791,6 +3792,112 @@ mutual
                         .trueIntro, ⟨pTgt, SemTyEquiv.refl _⟩, hTgtTy,
                         SEval.ofRaw (.propWeaken hRawP hTp hVp hRawT hTt hVt
                           hImp)⟩
+          | _ => cases h3
+    | .liaProof ty pTerm tgtTerm cert =>
+      subst hTerm; unfold inferTerm at hInfer
+      split at hInfer
+      · cases hInfer
+      · obtain ⟨pTy, hPInf, h1⟩ := except_bind_ok hInfer
+        obtain ⟨pIsProp, hPIsP, h2⟩ := except_bind_ok h1
+        cases pIsProp
+        · cases h2
+        · obtain ⟨tSort, hTInf, h3⟩ := except_bind_ok h2
+          cases tSort with
+          | prop =>
+            obtain ⟨tVal, hTEv, h4⟩ := except_bind_ok h3
+            obtain ⟨ok, hLia, hOk⟩ := except_bind_ok h4
+            cases ok with
+            | false => cases hOk
+            | true =>
+              simp only [↓reduceIte, Except.ok.injEq] at hOk; subst hOk
+              have hMaxP : termMaxSort pTerm ≤ 2 := by
+                simp [termMaxSort, Nat.max_le] at hMax; exact hMax.1
+              have hMaxT : termMaxSort tgtTerm ≤ 2 := by
+                simp [termMaxSort, Nat.max_le] at hMax; exact hMax.2
+              obtain ⟨sEnv0, ρ0, hS0⟩ := hBundle.1
+              rcases inferTerm_sem_sound hProg hDefValid hDefCov hCtxSp hBundle
+                hMaxT hTInf with
+                hCap | hPT | ⟨TT, svT, hTTSem, _, hTSEv⟩
+              · cases hCap
+              · obtain ⟨_, _, _, hProp0, hTy0, _⟩ := hPT sEnv0 ρ0 hS0
+                exact False.elim (not_isPropTy_of_evalTySem_prop hTy0 hProp0)
+              · have hTTEq : SemTyEquiv TT (SemTy.sortTy .prop) :=
+                  SemTyEquiv.symm (evalTySem_inv_base.2.2.2.2
+                    (hTTSem sEnv0 ρ0 hS0))
+                let qT := hTTEq.transport svT
+                have hQT : SemValEquiv TT (SemTy.sortTy .prop) svT qT :=
+                  hTTEq.transport_spec svT
+                cases hUnT : SortedCode.unpack .prop qT with
+                | prop pTgt =>
+                  have hPackT : (SortedCode.prop pTgt).pack = qT := by
+                    rw [← hUnT, SortedCode.pack_unpack]
+                  have hTSEv' : ∀ sEnv ρ, S sEnv ρ →
+                      ∃ cT, SEval prog Δ sEnv tgtTerm (SemTy.sortTy .prop)
+                        (SortedCode.prop pTgt).pack cT := by
+                    intro sEnv ρ hS
+                    obtain ⟨cT, hEvT⟩ := hTSEv sEnv ρ hS
+                    rw [hPackT]
+                    exact ⟨cT, SEval.cast hEvT hTTEq hQT⟩
+                  rcases inferTerm_sem_sound hProg hDefValid hDefCov hCtxSp
+                    hBundle hMaxP hPInf with
+                    hCap | hPP | ⟨TP, svP, hTPSem, _, hPSEv⟩
+                  · subst hCap; simp [isPropVal] at hPIsP
+                  · refine Or.inr (Or.inl fun sEnv ρ hS => ?_)
+                    obtain ⟨_, hCtx⟩ := hBundle.2 sEnv ρ hS
+                    obtain ⟨Tp, svp, cP, _, hPTy, hEvP⟩ := hPP sEnv ρ hS
+                    cases hPTy with
+                    | space2 => simp [isPropVal] at hPIsP
+                    | sort hVP hEqP =>
+                      obtain ⟨pSrc, rfl, hPSrcTy, hPSrcEq⟩ :=
+                        isPropVal_sound hDefValid hCtx.2.2.2.1 hPIsP hVP
+                      obtain ⟨cT, hEvT⟩ := hTSEv' sEnv ρ hS
+                      have hTgtTy : EvalTySem prog Δ lvl ρ tVal
+                          (SemTy.prop pTgt) :=
+                        .sort (eval_sound_sem hDefValid hTEv hCtx.2.2.1 hEvT)
+                          (SortedCode.unpack_pack _)
+                      have hImp := liaCheck_sound hDefValid
+                        hCtx.2.2.2.1.toSEnvValid hLia hPSrcTy hTgtTy
+                      have hPTyEq := SemTyEquiv.trans hPSrcEq (by
+                        simpa using hEqP)
+                      let sp' := (SemTyEquiv.symm hPTyEq).transport svp
+                      have hEvP' := SEval.cast hEvP (SemTyEquiv.symm hPTyEq)
+                        ((SemTyEquiv.symm hPTyEq).transport_spec svp)
+                      obtain ⟨_, _, hRawP, hTp, hVp⟩ := hEvP'
+                      obtain ⟨_, _, hRawT, hTt, hVt⟩ := hEvT
+                      exact ⟨SemTy.prop pTgt,
+                        SemVal.mkProp (hImp sp'.prop_holds)
+                          ⟨.trueIntro, pTgt.trueRel⟩,
+                        .trueIntro, ⟨pTgt, SemTyEquiv.refl _⟩, hTgtTy,
+                        SEval.ofRaw (.liaProof ty cert hRawP hTp hVp hRawT
+                          hTt hVt hImp)⟩
+                  · refine Or.inr (Or.inl fun sEnv ρ hS => ?_)
+                    obtain ⟨_, hCtx⟩ := hBundle.2 sEnv ρ hS
+                    cases hTPSem sEnv ρ hS with
+                    | space2 => simp [isPropVal] at hPIsP
+                    | sort hVP hEqP =>
+                      obtain ⟨pSrc, rfl, hPSrcTy, hPSrcEq⟩ :=
+                        isPropVal_sound hDefValid hCtx.2.2.2.1 hPIsP hVP
+                      obtain ⟨cT, hEvT⟩ := hTSEv' sEnv ρ hS
+                      have hTgtTy : EvalTySem prog Δ lvl ρ tVal
+                          (SemTy.prop pTgt) :=
+                        .sort (eval_sound_sem hDefValid hTEv hCtx.2.2.1 hEvT)
+                          (SortedCode.unpack_pack _)
+                      have hImp := liaCheck_sound hDefValid
+                        hCtx.2.2.2.1.toSEnvValid hLia hPSrcTy hTgtTy
+                      have hPTyEq := SemTyEquiv.trans hPSrcEq (by
+                        simpa using hEqP)
+                      let sp' := (SemTyEquiv.symm hPTyEq).transport svP
+                      obtain ⟨cP, hEvP⟩ := hPSEv sEnv ρ hS
+                      have hEvP' := SEval.cast hEvP (SemTyEquiv.symm hPTyEq)
+                        ((SemTyEquiv.symm hPTyEq).transport_spec svP)
+                      obtain ⟨_, _, hRawP, hTp, hVp⟩ := hEvP'
+                      obtain ⟨_, _, hRawT, hTt, hVt⟩ := hEvT
+                      exact ⟨SemTy.prop pTgt,
+                        SemVal.mkProp (hImp sp'.prop_holds)
+                          ⟨.trueIntro, pTgt.trueRel⟩,
+                        .trueIntro, ⟨pTgt, SemTyEquiv.refl _⟩, hTgtTy,
+                        SEval.ofRaw (.liaProof ty cert hRawP hTp hVp hRawT
+                          hTt hVt hImp)⟩
           | _ => cases h3
     | .liftTy delta tyTerm =>
       subst hTerm; unfold inferTerm at hInfer

@@ -101,6 +101,9 @@ public inductive CoreNoCapTerm : Term → Prop where
   | propWeaken {proof target : Term} :
     CoreNoCapTerm proof → CoreNoCapTerm target →
     CoreNoCapTerm (.propWeaken proof target)
+  | liaProof (ty : IntType) {proof target : Term} (cert : LiaCert) :
+    CoreNoCapTerm proof → CoreNoCapTerm target →
+    CoreNoCapTerm (.liaProof ty proof target cert)
   | isTrue {c : Term} : CoreNoCapTerm c → CoreNoCapTerm (.isTrue c)
   | trueIntro : CoreNoCapTerm .trueIntro
   | falseElim {p : Term} : CoreNoCapTerm p → CoreNoCapTerm (.falseElim p)
@@ -143,7 +146,8 @@ mutual
     | .propAnd l r => noDivUnchecked l && noDivUnchecked r
     | .predOf ty v => noDivUnchecked ty && noDivUnchecked v
     | .propAndIntro l r => noDivUnchecked l && noDivUnchecked r
-    | .propWeaken p tgt => noDivUnchecked p && noDivUnchecked tgt
+    | .propWeaken p tgt | .liaProof _ p tgt _ =>
+      noDivUnchecked p && noDivUnchecked tgt
     | .isTrue c => noDivUnchecked c
     | .falseElim p => noDivUnchecked p
     | .divUnchecked _ _ _ _ _ _ => false
@@ -221,6 +225,9 @@ public inductive CorePureTerm : Term → Prop where
   | propWeaken {proof target : Term} :
     CorePureTerm proof → CorePureTerm target →
     CorePureTerm (.propWeaken proof target)
+  | liaProof (ty : IntType) {proof target : Term} (cert : LiaCert) :
+    CorePureTerm proof → CorePureTerm target →
+    CorePureTerm (.liaProof ty proof target cert)
   | isTrue {c : Term} : CorePureTerm c → CorePureTerm (.isTrue c)
   | trueIntro : CorePureTerm .trueIntro
   | falseElim {p : Term} : CorePureTerm p → CorePureTerm (.falseElim p)
@@ -277,7 +284,7 @@ public theorem coreNoCapTerm_noDivUnchecked_is_corePureTerm {t : Term}
     exact coreNoCapTerm_noDivUnchecked_is_corePureTerm h1 hNoDiv
   | pi h1 h2 | app h1 h2 | ann h1 h2 | primBin _ _ h1 h2 | neverRec h1 h2
   | refineTy h1 h2 | refineMk h1 h2 | propAnd h1 h2 | predOf h1 h2
-  | propAndIntro h1 h2 | propWeaken h1 h2 =>
+  | propAndIntro h1 h2 | propWeaken h1 h2 | liaProof _ _ h1 h2 =>
     simp only [noDivUnchecked, Bool.and_eq_true] at hNoDiv
     constructor <;>
       exact coreNoCapTerm_noDivUnchecked_is_corePureTerm ‹_› (by simp [hNoDiv])
@@ -764,7 +771,7 @@ private theorem collectAppSpine_pure {t : Term} {acc : List Term}
   | .baseOf _ | .refineMk _ _ | .unrefine _ | .proofOf _
   | .liftTy _ _ | .lift _ | .lower _
   | .prop | .propTrue | .propAnd _ _ | .predOf _ _ | .propAndIntro _ _
-  | .propWeaken _ _ | .isTrue _ | .trueIntro | .falseElim _
+  | .propWeaken _ _ | .liaProof _ _ _ _ | .isTrue _ | .trueIntro | .falseElim _
   | .divUnchecked _ _ _ _ _ _ =>
     ⟨ht, hAcc⟩
 termination_by termSize t
@@ -1255,7 +1262,8 @@ mutual
     | space _ | cap | intTy _ | unitTy | boolTy | neverTy | capRef _
     | pi _ _ | lam _ | tupleTy _ | refineTy _ _ | baseOf _ | proofOf _
     | liftTy _ _ | prop | propTrue | propAnd _ _ | predOf _ _
-    | propAndIntro _ _ | propWeaken _ _ | isTrue _ | trueIntro
+    | propAndIntro _ _ | propWeaken _ _ | liaProof _ _ _ _ | isTrue _
+    | trueIntro
     | falseElim _ =>
       simp [eraseExpr] at hEr
   termination_by 2 * termSize t

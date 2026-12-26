@@ -80,7 +80,7 @@ public theorem collectAppSpine_bound (t : Term) (acc : List Term) :
   | .baseOf _ | .refineMk _ _ | .unrefine _ | .proofOf _
   | .liftTy _ _ | .lift _ | .lower _
   | .prop | .propTrue | .propAnd _ _ | .predOf _ _ | .propAndIntro _ _
-  | .propWeaken _ _ | .isTrue _ | .trueIntro | .falseElim _
+  | .propWeaken _ _ | .liaProof _ _ _ _ | .isTrue _ | .trueIntro | .falseElim _
   | .divUnchecked _ _ _ _ _ _ => by
     simp [collectAppSpine]
 
@@ -160,7 +160,7 @@ mutual
     | .space _ | .cap | .intTy _ | .unitTy | .boolTy | .neverTy | .capRef _
     | .pi _ _ _ _ | .lam _ | .tupleTy _ | .refineTy _ _ | .baseOf _
     | .proofOf _ | .liftTy _ _ | .prop | .propTrue | .propAnd _ _
-    | .predOf _ _ | .propAndIntro _ _ | .propWeaken _ _
+    | .predOf _ _ | .propAndIntro _ _ | .propWeaken _ _ | .liaProof _ _ _ _
     | .isTrue _ | .trueIntro =>
       .error (.eraseError "non-runtime term in erased value position")
     | .falseElim _ =>

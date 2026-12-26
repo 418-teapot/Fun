@@ -111,6 +111,18 @@ namespace CoreTrapReason
 
 end CoreTrapReason
 
+public inductive LiaCert where
+  | farkas  (terms : List (Prod Nat Nat))
+  | unwrap  (wrapIdx : Nat) (loCert hiCert cont : LiaCert)
+  | splitNe (neIdx : Nat) (ltCert gtCert : LiaCert)
+  deriving Repr, DecidableEq
+
+public instance : BEq LiaCert := instBEqOfDecidableEq
+
+public instance : LawfulBEq LiaCert where
+  eq_of_beq h := of_decide_eq_true h
+  rfl := decide_eq_true rfl
+
 /-- Core TT terms (de Bruijn indexed; values, types, and universes share
     one syntax tree). -/
 public inductive Term where
@@ -153,6 +165,7 @@ public inductive Term where
   | predOf       (ty val : Term)
   | propAndIntro (left right : Term)
   | propWeaken   (proof target : Term)
+  | liaProof     (ty : IntType) (proof target : Term) (cert : LiaCert)
   | isTrue       (cond : Term)
   | trueIntro
   | falseElim    (proof : Term)
@@ -208,6 +221,8 @@ mutual
     | .propAndIntro l1 r1, .propAndIntro l2 r2 =>
       Term.beq l1 l2 && Term.beq r1 r2
     | .propWeaken p1 t1, .propWeaken p2 t2 => Term.beq p1 p2 && Term.beq t1 t2
+    | .liaProof ty1 p1 t1 c1, .liaProof ty2 p2 t2 c2 =>
+      ty1 == ty2 && Term.beq p1 p2 && Term.beq t1 t2 && c1 == c2
     | .isTrue c1, .isTrue c2 => Term.beq c1 c2
     | .trueIntro, .trueIntro => true
     | .falseElim p1, .falseElim p2 => Term.beq p1 p2
@@ -365,6 +380,7 @@ mutual
     | .predOf ty v => 1 + termSize ty + termSize v
     | .propAndIntro l r => 1 + termSize l + termSize r
     | .propWeaken p tgt => 1 + termSize p + termSize tgt
+    | .liaProof _ p tgt _ => 1 + termSize p + termSize tgt
     | .isTrue c => 1 + termSize c
     | .falseElim p => 1 + termSize p
     | .divUnchecked _ _ l r nz noOv =>
@@ -425,7 +441,8 @@ mutual
       isNoCapTerm prog capMask ty && isNoCapTerm prog (false :: capMask) pred
     | .propAnd l r =>
       isNoCapTerm prog capMask l && isNoCapTerm prog (false :: capMask) r
-    | .refineMk a b | .predOf a b | .propAndIntro a b | .propWeaken a b =>
+    | .refineMk a b | .predOf a b | .propAndIntro a b | .propWeaken a b
+    | .liaProof _ a b _ =>
       isNoCapTerm prog capMask a && isNoCapTerm prog capMask b
     | .tupleProj _ _ p | .baseOf p | .unrefine p | .proofOf p
     | .liftTy _ p | .lift p | .lower p | .isTrue p | .falseElim p =>
@@ -465,7 +482,8 @@ mutual
     | .proofOf c | .liftTy _ c | .lift c | .lower c | .isTrue c
     | .falseElim c => termHasFreeVar depth c
     | .ann t ty | .app t ty | .primBin _ _ t ty | .refineMk t ty
-    | .predOf t ty | .propAndIntro t ty | .propWeaken t ty =>
+    | .predOf t ty | .propAndIntro t ty | .propWeaken t ty
+    | .liaProof _ t ty _ =>
       termHasFreeVar depth t || termHasFreeVar depth ty
     | .pi _ _ a b | .refineTy a b | .propAnd a b =>
       termHasFreeVar depth a || termHasFreeVar (depth + 1) b
@@ -545,6 +563,8 @@ mutual
       .propAndIntro (shiftTerm delta cutoff l) (shiftTerm delta cutoff r)
     | .propWeaken p tgt =>
       .propWeaken (shiftTerm delta cutoff p) (shiftTerm delta cutoff tgt)
+    | .liaProof ty p tgt c =>
+      .liaProof ty (shiftTerm delta cutoff p) (shiftTerm delta cutoff tgt) c
     | .isTrue c => .isTrue (shiftTerm delta cutoff c)
     | .trueIntro => .trueIntro
     | .falseElim p => .falseElim (shiftTerm delta cutoff p)

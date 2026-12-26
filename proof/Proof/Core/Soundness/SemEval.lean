@@ -646,6 +646,23 @@ mutual
           (SemTy.prop pTgt)
           (SemVal.mkProp (hImp sp'.prop_holds) ⟨.trueIntro, pTgt.trueRel⟩)
           .trueIntro
+    | liaProof {sEnv : List (SemEntry prog)} (ty : IntType)
+        {pTerm tgtTerm : Term} (cert : LiaCert)
+        {pSrc pTgt : SemProp} {Tp Tt : SemTy prog}
+        {sp : SemVal Tp} {st : SemVal Tt}
+        {sp' : SemVal (SemTy.prop pSrc)} {cP cT : CVal} :
+        SEvalRaw prog Δ sEnv pTerm Tp sp cP →
+        SemTyEquiv Tp (SemTy.prop pSrc) →
+        SemValEquiv Tp (SemTy.prop pSrc) sp sp' →
+        SEvalRaw prog Δ sEnv tgtTerm Tt st cT →
+        SemTyEquiv Tt (SemTy.sortTy .prop) →
+        SemValEquiv Tt (SemTy.sortTy .prop) st
+          (SortedCode.prop pTgt).pack →
+        (hImp : pSrc.holds → pTgt.holds) →
+        SEvalRaw prog Δ sEnv (.liaProof ty pTerm tgtTerm cert)
+          (SemTy.prop pTgt)
+          (SemVal.mkProp (hImp sp'.prop_holds) ⟨.trueIntro, pTgt.trueRel⟩)
+          .trueIntro
     | var {sEnv : List (SemEntry prog)} {ix : Nat} {e : SemEntry prog} :
         sEnv[ix]? = some e →
         SEvalRaw prog Δ sEnv (.var ix) e.ty e.sv e.cval
@@ -1134,6 +1151,7 @@ mutual
       exact .predOf hT.toCEval hV.toCEval hP
     | .propAndIntro _ _ _ _ _ _ => exact .propAndIntro _ _ _
     | .propWeaken _ _ _ _ _ _ _ => exact .propWeaken _ _ _
+    | .liaProof _ _ _ _ _ _ _ _ _ => exact .liaProof _ _ _ _ _
     | .var hGet => exact .var (by simp [semEnvCvals, hGet])
     | .defRef hDef hPure _ hBody => exact .defRef hDef hPure hBody
     | .pi hDom _ _ _ _ _ => exact .pi hDom.toCEval
@@ -1280,6 +1298,8 @@ mutual
     | .predOf ty v => .predOf (renameTerm ρ ty) (renameTerm ρ v)
     | .propAndIntro l r => .propAndIntro (renameTerm ρ l) (renameTerm ρ r)
     | .propWeaken p tgt => .propWeaken (renameTerm ρ p) (renameTerm ρ tgt)
+    | .liaProof ty p tgt c =>
+      .liaProof ty (renameTerm ρ p) (renameTerm ρ tgt) c
     | .isTrue c => .isTrue (renameTerm ρ c)
     | .trueIntro => .trueIntro
     | .falseElim p => .falseElim (renameTerm ρ p)
@@ -1351,6 +1371,8 @@ mutual
     | .predOf ty v => by simp [renameTerm, shiftTerm, renameTerm_shiftRen]
     | .propAndIntro l r => by simp [renameTerm, shiftTerm, renameTerm_shiftRen]
     | .propWeaken p tgt => by simp [renameTerm, shiftTerm, renameTerm_shiftRen]
+    | .liaProof _ p tgt _ => by
+      simp [renameTerm, shiftTerm, renameTerm_shiftRen]
     | .isTrue c => by simp [renameTerm, shiftTerm, renameTerm_shiftRen]
     | .falseElim p => by simp [renameTerm, shiftTerm, renameTerm_shiftRen]
     | .divUnchecked _ _ l r nz noOv => by
@@ -1385,7 +1407,7 @@ mutual
     | .primBin _ _ _ _ | .tupleProj _ _ _ | .refineTy _ _ | .baseOf _
     | .refineMk _ _ | .unrefine _ | .proofOf _ | .liftTy _ _ | .lift _
     | .lower _ | .propAnd _ _ | .predOf _ _ | .propAndIntro _ _
-    | .propWeaken _ _ | .isTrue _ | .falseElim _
+    | .propWeaken _ _ | .liaProof _ _ _ _ | .isTrue _ | .falseElim _
     | .divUnchecked _ _ _ _ _ _ => by
       simp [renameTerm, liftRen_comp, renameTerm_comp]
     | .tupleTy _ => by simp [renameTerm, renameFields_comp]
@@ -1893,7 +1915,8 @@ mutual
         obtain ⟨cPred, hPC, hImpl⟩ := space0_valRel_elim hRelTy hRelV
         exact hImpl ((PredOfCVal_det hP hPC).symm.trans hEq)
       | .propAndIntro _ _ _ _ _ _ => exact (SemProp.and _ _).trueRel
-      | .propWeaken _ _ _ _ _ _ _ => exact SemProp.trueRel _
+      | .propWeaken _ _ _ _ _ _ _ | .liaProof _ _ _ _ _ _ _ _ _ =>
+        exact SemProp.trueRel _
       | @SEvalRaw.var _ _ _ _ e _ => exact e.rel
       | @SEvalRaw.defRef _ _ _ _ _ e _ _ _ _ => exact e.rel
       | @SEvalRaw.pi _ _ _ sA sB _ _ _ A B _ _ _ _ _ _ _ _ _ _ _ _ =>
@@ -2407,6 +2430,15 @@ mutual
         obtain ⟨cT', ⟨Tt', st', hRT', hTt', hVt'⟩, _⟩ :=
           (SEvalRaw.toRel_and_rename hT).2 ρ sEnv' hEnv
         exact ⟨.trueIntro, SEval.ofRaw (.propWeaken hRP'
+          (SemTyEquiv.trans hTp' hTp) (SemValEquiv.trans hTp' hTp hVp' hVp)
+          hRT' (SemTyEquiv.trans hTt' hTt)
+          (SemValEquiv.trans hTt' hTt hVt' hVt) hImp), SemProp.trueRel _⟩
+      | .liaProof ty cert hP hTp hVp hT hTt hVt hImp =>
+        obtain ⟨cP', ⟨Tp', sp'', hRP', hTp', hVp'⟩, _⟩ :=
+          (SEvalRaw.toRel_and_rename hP).2 ρ sEnv' hEnv
+        obtain ⟨cT', ⟨Tt', st', hRT', hTt', hVt'⟩, _⟩ :=
+          (SEvalRaw.toRel_and_rename hT).2 ρ sEnv' hEnv
+        exact ⟨.trueIntro, SEval.ofRaw (.liaProof ty cert hRP'
           (SemTyEquiv.trans hTp' hTp) (SemValEquiv.trans hTp' hTp hVp' hVp)
           hRT' (SemTyEquiv.trans hTt' hTt)
           (SemValEquiv.trans hTt' hTt hVt' hVt) hImp), SemProp.trueRel _⟩
@@ -3003,6 +3035,9 @@ mutual
       exact .propAndIntro (hL.mono hExt) hTl hVl (hR.mono hExt) hTr hVr
     | .propWeaken hP hTp hVp hT hTt hVt hImp =>
       exact .propWeaken (hP.mono hExt) hTp hVp (hT.mono hExt) hTt hVt hImp
+    | .liaProof ty cert hP hTp hVp hT hTt hVt hImp =>
+      exact .liaProof ty cert (hP.mono hExt) hTp hVp (hT.mono hExt)
+        hTt hVt hImp
     | .var hGet => exact .var hGet
     | .defRef hDef hPure hDelta hBody =>
       exact .defRef hDef hPure (hExt _ _ hDelta) hBody
@@ -7243,7 +7278,7 @@ mutual
       | propAndIntro hL hTl hVl hR hTr hVr =>
         simp only [eval, Except.ok.injEq] at hEval; subst hEval
         exact EvalValSem.ofProp (fun _ => .trueIntro) (SemProp.and _ _).trueRel
-      | propWeaken hP hTp hVp hT hTt hVt hImp =>
+      | propWeaken _ _ _ _ _ _ _ | liaProof _ _ _ _ _ _ _ _ _ =>
         simp only [eval, Except.ok.injEq] at hEval; subst hEval
         exact EvalValSem.ofProp (fun _ => .trueIntro) (SemProp.trueRel _)
       | @var _ ix e hGet =>

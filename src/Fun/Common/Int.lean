@@ -529,6 +529,188 @@ public theorem not_le_iff_lt {a b : IntVal} (h : a.ty = b.ty) :
     rw [hMap.symm]
     cases v <;> simp
 
+public theorem minInt_le_toInt (v : IntVal) : v.ty.minInt <= v.toInt := by
+  cases v with
+  | mk ty bits =>
+    simp only [toInt, IntType.minInt]
+    cases ty.signed with
+    | false =>
+      simp only [Bool.false_eq_true, ite_false]
+      exact Int.natCast_nonneg _
+    | true =>
+      simp only [ite_true]
+      have h := BitVec.le_toInt bits
+      simpa using h
+
+public theorem toInt_le_maxInt (v : IntVal) : v.toInt <= v.ty.maxInt := by
+  cases v with
+  | mk ty bits =>
+    simp only [toInt, IntType.maxInt]
+    cases ty.signed with
+    | false =>
+      simp only [Bool.false_eq_true, ite_false]
+      have h : bits.toNat < 2 ^ ty.width.bits := BitVec.isLt bits
+      omega
+    | true =>
+      simp only [ite_true]
+      have h := BitVec.toInt_lt (x := bits)
+      have hCast : ((2 ^ (ty.width.bits - 1) : Nat) : Int) =
+          (2 : Int) ^ (ty.width.bits - 1) := by
+        push_cast; rfl
+      omega
+
+public theorem toInt_inj {a b : IntVal} (hTy : a.ty = b.ty)
+    (hInt : a.toInt = b.toInt) : a = b := by
+  cases a with | mk ta ba =>
+  cases b with | mk tb bb =>
+  simp only at hTy
+  subst hTy
+  simp only [toInt] at hInt
+  cases hS : ta.signed with
+  | false =>
+    simp only [hS, Bool.false_eq_true, ite_false] at hInt
+    have hNat : ba.toNat = bb.toNat := Int.ofNat.inj hInt
+    have hBits : ba = bb := BitVec.eq_of_toNat_eq hNat
+    subst hBits
+    rfl
+  | true =>
+    simp only [hS, ite_true] at hInt
+    have hBits : ba = bb := BitVec.eq_of_toInt_eq hInt
+    subst hBits
+    rfl
+
+private theorem two_pow_pred_add_pred (w : IntWidth) :
+    (2 ^ (w.bits - 1) : Nat) + (2 ^ (w.bits - 1) : Nat) = 2 ^ w.bits := by
+  cases w <;> decide
+
+public theorem wrappingAdd?_toInt_of_inRange {a b r : IntVal} {ty : IntType}
+    (ha : a.ty = ty) (hb : b.ty = ty)
+    (hRange : ty.inRange (a.toInt + b.toInt) = true)
+    (hAdd : a.wrappingAdd? b = some r) :
+    r.ty = ty /\ r.toInt = a.toInt + b.toInt := by
+  cases a with | mk ta ba =>
+  cases b with | mk tb bb =>
+  simp only at ha hb
+  subst ha
+  subst hb
+  rw [wrappingAdd?_eq_some (by rfl)] at hAdd
+  cases hAdd
+  simp only [castBits, cast_eq, true_and]
+  simp only [IntType.inRange, Bool.and_eq_true, decide_eq_true_eq,
+    IntType.minInt, IntType.maxInt, toInt] at hRange |-
+  cases hS : tb.signed with
+  | false =>
+    simp only [hS, Bool.false_eq_true, ite_false] at hRange |-
+    rw [BitVec.toNat_add]
+    have hLt : ba.toNat + bb.toNat < 2 ^ tb.width.bits := by omega
+    rw [Nat.mod_eq_of_lt hLt]
+    omega
+  | true =>
+    simp only [hS, ite_true] at hRange |-
+    rw [BitVec.toInt_add]
+    have hSplit := two_pow_pred_add_pred tb.width
+    have hLo : -(((2 ^ tb.width.bits : Nat) : Int) / 2) <=
+        ba.toInt + bb.toInt := by
+      omega
+    have hHi : ba.toInt + bb.toInt <
+        (((2 ^ tb.width.bits : Nat) : Int) + 1) / 2 := by
+      omega
+    exact Int.bmod_eq_of_le hLo hHi
+
+public theorem wrappingSub?_toInt_of_inRange {a b r : IntVal} {ty : IntType}
+    (ha : a.ty = ty) (hb : b.ty = ty)
+    (hRange : ty.inRange (a.toInt - b.toInt) = true)
+    (hSub : a.wrappingSub? b = some r) :
+    r.ty = ty /\ r.toInt = a.toInt - b.toInt := by
+  cases a with | mk ta ba =>
+  cases b with | mk tb bb =>
+  simp only at ha hb
+  subst ha
+  subst hb
+  rw [wrappingSub?_eq_some (by rfl)] at hSub
+  cases hSub
+  simp only [castBits, cast_eq, true_and]
+  simp only [IntType.inRange, Bool.and_eq_true, decide_eq_true_eq,
+    IntType.minInt, IntType.maxInt, toInt] at hRange |-
+  cases hS : tb.signed with
+  | false =>
+    simp only [hS, Bool.false_eq_true, ite_false] at hRange |-
+    rw [BitVec.toNat_sub]
+    have hGe : bb.toNat <= ba.toNat := by omega
+    have hLt : ba.toNat < 2 ^ tb.width.bits := BitVec.isLt ba
+    have hMod : (2 ^ tb.width.bits - bb.toNat + ba.toNat) %
+        2 ^ tb.width.bits = ba.toNat - bb.toNat := by
+      have hEq : 2 ^ tb.width.bits - bb.toNat + ba.toNat =
+          (ba.toNat - bb.toNat) + 2 ^ tb.width.bits := by omega
+      rw [hEq, Nat.add_mod_right]
+      exact Nat.mod_eq_of_lt (by omega)
+    rw [hMod]
+    omega
+  | true =>
+    simp only [hS, ite_true] at hRange |-
+    rw [BitVec.toInt_sub]
+    have hSplit := two_pow_pred_add_pred tb.width
+    have hLo : -(((2 ^ tb.width.bits : Nat) : Int) / 2) <=
+        ba.toInt - bb.toInt := by
+      omega
+    have hHi : ba.toInt - bb.toInt <
+        (((2 ^ tb.width.bits : Nat) : Int) + 1) / 2 := by
+      omega
+    exact Int.bmod_eq_of_le hLo hHi
+
+public theorem eq?_iff_toInt {a b : IntVal} {ty : IntType}
+    (ha : a.ty = ty) (hb : b.ty = ty) :
+    Iff (a.eq? b = some true) (a.toInt = b.toInt) := by
+  rw [eq?_iff]
+  apply Iff.intro
+  { intro h; subst h; rfl }
+  { intro h; exact toInt_inj (ha.trans hb.symm) h }
+
+public theorem ne?_iff_toInt {a b : IntVal} {ty : IntType}
+    (ha : a.ty = ty) (hb : b.ty = ty) :
+    Iff (a.ne? b = some true) (Not (a.toInt = b.toInt)) := by
+  rw [ne?_iff]
+  apply Iff.intro
+  { intro h hInt; exact h.2 (toInt_inj (ha.trans hb.symm) hInt) }
+  { intro hNe
+    exact And.intro (ha.trans hb.symm) (fun h => hNe (congrArg toInt h)) }
+
+public theorem lt?_iff_toInt {a b : IntVal} {ty : IntType}
+    (ha : a.ty = ty) (hb : b.ty = ty) :
+    Iff (a.lt? b = some true) (a.toInt < b.toInt) := by
+  cases a with | mk ta ba =>
+  cases b with | mk tb bb =>
+  simp only at ha hb
+  subst ha
+  subst hb
+  rw [lt?_eq_some (by rfl)]
+  simp only [castBits, cast_eq, Option.some.injEq, toInt]
+  cases tb.signed with
+  | false =>
+    simp only [Bool.false_eq_true, ite_false]
+    simpa [Int.ofNat_lt] using BitVec.ult_iff_toNat_lt (x := ba) (y := bb)
+  | true =>
+    simp only [ite_true]
+    exact BitVec.slt_iff_toInt_lt
+
+public theorem le?_iff_toInt {a b : IntVal} {ty : IntType}
+    (ha : a.ty = ty) (hb : b.ty = ty) :
+    Iff (a.le? b = some true) (a.toInt <= b.toInt) := by
+  cases a with | mk ta ba =>
+  cases b with | mk tb bb =>
+  simp only at ha hb
+  subst ha
+  subst hb
+  rw [le?_eq_some (by rfl)]
+  simp only [castBits, cast_eq, Option.some.injEq, toInt]
+  cases tb.signed with
+  | false =>
+    simp only [Bool.false_eq_true, ite_false]
+    simpa [Int.ofNat_le] using BitVec.ule_iff_toNat_le (x := ba) (y := bb)
+  | true =>
+    simp only [ite_true]
+    exact BitVec.sle_iff_toInt_le
+
 end IntVal
 
 end Fun.Common

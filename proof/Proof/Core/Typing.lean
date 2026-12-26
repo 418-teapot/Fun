@@ -2,6 +2,7 @@ module
 
 public import Fun.Core.Check
 public import Proof.Lower.Erase
+import Proof.Core.Lia
 import Proof.Core.NbE
 
 namespace Proof.Core
@@ -461,6 +462,15 @@ mutual
       clauseSubset fuel prog ctx.tyEnv pTy tVal = .ok true →
       HasType fuel prog bound .erased allowCap ctx
         (.propWeaken proof target) tVal
+    | liaProof {allowCap : Bool} {ctx : CheckCtx} (ty : IntType)
+        {proof target : Term} (cert : LiaCert) {pTy tVal : Val} :
+      HasType fuel prog bound .erased false ctx proof pTy →
+      isPropVal fuel prog ctx.tyEnv pTy = .ok true →
+      HasType fuel prog bound .erased false ctx target .prop →
+      eval fuel prog ctx.env target = .ok tVal →
+      liaCheck fuel prog ctx.tyEnv ty pTy tVal cert = .ok true →
+      HasType fuel prog bound .erased allowCap ctx
+        (.liaProof ty proof target cert) tVal
     | isTrue {allowCap : Bool} {ctx : CheckCtx} {c : Term} :
       HasType fuel prog bound .erased false ctx c .boolTy →
       HasType fuel prog bound .erased allowCap ctx (.isTrue c) .prop
@@ -588,7 +598,7 @@ public structure WellTypedProgram (fuel : Nat) (prog : CProgram) : Prop where
   defs_wt : ∀ (fid : Nat) (h : fid < prog.defs.size),
     WellTypedDef fuel prog fid prog.defs[fid]
 
-private theorem except_bind_ok {α β ε : Type} {x : Except ε α}
+private theorem typing_except_bind_ok {α β ε : Type} {x : Except ε α}
     {f : α → Except ε β} {b : β}
     (h : (x >>= f) = .ok b) :
     ∃ a, x = .ok a ∧ f a = .ok b := by
@@ -737,7 +747,7 @@ local macro "unpack_bind" h:ident "=>" v:ident "," hv:ident : tactic => do
   let hvp ← `(Lean.Parser.Tactic.rcasesPatLo| $hv:ident)
   let hp ← `(Lean.Parser.Tactic.rcasesPatLo| $h:ident)
   `(tactic| (
-    have htmp := except_bind_ok $h
+    have htmp := typing_except_bind_ok $h
     clear $h
     obtain ⟨$vp, $hvp, $hp⟩ := htmp))
 
@@ -1113,6 +1123,23 @@ mutual
           | true =>
             finish_ok hOk (.propWeaken (inferTerm_sound hP) hIsProp
               (inferTerm_sound hT) hTEv hSub))
+    | .liaProof ty proof target cert =>
+      subst hTerm; erased_only hOk
+      unpack_bind hOk => pTy, hP
+      unpack_bind hOk => pIsProp, hIsProp
+      unpack_guard hOk => hIsPropT
+      rw [guard_bool_true hIsPropT] at hIsProp
+      unpack_bind hOk => tSort, hT
+      cases tSort <;> first
+        | (simp at hOk; done)
+        | (
+          unpack_bind hOk => tVal, hTEv
+          unpack_bind hOk => liaOk, hLia
+          cases liaOk with
+          | false => simp at hOk
+          | true =>
+            finish_ok hOk (.liaProof ty cert (inferTerm_sound hP) hIsProp
+              (inferTerm_sound hT) hTEv hLia))
     | .isTrue c =>
       subst hTerm; erased_only hOk
       unpack_unit hOk => hC
@@ -1607,6 +1634,8 @@ private theorem hasType_pure_aux {fuel : Nat} {prog : CProgram} {bound : Nat}
     intro _; exact .propAndIntro (ihL rfl) (ihR rfl)
   | propWeaken _ _ _ _ _ ihP ihT =>
     intro _; exact .propWeaken (ihP rfl) (ihT rfl)
+  | liaProof ty cert _ _ _ _ _ ihP ihT =>
+    intro _; exact .liaProof ty cert (ihP rfl) (ihT rfl)
   | isTrue _ ihC => intro _; exact .isTrue (ihC rfl)
   | falseElim _ ihP => intro _; exact .falseElim (ihP rfl)
   | divUnchecked op ty _ _ _ _ _ _ ihL ihR ihNz ihNoOv =>
@@ -1807,6 +1836,9 @@ public theorem hasType_fuel_mono {f1 f2 : Nat} {prog : CProgram}
   | propWeaken _ hIsP _ hTEv hSub ihP ihT =>
     exact .propWeaken ihP (isPropVal_fuel_mono hle hIsP) ihT
       (eval_fuel_mono hle hTEv) (clauseSubset_fuel_mono hle hSub)
+  | liaProof ty cert _ hIsP _ hTEv hLia ihP ihT =>
+    exact .liaProof ty cert ihP (isPropVal_fuel_mono hle hIsP) ihT
+      (eval_fuel_mono hle hTEv) (liaCheck_fuel_mono hle hLia)
   | isTrue _ ihC => exact .isTrue ihC
   | trueIntro => exact .trueIntro
   | falseElim _ ihP => exact .falseElim ihP

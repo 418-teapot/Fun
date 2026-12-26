@@ -36,7 +36,7 @@ mutual
     | .predOf a b | .propAndIntro a b =>
       Nat.max (termMaxSort a) (termMaxSort b)
     | .refineMk a b => Nat.max 1 (Nat.max (termMaxSort a) (termMaxSort b))
-    | .propWeaken p tgt =>
+    | .propWeaken p tgt | .liaProof _ p tgt _ =>
       Nat.max 1 (Nat.max (termMaxSort p) (termMaxSort tgt))
     | .app a b => Nat.max 1 (Nat.max (termMaxSort a) (termMaxSort b))
     | .lam b | .lift b | .isTrue b | .falseElim b | .baseOf b =>
@@ -407,6 +407,9 @@ mutual
       CEval prog env (.propAndIntro l r) .trueIntro
     | propWeaken (env : List CVal) (p tgt : Term) :
       CEval prog env (.propWeaken p tgt) .trueIntro
+    | liaProof (env : List CVal) (ty : IntType) (p tgt : Term)
+        (cert : LiaCert) :
+      CEval prog env (.liaProof ty p tgt cert) .trueIntro
     | isTrue {env : List CVal} {cond : Term} {c : CVal} :
       CEval prog env cond c → CEval prog env (.isTrue cond) (.isTrue c)
 
@@ -502,7 +505,7 @@ mutual
     | .lam _ _ => by cases h2; rfl
     | .tupleTy _ _ => by cases h2; rfl
     | .propAndIntro _ _ _ => by cases h2; rfl
-    | .propWeaken _ _ _ => by cases h2; rfl
+    | .propWeaken _ _ _ | .liaProof _ _ _ _ _ => by cases h2; rfl
     | .var hGet => by
       cases h2 with
       | var hGet2 => exact Option.some.inj (hGet.symm.trans hGet2)
@@ -2368,7 +2371,8 @@ mutual
     | .space _ | .cap | .intTy _ | .unitTy | .boolTy | .neverTy | .capRef _
     | .pi _ _ _ _ | .lam _ | .tupleTy _ | .refineTy _ _ | .baseOf _
     | .proofOf _ | .liftTy _ _ | .prop | .propTrue | .propAnd _ _
-    | .predOf _ _ | .propAndIntro _ _ | .propWeaken _ _ | .isTrue _
+    | .predOf _ _ | .propAndIntro _ _ | .propWeaken _ _ | .liaProof _ _ _ _
+    | .isTrue _
     | .trueIntro =>
       subst hT; unfold eraseExpr at hEr; cases hEr
   termination_by (bound, 2 * termSize t)
@@ -3401,7 +3405,7 @@ mutual
         simp only [Fun.Core.eval, Except.ok.injEq] at hEval
         subst hEval
         exact .trueIntro
-      | propWeaken =>
+      | propWeaken | liaProof =>
         simp only [Fun.Core.eval, Except.ok.injEq] at hEval
         subst hEval
         exact .trueIntro

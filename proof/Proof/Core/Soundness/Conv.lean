@@ -1562,7 +1562,7 @@ private theorem evalValSem_to_neu_base {prog : CProgram} {Δ : DefTable prog}
     exact ⟨_, _, hN, Or.inr ⟨_, _, hTA, hVA, hT, hV⟩⟩
   | neu hN => exact ⟨T0, sv0, hN, BaseValEquiv.ofEquiv hT hV⟩
 
-public def ListForall₂ {α β : Type _} (R : α → β → Prop) :
+@[expose] public def ListForall₂ {α β : Type _} (R : α → β → Prop) :
     List α → List β → Prop
   | [], [] => True
   | a :: as, b :: bs => R a b ∧ ListForall₂ R as bs
