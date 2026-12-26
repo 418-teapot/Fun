@@ -3,6 +3,7 @@ module
 public import Fun.Common.Error
 public import Fun.Syntax.Surface
 public import Fun.Core.Syntax
+import Fun.Core.Check
 import Fun.Elab.Builtin
 import Fun.Elab.Format
 
@@ -24,7 +25,12 @@ private def appSpine (fn : Term) : List Term -> Term
 private def paramRank : SParam -> Nat
   | .typed _ true _ _  => 0
   | .typed _ false _ _ => 1
-  | .contract _ _      => 2
+  | .contract _ _      => 1
+
+private def foldPropAnd : List Term -> Term
+  | [] => .propTrue
+  | [p] => p
+  | p :: ps => .propAnd p (foldPropAnd ps)
 
 private structure InferRes where
   term : Term
@@ -36,9 +42,8 @@ private structure ValueTypeRes where
   isCap : Bool
 
 private structure LetHeaderRes where
-  ctx     : ElabCtx
-  tyTerm  : Term
-  valTerm : Term
+  ctx  : ElabCtx
+  wrap : Term -> Term
 
 private structure PureTypeRes where
   term : Term
@@ -47,6 +52,40 @@ private structure PureTypeRes where
 private structure CallArgsRes where
   args : List Term
   env  : List Val
+
+private structure ElabFieldInfo where
+  name : Option String
+  term : Term
+  ty   : Val
+  base : Val
+
+private structure CheckedTupleElem where
+  term     : Term
+  ty       : Val
+  val      : Val
+  baseTy   : Val
+  tyIsBase : Bool
+
+private def hasMoreWhere : List STupleItem -> Bool
+  | [] => false
+  | .whereClause _ _ :: _ => true
+  | _ :: rest => hasMoreWhere rest
+
+private def isCheckedBinOp : BinOp -> Bool
+  | .add | .sub | .mul | .div | .rem => true
+  | _ => false
+
+private def isCheckingExpr : SExpr -> Bool
+  | .num _ _ | .tupleLit _ _ | .ifExpr _ _ _ _ | .seq _ _ _
+  | .letIn _ _ _ _ _ => true
+  | .bin _ op _ _ => isCheckedBinOp op
+  | .call _ name _ => (preludeBinOp name).isSome
+  | _ => false
+
+private def foldPropAndIntro : List Term -> Term
+  | [] => .trueIntro
+  | [p] => p
+  | p :: ps => .propAndIntro p (foldPropAndIntro ps)
 
 private def lookupVarType (ctx : ElabCtx) (loc : Loc) (name : String) :
     Except FunError InferRes :=
@@ -71,7 +110,21 @@ private def lookupVarType (ctx : ElabCtx) (loc : Loc) (name : String) :
         let msg := s!"cannot use type `{name}` as a runtime value"
         .error (FunError.elabError loc msg)
     | none =>
-      .error (FunError.elabError loc s!"undefined variable `{name}`")
+      match ctx.lookupFuncMeta name with
+      | some m =>
+        if m.isType then
+          if !ctx.inType then
+            let msg := s!"cannot use type `{name}` as a runtime value"
+            .error (FunError.elabError loc msg)
+          else if !m.paramKinds.isEmpty then
+            let msg := s!"type `{name}` requires arguments"
+            .error (FunError.elabError loc msg)
+          else
+            .ok { term := .defRef m.id, ty := .space 0 }
+        else
+          .error (FunError.elabError loc s!"undefined variable `{name}`")
+      | none =>
+        .error (FunError.elabError loc s!"undefined variable `{name}`")
 
 private def isCapVal : Val -> Bool
   | .cap | .capRef _ | .pi .cap _ _ _ => true
@@ -84,89 +137,26 @@ private def rejectCapType (loc : Loc) (msg : String) (v : Val) :
 private def rejectCapIfType (loc : Loc) : Val -> Except FunError Unit :=
   rejectCapType loc "capability type cannot be returned from `if`"
 
-private def termHasFreeVar (depth : Nat) : Term -> Bool
-  | .space _ | .cap | .intTy _ | .unitTy | .unitLit | .boolTy | .boolLit _
-  | .neverTy | .capRef _ | .defRef _ | .intLit _ | .prop | .trueIntro => false
-  | .var ix => ix == depth
-  | .unitRec m s b =>
-    termHasFreeVar (depth + 1) m || termHasFreeVar depth s ||
-      termHasFreeVar depth b
-  | .boolRec m s t e =>
-    termHasFreeVar (depth + 1) m || termHasFreeVar depth s ||
-      termHasFreeVar (depth + 1) t || termHasFreeVar (depth + 1) e
-  | .neverRec m s =>
-    termHasFreeVar (depth + 1) m || termHasFreeVar depth s
-  | .trapAbort _ c | .fst _ _ c | .snd _ _ c | .liftTy _ c | .lift c
-  | .lower c | .isTrue c | .falseElim c => termHasFreeVar depth c
-  | .ann t ty | .app t ty | .primBin _ _ t ty | .pair _ _ t ty =>
-    termHasFreeVar depth t || termHasFreeVar depth ty
-  | .pi _ _ a b | .sigma _ _ a b =>
-    termHasFreeVar depth a || termHasFreeVar (depth + 1) b
-  | .lam b => termHasFreeVar (depth + 1) b
-  | .letIn _ ty v b =>
-    termHasFreeVar depth ty || termHasFreeVar depth v ||
-      termHasFreeVar (depth + 1) b
-  | .divUnchecked _ _ l r nz noOv =>
-    termHasFreeVar depth l || termHasFreeVar depth r ||
-      termHasFreeVar depth nz || termHasFreeVar depth noOv
-
-private def shiftTerm (delta cutoff : Nat) : Term -> Term
-  | .space l => .space l
-  | .cap => .cap
-  | .intTy ty => .intTy ty
-  | .unitTy => .unitTy
-  | .unitLit => .unitLit
-  | .unitRec m s b =>
-    .unitRec (shiftTerm delta (cutoff + 1) m) (shiftTerm delta cutoff s)
-      (shiftTerm delta cutoff b)
-  | .boolTy => .boolTy
-  | .boolLit b => .boolLit b
-  | .boolRec m s t e =>
-    .boolRec (shiftTerm delta (cutoff + 1) m) (shiftTerm delta cutoff s)
-      (shiftTerm delta (cutoff + 1) t) (shiftTerm delta (cutoff + 1) e)
-  | .neverTy => .neverTy
-  | .neverRec m s =>
-    .neverRec (shiftTerm delta (cutoff + 1) m) (shiftTerm delta cutoff s)
-  | .trapAbort r c => .trapAbort r (shiftTerm delta cutoff c)
-  | .ann t ty => .ann (shiftTerm delta cutoff t) (shiftTerm delta cutoff ty)
-  | .capRef id => .capRef id
-  | .pi k m d c =>
-    .pi k m (shiftTerm delta cutoff d) (shiftTerm delta (cutoff + 1) c)
-  | .lam b => .lam (shiftTerm delta (cutoff + 1) b)
-  | .app f a => .app (shiftTerm delta cutoff f) (shiftTerm delta cutoff a)
-  | .var ix => if ix < cutoff then .var ix else .var (ix + delta)
-  | .defRef id => .defRef id
-  | .letIn m ty v b =>
-    .letIn m (shiftTerm delta cutoff ty) (shiftTerm delta cutoff v)
-      (shiftTerm delta (cutoff + 1) b)
-  | .intLit v => .intLit v
-  | .primBin op ty l r =>
-    .primBin op ty (shiftTerm delta cutoff l) (shiftTerm delta cutoff r)
-  | .sigma m1 m2 f s =>
-    .sigma m1 m2 (shiftTerm delta cutoff f) (shiftTerm delta (cutoff + 1) s)
-  | .pair m1 m2 f s =>
-    .pair m1 m2 (shiftTerm delta cutoff f) (shiftTerm delta cutoff s)
-  | .fst m1 m2 p => .fst m1 m2 (shiftTerm delta cutoff p)
-  | .snd m1 m2 p => .snd m1 m2 (shiftTerm delta cutoff p)
-  | .liftTy d ty => .liftTy d (shiftTerm delta cutoff ty)
-  | .lift v => .lift (shiftTerm delta cutoff v)
-  | .lower v => .lower (shiftTerm delta cutoff v)
-  | .prop => .prop
-  | .isTrue c => .isTrue (shiftTerm delta cutoff c)
-  | .trueIntro => .trueIntro
-  | .falseElim p => .falseElim (shiftTerm delta cutoff p)
-  | .divUnchecked op ty l r nz noOv =>
-    .divUnchecked op ty (shiftTerm delta cutoff l) (shiftTerm delta cutoff r)
-      (shiftTerm delta cutoff nz) (shiftTerm delta cutoff noOv)
-
 private def isBareIntLit : SExpr -> Bool
   | .num _ _ => true
   | _ => false
 
+private def unrefineTerm : Term -> Term
+  | .refineMk v _ => unrefineTerm v
+  | .letIn m ty val body => .letIn m ty val (unrefineTerm body)
+  | t => .unrefine t
+
+private def stripRefineMk : Term -> Term
+  | .refineMk v _ => stripRefineMk v
+  | .letIn m ty val body => .letIn m ty val (stripRefineMk body)
+  | t => t
+
 private def unwrapRefinement (term : Term) (ty : Val) : Prod Term Val :=
   match ty with
-  | .sigma .many .zero fstTy _ =>
-    unwrapRefinement (.fst .many .zero term) fstTy
+  | .refineTy innerTy _ =>
+    match baseOfVal ty with
+    | .ok baseTy => (unrefineTerm term, baseTy)
+    | .error _ => unwrapRefinement (unrefineTerm term) innerTy
   | _ => (term, ty)
 
 private def pushBoolPath (ctx : ElabCtx) (cCond : Term) (condVal : Val)
@@ -176,165 +166,276 @@ private def pushBoolPath (ctx : ElabCtx) (cCond : Term) (condVal : Val)
   ctx.pushParam "" .zero premise false
 
 private def falseElimProp (targetProp hFalse : Term) : Term :=
-  let motive := Term.sigma .many .zero .unitTy (shiftTerm 2 0 targetProp)
-  Term.snd .many .zero (.neverRec motive (.falseElim hFalse))
-
--- From `hAnd : isTrue (if cP then cQ else false)`, prove `isTrue cP`.
-private def mkAndFst (cP cQ hAnd : Term) : Term :=
-  let andTerm :=
-    Term.boolRec .boolTy (.var 1) (shiftTerm 3 0 cQ) (.boolLit false)
-  let piTy := Term.pi .pure .zero (.isTrue andTerm) (.isTrue (.var 2))
-  let motive := Term.sigma .many .zero .unitTy piTy
-  let thenBr := Term.pair .many .zero .unitLit (.lam .trueIntro)
-  let elseBr := Term.pair .many .zero .unitLit (.lam (.var 0))
-  Term.app (.snd .many .zero (.boolRec motive cP thenBr elseBr)) hAnd
-
--- From `hAnd : isTrue (if cP then cQ else false)`, prove `isTrue cQ`.
-private def mkAndSnd (cP cQ hAnd : Term) : Term :=
-  let andTerm :=
-    Term.boolRec .boolTy (.var 1) (shiftTerm 3 0 cQ) (.boolLit false)
-  let piTy := Term.pi .pure .zero (.isTrue andTerm) (.isTrue (shiftTerm 3 0 cQ))
-  let motive := Term.sigma .many .zero .unitTy piTy
-  let thenBr := Term.pair .many .zero .unitLit (.lam (.var 0))
-  let elseBr :=
-    Term.pair .many .zero .unitLit
-      (.lam (falseElimProp (.isTrue (shiftTerm 2 0 cQ)) (.var 0)))
-  Term.app (.snd .many .zero (.boolRec motive cP thenBr elseBr)) hAnd
-
--- From `hP : isTrue cP` and `hQ : isTrue cQ`, prove
--- `isTrue (if cP then cQ else false)`.
-private def mkAndIntro (cP cQ hP hQ : Term) : Term :=
-  let andTerm :=
-    Term.boolRec .boolTy (.var 2) (shiftTerm 4 0 cQ) (.boolLit false)
-  let piTy := Term.pi .pure .zero (.isTrue (.var 1)) (.isTrue andTerm)
-  let motive := Term.sigma .many .zero .unitTy piTy
-  let thenBr := Term.pair .many .zero .unitLit (.lam (shiftTerm 2 0 hQ))
-  let elseBr := Term.pair .many .zero .unitLit (.lam (.var 0))
-  Term.app (.snd .many .zero (.boolRec motive cP thenBr elseBr)) hP
+  Term.neverRec (shiftTerm 1 0 targetProp) (.falseElim hFalse)
 
 -- From `hP : isTrue cP`, prove `isTrue (if cP then true else cQ)`.
 private def mkOrIntroL (cP cQ hP : Term) : Term :=
-  let orTerm := Term.boolRec .boolTy (.var 2) (.boolLit true) (shiftTerm 4 0 cQ)
-  let piTy := Term.pi .pure .zero (.isTrue (.var 1)) (.isTrue orTerm)
-  let motive := Term.sigma .many .zero .unitTy piTy
-  let thenBr := Term.pair .many .zero .unitLit (.lam .trueIntro)
-  let elseBr :=
-    Term.pair .many .zero .unitLit
-      (.lam (falseElimProp (.isTrue (shiftTerm 2 0 cQ)) (.var 0)))
-  Term.app (.snd .many .zero (.boolRec motive cP thenBr elseBr)) hP
+  let orTerm := Term.boolRec .boolTy (.var 1) (.boolLit true) (shiftTerm 3 0 cQ)
+  let motive := Term.pi .pure .zero (.isTrue (.var 0)) (.isTrue orTerm)
+  let thenBr := Term.lam .trueIntro
+  let elseBr := Term.lam (falseElimProp (.isTrue (shiftTerm 2 0 cQ)) (.var 0))
+  Term.app (.boolRec motive cP thenBr elseBr) hP
 
 -- From `hQ : isTrue cQ`, prove `isTrue (if cP then true else cQ)`.
 private def mkOrIntroR (cP cQ hQ : Term) : Term :=
-  let inner := Term.boolRec .boolTy (.var 1) (.boolLit true) (shiftTerm 3 0 cQ)
-  let motive := Term.sigma .many .zero .unitTy (.isTrue inner)
-  let thenBr := Term.pair .many .zero .unitLit .trueIntro
-  let elseBr := Term.pair .many .zero .unitLit (shiftTerm 1 0 hQ)
-  Term.snd .many .zero (.boolRec motive cP thenBr elseBr)
+  let orTerm := Term.boolRec .boolTy (.var 0) (.boolLit true) (shiftTerm 2 0 cQ)
+  let motive := Term.isTrue orTerm
+  let thenBr := Term.trueIntro
+  let elseBr := shiftTerm 1 0 hQ
+  Term.boolRec motive cP thenBr elseBr
 
 -- From `hQP : isTrue (if cQ then true else cP)`, prove
 -- `isTrue (if cP then true else cQ)`.
 private def mkOrComm (cQ cP hQP : Term) : Term :=
-  let domOr := Term.boolRec .boolTy (.var 1) (.boolLit true) (shiftTerm 3 0 cP)
+  let domOr := Term.boolRec .boolTy (.var 0) (.boolLit true) (shiftTerm 2 0 cP)
   let codOr :=
-    Term.boolRec .boolTy (shiftTerm 3 0 cP) (.boolLit true) (.var 3)
-  let piTy := Term.pi .pure .zero (.isTrue domOr) (.isTrue codOr)
-  let motive := Term.sigma .many .zero .unitTy piTy
+    Term.boolRec .boolTy (shiftTerm 2 0 cP) (.boolLit true) (.var 2)
+  let motive := Term.pi .pure .zero (.isTrue domOr) (.isTrue codOr)
   let thenBr :=
-    Term.pair .many .zero .unitLit
-      (.lam (mkOrIntroR (shiftTerm 2 0 cP) (.boolLit true) .trueIntro))
+    Term.lam (mkOrIntroR (shiftTerm 2 0 cP) (.boolLit true) .trueIntro)
   let elseBr :=
-    Term.pair .many .zero .unitLit
-      (.lam (mkOrIntroL (shiftTerm 2 0 cP) (.boolLit false) (.var 0)))
-  Term.app (.snd .many .zero (.boolRec motive cQ thenBr elseBr)) hQP
+    Term.lam (mkOrIntroL (shiftTerm 2 0 cP) (.boolLit false) (.var 0))
+  Term.app (.boolRec motive cQ thenBr elseBr) hQP
 
-private def matchProofTerm (fuel : Nat) (ctx : ElabCtx) (loc : Loc)
-    (targetPred : Val) (proofTerm : Term) (predVal : Val) :
-    Except FunError (Option Term) :=
-  match fuel with
-  | 0 => .ok none
-  | fuel + 1 => do
-    let ok <- ctx.convVal loc .boolTy targetPred predVal
-    if ok then
-      .ok (some proofTerm)
-    else
-      match predVal with
-      | .neu (.boolRec { env := _, body := .boolTy } s thenCl
-          { env := _, body := .boolLit false }) => do
-        let cP <- ctx.quoteVal loc ctx.lvl (.neu s)
-        let qCheckVal <- ctx.applyCl loc thenCl (.neu (.var ctx.lvl))
-        let cQCheck <- ctx.quoteVal loc (ctx.lvl + 1) qCheckVal
-        if termHasFreeVar 0 cQCheck then
-          .ok none
-        else
-          let qVal <- ctx.applyCl loc thenCl .trueIntro
-          let cQ <- ctx.quoteVal loc ctx.lvl qVal
-          match <- matchProofTerm fuel ctx loc targetPred
-              (mkAndFst cP cQ proofTerm) (.neu s) with
-          | some t => .ok (some t)
-          | none =>
-            matchProofTerm fuel ctx loc targetPred
-              (mkAndSnd cP cQ proofTerm) qVal
-      | _ => .ok none
-termination_by fuel
-
-private def findProofAux (ctx : ElabCtx) (loc : Loc) (targetPred : Val)
-    (locals : List LocalBinding) (ix : Nat) : Except FunError Term :=
-  match locals with
-  | [] =>
-    let msg := s!"cannot prove contract `{ctx.formatVal targetPred}`"
-    .error (FunError.elabError loc msg)
-  | b :: rest =>
-    match b.ty with
-    | .isTrue predVal => do
-      match <- matchProofTerm 8 ctx loc targetPred (.var ix) predVal with
-      | some t => .ok t
-      | none => findProofAux ctx loc targetPred rest (ix + 1)
-    | .sigma .many .zero _ sndCl => do
-      let fstV <-
-        match fstVal .many .zero b.val with
-        | .ok v => .ok v
-        | .error e => .error (FunError.elabError loc (toString e))
-      let sndTy <- ctx.applyCl loc sndCl fstV
-      match sndTy with
-      | .isTrue predVal => do
-        match <- matchProofTerm 8 ctx loc targetPred
-            (.snd .many .zero (.var ix)) predVal with
-        | some t => .ok t
-        | none => findProofAux ctx loc targetPred rest (ix + 1)
-      | _ => findProofAux ctx loc targetPred rest (ix + 1)
-    | _ => findProofAux ctx loc targetPred rest (ix + 1)
-
-private def findProofFuel (fuel : Nat) (ctx : ElabCtx) (loc : Loc)
-    (targetPred : Val) : Except FunError Term :=
-  match targetPred with
-  | .boolLit true => .ok .trueIntro
+private def localPropHyp (ctx : ElabCtx) (loc : Loc) (b : LocalBinding)
+    (ix : Nat) : Except FunError (Option (Prod Term Val)) := do
+  match b.ty with
+  | .isTrue _ | .propAnd _ _ => .ok (some (.var ix, b.ty))
+  | .propTrue => .ok none
   | _ =>
-    match findProofAux ctx loc targetPred ctx.locals 0 with
-    | .ok p => .ok p
-    | .error err =>
-      match fuel with
-      | 0 => .error err
-      | fuel + 1 =>
-        match targetPred with
-        | .neu (.boolRec { env := _, body := .boolTy } s thenCl
-            { env := _, body := .boolLit false }) => do
-          let qCheckVal <- ctx.applyCl loc thenCl (.neu (.var ctx.lvl))
-          let cQCheck <- ctx.quoteVal loc (ctx.lvl + 1) qCheckVal
-          if termHasFreeVar 0 cQCheck then
-            .error err
-          else do
-            let cP <- ctx.quoteVal loc ctx.lvl (.neu s)
-            let qVal <- ctx.applyCl loc thenCl .trueIntro
-            let cQ <- ctx.quoteVal loc ctx.lvl qVal
-            let hP <- findProofFuel fuel ctx loc (.neu s)
-            let hQ <- findProofFuel fuel ctx loc qVal
-            .ok (mkAndIntro cP cQ hP hQ)
-        | _ => .error err
-termination_by fuel
+    if b.isCap then
+      .ok none
+    else
+      match b.ty with
+      | .refineTy _ _ | .tupleTy false _ _ =>
+        match predOfVal defaultFuel ctx.prog b.ty (unrefineVal b.val) with
+        | .ok .propTrue => .ok none
+        | .ok p => .ok (some (.proofOf (.var ix), p))
+        | .error e => .error (FunError.elabError loc (toString e))
+      | .neu _ =>
+        match valSortIsSpace0 defaultFuel ctx.prog ctx.tyEnv b.ty with
+        | .ok true =>
+          match predOfVal defaultFuel ctx.prog b.ty (unrefineVal b.val) with
+          | .ok .propTrue => .ok none
+          | .ok p => .ok (some (.proofOf (.var ix), p))
+          | .error e => .error (FunError.elabError loc (toString e))
+        | _ => .ok none
+      | _ => .ok none
+
+private def trySingleLocalProof (ctx : ElabCtx) (loc : Loc)
+    (targetProp : Val) (targetTerm : Term) (locals : List LocalBinding)
+    (ix : Nat) : Except FunError (Option Term) := do
+  match locals with
+  | [] => .ok none
+  | b :: rest =>
+    match <- localPropHyp ctx loc b ix with
+    | none => trySingleLocalProof ctx loc targetProp targetTerm rest (ix + 1)
+    | some (pTerm, srcProp) =>
+      let eqOk <- ctx.convVal loc .prop targetProp srcProp
+      if eqOk then .ok (some pTerm)
+      else
+        match clauseSubset defaultFuel ctx.prog ctx.tyEnv srcProp
+            targetProp with
+        | .ok true => .ok (some (.propWeaken pTerm targetTerm))
+        | .ok false =>
+          trySingleLocalProof ctx loc targetProp targetTerm rest (ix + 1)
+        | .error e => .error (FunError.elabError loc (toString e))
+
+private def collectLocalProps (ctx : ElabCtx) (loc : Loc)
+    (locals : List LocalBinding) (ix : Nat) :
+    Except FunError (List (Prod Term Val)) := do
+  match locals with
+  | [] => .ok []
+  | b :: rest =>
+    let tail <- collectLocalProps ctx loc rest (ix + 1)
+    match <- localPropHyp ctx loc b ix with
+    | none => .ok tail
+    | some hyp => .ok (hyp :: tail)
+
+private def elabCtxToCheckCtx (ctx : ElabCtx) : CheckCtx :=
+  { entries := ctx.locals.map fun b =>
+      { mult := b.mult, ty := b.ty, isCap := b.isCap }
+    env := ctx.locals.map fun b => b.val
+    lvl := ctx.lvl }
+
+private def ensureBaseTerm (prog : CProgram) (cctx : CheckCtx) (t : Term)
+    (expectedBase : Val) : Term :=
+  match inferTerm defaultFuel prog prog.defs.size .erased false cctx t with
+  | .ok actualTy =>
+    match conv defaultFuel prog cctx.tyEnv (.space 0) expectedBase actualTy with
+    | .ok true => t
+    | _ => .unrefine t
+  | .error _ => t
+
+mutual
+  private def fixQuotedTerm (prog : CProgram) (cctx : CheckCtx) :
+      Term -> Term
+    | .isTrue c => .isTrue (fixQuotedTerm prog cctx c)
+    | .propAnd l r =>
+      let l' := fixQuotedTerm prog cctx l
+      let r' := match eval defaultFuel prog cctx.env l' with
+        | .ok lVal => fixQuotedTerm prog (cctx.pushFresh .zero lVal false) r
+        | .error _ => r
+      .propAnd l' r'
+    | .primBin op ty l r =>
+      let l' := ensureBaseTerm prog cctx (fixQuotedTerm prog cctx l) (.intTy ty)
+      let r' := ensureBaseTerm prog cctx (fixQuotedTerm prog cctx r) (.intTy ty)
+      .primBin op ty l' r'
+    | .divUnchecked op ty l r nz noOv =>
+      let l' := ensureBaseTerm prog cctx (fixQuotedTerm prog cctx l) (.intTy ty)
+      let r' := ensureBaseTerm prog cctx (fixQuotedTerm prog cctx r) (.intTy ty)
+      .divUnchecked op ty l' r' nz noOv
+    | .predOf ty val =>
+      let ty' := fixQuotedTerm prog cctx ty
+      let val0 := fixQuotedTerm prog cctx val
+      let val' :=
+        match eval defaultFuel prog cctx.env ty' with
+        | .ok tyVal =>
+          match baseOfVal tyVal with
+          | .ok bTy => ensureBaseTerm prog cctx val0 bTy
+          | .error _ => val0
+        | .error _ => val0
+      .predOf ty' val'
+    | .boolRec m s t e =>
+      let s' := ensureBaseTerm prog cctx (fixQuotedTerm prog cctx s) .boolTy
+      let m' := fixQuotedTerm prog (cctx.pushFresh .many .boolTy false) m
+      let t' := fixQuotedTerm prog (cctx.pushFresh .zero .propTrue false) t
+      let e' := fixQuotedTerm prog (cctx.pushFresh .zero .propTrue false) e
+      .boolRec m' s' t' e'
+    | .app f a =>
+      .app (fixQuotedTerm prog cctx f) (fixQuotedTerm prog cctx a)
+    | .tupleProj ix ar t =>
+      .tupleProj ix ar (fixQuotedTerm prog cctx t)
+    | .unrefine t => .unrefine (fixQuotedTerm prog cctx t)
+    | .letIn m ty v b =>
+      let ty' := fixQuotedTerm prog cctx ty
+      let v' := fixQuotedTerm prog cctx v
+      let b' := match eval defaultFuel prog cctx.env ty',
+          eval defaultFuel prog cctx.env v' with
+        | .ok tyVal, .ok vVal =>
+          fixQuotedTerm prog (cctx.push m tyVal false vVal) b
+        | _, _ => b
+      .letIn m ty' v' b'
+    | .refineTy ty pred =>
+      let ty' := fixQuotedTerm prog cctx ty
+      let pred' := match eval defaultFuel prog cctx.env ty' with
+        | .ok tyVal =>
+          fixQuotedTerm prog (cctx.pushFresh .many tyVal false) pred
+        | .error _ => pred
+      .refineTy ty' pred'
+    | .tupleLit es => .tupleLit (fixQuotedList prog cctx es)
+    | .refineMk v p => .refineMk (fixQuotedTerm prog cctx v) p
+    | t => t
+  termination_by t => (termSize t, (0 : Nat))
+  decreasing_by
+    all_goals
+      (try dsimp [termSize, termListSize] at *)
+      omega
+
+  private def fixQuotedList (prog : CProgram) (cctx : CheckCtx) :
+      List Term -> List Term
+    | [] => []
+    | e :: es =>
+      have _hPos : 0 < termSize e := termSize_pos e
+      fixQuotedTerm prog cctx e :: fixQuotedList prog cctx es
+  termination_by es => (termListSize es, (1 : Nat))
+  decreasing_by
+    all_goals
+      (try dsimp [termSize, termListSize] at *)
+      omega
+end
+
+private def quoteFixedProp (ctx : ElabCtx) (loc : Loc) (v : Val) :
+    Except FunError Term := do
+  let t <- ctx.quoteVal loc ctx.lvl v
+  .ok (fixQuotedTerm ctx.prog (elabCtxToCheckCtx ctx) t)
+
+private def quoteFixedMotive (ctx : ElabCtx) (loc : Loc) (scrutTy v : Val) :
+    Except FunError Term := do
+  let t <- ctx.quoteVal loc (ctx.lvl + 1) v
+  let mCtx := ctx.pushParam "" .many scrutTy false
+  .ok (fixQuotedTerm ctx.prog (elabCtxToCheckCtx mCtx) t)
+
+private def combinePropHyps (ctx : ElabCtx) (loc : Loc) :
+    List (Prod Term Val) -> Except FunError (Option (Prod Term Val))
+  | [] => .ok none
+  | [h] => .ok (some h)
+  | (p, t) :: rest => do
+    match <- combinePropHyps ctx loc rest with
+    | none => .ok (some (p, t))
+    | some (rp, rt) =>
+      let combTy : Val := .propAnd t { env := [rt], body := .var 1 }
+      let combTyTerm <- quoteFixedProp ctx loc combTy
+      .ok (some (.ann (.propAndIntro p rp) combTyTerm, combTy))
+
+private def findProofProp (ctx : ElabCtx) (loc : Loc)
+    (targetProp errLabel : Val) : Except FunError Term := do
+  let targetTerm <- quoteFixedProp ctx loc targetProp
+  match clauseSubset defaultFuel ctx.prog ctx.tyEnv .propTrue targetProp with
+  | .ok true =>
+    match targetProp with
+    | .propTrue | .isTrue (.boolLit true) => .ok .trueIntro
+    | _ => .ok (.propWeaken .trueIntro targetTerm)
+  | _ =>
+    match <- trySingleLocalProof ctx loc targetProp targetTerm ctx.locals 0 with
+    | some t => .ok t
+    | none =>
+      let hyps <- collectLocalProps ctx loc ctx.locals 0
+      match <- combinePropHyps ctx loc hyps with
+      | some (combTerm, combTy) =>
+        match clauseSubset defaultFuel ctx.prog ctx.tyEnv combTy targetProp with
+        | .ok true => .ok (.propWeaken combTerm targetTerm)
+        | .ok false =>
+          let msg := s!"cannot prove contract `{ctx.formatVal errLabel}`"
+          .error (FunError.elabError loc msg)
+        | .error e => .error (FunError.elabError loc (toString e))
+      | none =>
+        let msg := s!"cannot prove contract `{ctx.formatVal errLabel}`"
+        .error (FunError.elabError loc msg)
 
 private def findProof (ctx : ElabCtx) (loc : Loc) (targetPred : Val) :
     Except FunError Term :=
-  findProofFuel 8 ctx loc targetPred
+  match targetPred with
+  | .boolLit true => .ok .trueIntro
+  | _ => findProofProp ctx loc (.isTrue targetPred) targetPred
+
+private def packRefinement (ctx : ElabCtx) (loc : Loc) (cVal : Term)
+    (expectedTy : Val) : Except FunError Term := do
+  let vVal <- ctx.evalTerm loc cVal
+  let predTarget <-
+    match predOfVal defaultFuel ctx.prog expectedTy (unrefineVal vVal) with
+    | .ok p => .ok p
+    | .error e => .error (FunError.elabError loc (toString e))
+  let proof <-
+    match predTarget with
+    | .propTrue => .ok .trueIntro
+    | .isTrue targetPred => findProof ctx loc targetPred
+    | _ => findProofProp ctx loc predTarget predTarget
+  .ok (.refineMk (stripRefineMk cVal) proof)
+
+private def isSimplePureLiteral : Term -> Bool
+  | .intLit _ | .boolLit _ | .unitLit => true
+  | _ => false
+
+private def packSpace0Coercion (ctx : ElabCtx) (loc : Loc) (term : Term)
+    (actualTy expectedTy : Val) : Except FunError Term := do
+  let baseA <-
+    match baseOfVal actualTy with
+    | .ok b => .ok b
+    | .error e => .error (FunError.elabError loc (toString e))
+  let isActualBase <- ctx.convVal loc (.space 0) actualTy baseA
+  let baseTerm := if isActualBase then term else unrefineTerm term
+  let vVal <- ctx.evalTerm loc term
+  let predTarget <-
+    match predOfVal defaultFuel ctx.prog expectedTy (unrefineVal vVal) with
+    | .ok p => .ok p
+    | .error e => .error (FunError.elabError loc (toString e))
+  let proof <-
+    match predTarget with
+    | .propTrue => .ok .trueIntro
+    | .isTrue targetPred => findProof ctx loc targetPred
+    | _ => findProofProp ctx loc predTarget predTarget
+  .ok (.refineMk baseTerm proof)
 
 private def coerceToExpected (ctx : ElabCtx) (loc : Loc) (term : Term)
     (actualTy expectedTy : Val) : Except FunError Term := do
@@ -343,55 +444,61 @@ private def coerceToExpected (ctx : ElabCtx) (loc : Loc) (term : Term)
   if ok then
     .ok term
   else
-    match _hA : actualTy, _hE : expectedTy with
-    | .neverTy, _ =>
+    match actualTy with
+    | .neverTy =>
       let msg := "cannot coerce `never` to capability type"
       rejectCapType loc msg expectedTy
       let motive <- ctx.quoteVal loc (ctx.lvl + 1) expectedTy
       .ok (.neverRec motive term)
-    | .sigma .many .zero _ _, .sigma .many .zero _ _ =>
-      let msg :=
-        s!"type mismatch: expected `{ctx.formatVal expectedTy}`, " ++
-        s!"got `{ctx.formatVal actualTy}`"
-      .error (FunError.elabError loc msg)
-    | .sigma .many .zero fstTy _, _ =>
-      coerceToExpected ctx loc (.fst .many .zero term) fstTy expectedTy
-    | _, .sigma .many .zero fstTy sndCl => do
-      let cVal <- coerceToExpected ctx loc term actualTy fstTy
-      let vVal <- ctx.evalTerm loc cVal
-      let sndTy <- ctx.applyCl loc sndCl vVal
-      match sndTy with
-      | .isTrue targetPred => do
-        let proof <- findProof ctx loc targetPred
-        .ok (.pair .many .zero cVal proof)
-      | _ =>
+    | _ =>
+      if isCapVal actualTy || isCapVal expectedTy then
         let msg :=
           s!"type mismatch: expected `{ctx.formatVal expectedTy}`, " ++
           s!"got `{ctx.formatVal actualTy}`"
         .error (FunError.elabError loc msg)
-    | _, _ =>
-      let msg :=
-        s!"type mismatch: expected `{ctx.formatVal expectedTy}`, " ++
-        s!"got `{ctx.formatVal actualTy}`"
-      .error (FunError.elabError loc msg)
-termination_by sizeOf actualTy + sizeOf expectedTy
-decreasing_by
-  all_goals
-    (try subst _hA)
-    (try subst _hE)
-    simp_wf
-    omega
-
-private def packRefinement (ctx : ElabCtx) (loc : Loc) (cVal : Term)
-    (sndCl : Closure) : Except FunError Term := do
-  let vVal <- ctx.evalTerm loc cVal
-  let sndTy <- ctx.applyCl loc sndCl vVal
-  match sndTy with
-  | .isTrue targetPred => do
-    let proof <- findProof ctx loc targetPred
-    .ok (.pair .many .zero cVal proof)
-  | _ =>
-    .error (FunError.elabError loc "internal malformed refinement type")
+      else
+        match baseOfVal actualTy, baseOfVal expectedTy with
+        | .ok baseA, .ok baseE =>
+          let baseOk <- ctx.convVal loc (.space 0) baseA baseE
+          if !baseOk then
+            let msg :=
+              s!"type mismatch: expected `{ctx.formatVal expectedTy}`, " ++
+              s!"got `{ctx.formatVal actualTy}`"
+            .error (FunError.elabError loc msg)
+          else
+            let expIsBase <- ctx.convVal loc (.space 0) expectedTy baseE
+            if expIsBase then
+              let stripped := stripRefineMk term
+              if stripped == term then .ok (.unrefine term)
+              else
+                let baseTerm <- ctx.quoteVal loc ctx.lvl baseE
+                .ok (.ann stripped baseTerm)
+            else
+              let capMask := ctx.locals.map (fun b => b.isCap)
+              let noCap := isNoCapTerm ctx.prog capMask term
+              let actualTrivial <-
+                match predOfVal defaultFuel ctx.prog actualTy
+                    (.neu (.var ctx.lvl)) with
+                | .ok .propTrue => .ok true
+                | _ => .ok false
+              let skipLet := (term matches .var _) ||
+                (noCap && isSimplePureLiteral term && actualTrivial)
+              if skipLet then
+                packSpace0Coercion ctx loc term actualTy expectedTy
+              else
+                let actualTyTerm <- ctx.quoteVal loc ctx.lvl actualTy
+                let valSem <-
+                  if noCap then ctx.evalTerm loc term
+                  else .ok (.neu (.var ctx.lvl))
+                let ctx' := ctx.pushLocal "" .many actualTy valSem false
+                let packed <-
+                  packSpace0Coercion ctx' loc (.var 0) actualTy expectedTy
+                .ok (.letIn .many actualTyTerm term packed)
+        | _, _ =>
+          let msg :=
+            s!"type mismatch: expected `{ctx.formatVal expectedTy}`, " ++
+            s!"got `{ctx.formatVal actualTy}`"
+          .error (FunError.elabError loc msg)
 
 private def checkIsTrap (ctx : ElabCtx) (loc : Loc) (t : Term)
     (errMsg : String) : Except FunError Unit := do
@@ -659,9 +766,467 @@ private def elabCheckedArithAt (ctx : ElabCtx) (loc : Loc) (op : ArithOp)
               else
                 .error err
 
-private def isCheckedBinOp : BinOp -> Bool
-  | .add | .sub | .mul | .div | .rem => true
+private def matchProjTargetVar? : Term -> Option Nat
+  | .var v             => some v
+  | .unrefine (.var v) => some v
+  | _                  => none
+
+mutual
+  private def rewriteProjVarList (depth projIx arity : Nat) :
+      List Term -> Option (Prod Bool (List Term))
+    | [] => some (false, [])
+    | t :: ts => do
+      have _hPos : 0 < termSize t := termSize_pos t
+      let (u1, t') <- rewriteProjVar depth projIx arity t
+      let (u2, ts') <- rewriteProjVarList depth projIx arity ts
+      some (u1 || u2, t' :: ts')
+  termination_by ts => (termListSize ts, (1 : Nat))
+  decreasing_by
+    all_goals
+      (try dsimp [termSize, termListSize] at *)
+      omega
+
+  private def rewriteProjVarFields (depth projIx arity : Nat) :
+      List Term -> Option (Prod Bool (List Term))
+    | [] => some (false, [])
+    | f :: fs => do
+      have _hPos : 0 < termSize f := termSize_pos f
+      let (u1, f') <- rewriteProjVar depth projIx arity f
+      let (u2, fs') <- rewriteProjVarFields (depth + 1) projIx arity fs
+      some (u1 || u2, f' :: fs')
+  termination_by fs => (termListSize fs, (1 : Nat))
+  decreasing_by
+    all_goals
+      (try dsimp [termSize, termListSize] at *)
+      omega
+
+  private def rewriteProjVar (depth projIx arity : Nat) (term : Term) :
+      Option (Prod Bool Term) :=
+    match _hT : term with
+    | .var v =>
+      if v == depth then none else some (false, .var v)
+    | .tupleProj j a inner =>
+      match matchProjTargetVar? inner with
+      | some v =>
+        if v == depth then
+          if j == projIx && a == arity then some (true, .var depth) else none
+        else
+          some (false, .tupleProj j a inner)
+      | none => do
+        let (u, inner') <- rewriteProjVar depth projIx arity inner
+        some (u, .tupleProj j a inner')
+    | .unrefine inner =>
+      if matchProjTargetVar? inner == some depth then none
+      else do
+        let (u, inner') <- rewriteProjVar depth projIx arity inner
+        some (u, .unrefine inner')
+    | .isTrue c => do
+      let (u, c') <- rewriteProjVar depth projIx arity c
+      some (u, .isTrue c')
+    | .primBin op ty l r => do
+      let (u1, l') <- rewriteProjVar depth projIx arity l
+      let (u2, r') <- rewriteProjVar depth projIx arity r
+      some (u1 || u2, .primBin op ty l' r')
+    | .divUnchecked op ty l r nz noOv => do
+      let (u1, l') <- rewriteProjVar depth projIx arity l
+      let (u2, r') <- rewriteProjVar depth projIx arity r
+      let (u3, nz') <- rewriteProjVar depth projIx arity nz
+      let (u4, noOv') <- rewriteProjVar depth projIx arity noOv
+      some (u1 || u2 || u3 || u4, .divUnchecked op ty l' r' nz' noOv')
+    | .predOf ty v => do
+      let (u1, ty') <- rewriteProjVar depth projIx arity ty
+      let (u2, v') <- rewriteProjVar depth projIx arity v
+      some (u1 || u2, .predOf ty' v')
+    | .app f a => do
+      let (u1, f') <- rewriteProjVar depth projIx arity f
+      let (u2, a') <- rewriteProjVar depth projIx arity a
+      some (u1 || u2, .app f' a')
+    | .ann t ty => do
+      let (u1, t') <- rewriteProjVar depth projIx arity t
+      let (u2, ty') <- rewriteProjVar depth projIx arity ty
+      some (u1 || u2, .ann t' ty')
+    | .refineMk v p => do
+      let (u1, v') <- rewriteProjVar depth projIx arity v
+      let (u2, p') <- rewriteProjVar depth projIx arity p
+      some (u1 || u2, .refineMk v' p')
+    | .proofOf t => do
+      let (u, t') <- rewriteProjVar depth projIx arity t
+      some (u, .proofOf t')
+    | .baseOf t => do
+      let (u, t') <- rewriteProjVar depth projIx arity t
+      some (u, .baseOf t')
+    | .liftTy d t => do
+      let (u, t') <- rewriteProjVar depth projIx arity t
+      some (u, .liftTy d t')
+    | .lift t => do
+      let (u, t') <- rewriteProjVar depth projIx arity t
+      some (u, .lift t')
+    | .lower t => do
+      let (u, t') <- rewriteProjVar depth projIx arity t
+      some (u, .lower t')
+    | .falseElim p => do
+      let (u, p') <- rewriteProjVar depth projIx arity p
+      some (u, .falseElim p')
+    | .propAndIntro l r => do
+      let (u1, l') <- rewriteProjVar depth projIx arity l
+      let (u2, r') <- rewriteProjVar depth projIx arity r
+      some (u1 || u2, .propAndIntro l' r')
+    | .propWeaken p tgt => do
+      let (u1, p') <- rewriteProjVar depth projIx arity p
+      let (u2, tgt') <- rewriteProjVar depth projIx arity tgt
+      some (u1 || u2, .propWeaken p' tgt')
+    | .unitRec m s b => do
+      let (u1, m') <- rewriteProjVar (depth + 1) projIx arity m
+      let (u2, s') <- rewriteProjVar depth projIx arity s
+      let (u3, b') <- rewriteProjVar depth projIx arity b
+      some (u1 || u2 || u3, .unitRec m' s' b')
+    | .boolRec m s t e => do
+      let (u1, m') <- rewriteProjVar (depth + 1) projIx arity m
+      let (u2, s') <- rewriteProjVar depth projIx arity s
+      let (u3, t') <- rewriteProjVar (depth + 1) projIx arity t
+      let (u4, e') <- rewriteProjVar (depth + 1) projIx arity e
+      some (u1 || u2 || u3 || u4, .boolRec m' s' t' e')
+    | .neverRec m s => do
+      let (u1, m') <- rewriteProjVar (depth + 1) projIx arity m
+      let (u2, s') <- rewriteProjVar depth projIx arity s
+      some (u1 || u2, .neverRec m' s')
+    | .pi k m d c => do
+      let (u1, d') <- rewriteProjVar depth projIx arity d
+      let (u2, c') <- rewriteProjVar (depth + 1) projIx arity c
+      some (u1 || u2, .pi k m d' c')
+    | .lam b => do
+      let (u, b') <- rewriteProjVar (depth + 1) projIx arity b
+      some (u, .lam b')
+    | .letIn m ty v b => do
+      let (u1, ty') <- rewriteProjVar depth projIx arity ty
+      let (u2, v') <- rewriteProjVar depth projIx arity v
+      let (u3, b') <- rewriteProjVar (depth + 1) projIx arity b
+      some (u1 || u2 || u3, .letIn m ty' v' b')
+    | .refineTy ty p => do
+      let (u1, ty') <- rewriteProjVar depth projIx arity ty
+      let (u2, p') <- rewriteProjVar (depth + 1) projIx arity p
+      some (u1 || u2, .refineTy ty' p')
+    | .propAnd l r => do
+      let (u1, l') <- rewriteProjVar depth projIx arity l
+      let (u2, r') <- rewriteProjVar (depth + 1) projIx arity r
+      some (u1 || u2, .propAnd l' r')
+    | .tupleTy fs => do
+      let (u, fs') <- rewriteProjVarFields depth projIx arity fs
+      some (u, .tupleTy fs')
+    | .tupleLit es => do
+      let (u, es') <- rewriteProjVarList depth projIx arity es
+      some (u, .tupleLit es')
+    | t => some (false, t)
+  termination_by (termSize term, (0 : Nat))
+  decreasing_by
+    all_goals
+      (try subst _hT)
+      (try dsimp [termSize, termListSize] at *)
+      omega
+end
+
+private def repairPropTerm (ctx : ElabCtx) (loc : Loc) (term : Term) :
+    Option Term :=
+  match _hT : term with
+  | .isTrue c => (repairPropTerm ctx loc c).map .isTrue
+  | .primBin op ty l r => do
+    let l' <- repairPropTerm ctx loc l
+    let r' <- repairPropTerm ctx loc r
+    let cctx := elabCtxToCheckCtx ctx
+    let lB := ensureBaseTerm ctx.prog cctx l' (.intTy ty)
+    let rB := ensureBaseTerm ctx.prog cctx r' (.intTy ty)
+    some (.primBin op ty lB rB)
+  | .divUnchecked op ty l r _ _ => do
+    let l' <- repairPropTerm ctx loc l
+    let r' <- repairPropTerm ctx loc r
+    let cctx := elabCtxToCheckCtx ctx
+    let lB := ensureBaseTerm ctx.prog cctx l' (.intTy ty)
+    let rB := ensureBaseTerm ctx.prog cctx r' (.intTy ty)
+    let lVal <- (ctx.evalTerm loc lB).toOption
+    let rVal <- (ctx.evalTerm loc rB).toOption
+    let nzProof <- (findProof ctx loc (neZeroVal ty rVal)).toOption
+    let noOvProof <-
+      if !ty.signed then some .trueIntro
+      else (findProof ctx loc (divNoOvVal ty lVal rVal)).toOption
+    some (.divUnchecked op ty lB rB nzProof noOvProof)
+  | .predOf ty val => do
+    let ty' <- repairPropTerm ctx loc ty
+    let val' <- repairPropTerm ctx loc val
+    let cctx := elabCtxToCheckCtx ctx
+    let valB :=
+      match eval defaultFuel ctx.prog cctx.env ty' with
+      | .ok tyVal =>
+        match baseOfVal tyVal with
+        | .ok bTy => ensureBaseTerm ctx.prog cctx val' bTy
+        | .error _ => val'
+      | .error _ => val'
+    some (.predOf ty' valB)
+  | .falseElim _ =>
+    (findProof ctx loc (.boolLit false)).toOption.map .falseElim
+  | .boolRec m s t e => do
+    let s' <- repairPropTerm ctx loc s
+    let cctx := elabCtxToCheckCtx ctx
+    let sB := ensureBaseTerm ctx.prog cctx s' .boolTy
+    let m' <- repairPropTerm (ctx.pushParam "" .many .boolTy false) loc m
+    let capMask := ctx.locals.map (fun b => b.isCap)
+    let (tPremise, ePremise) :=
+      match eval defaultFuel ctx.prog cctx.env sB with
+      | .ok sVal =>
+        (boolPathPremise ctx.prog capMask sB sVal false,
+          boolPathPremise ctx.prog capMask sB sVal true)
+      | .error _ => (.propTrue, .propTrue)
+    let t' <- repairPropTerm (ctx.pushParam "" .zero tPremise false) loc t
+    let e' <- repairPropTerm (ctx.pushParam "" .zero ePremise false) loc e
+    some (.boolRec m' sB t' e')
+  | .app f a => do
+    let f' <- repairPropTerm ctx loc f
+    let cctx := elabCtxToCheckCtx ctx
+    match inferTerm defaultFuel ctx.prog ctx.prog.defs.size .erased false
+        cctx f' with
+    | .ok (.pi _ _ dom _) =>
+      match dom with
+      | .isTrue targetPred =>
+        (findProof ctx loc targetPred).toOption.map (.app f')
+      | _ =>
+        match _hA : a with
+        | .refineMk v _ => do
+          let v' <- repairPropTerm ctx loc v
+          let vVal <- (ctx.evalTerm loc v').toOption
+          let pTarget <-
+            (predOfVal defaultFuel ctx.prog dom (unrefineVal vVal)).toOption
+          let proof <- match pTarget with
+            | .propTrue => some .trueIntro
+            | .isTrue tp => (findProof ctx loc tp).toOption
+            | _ => (findProofProp ctx loc pTarget pTarget).toOption
+          some (.app f' (.refineMk v' proof))
+        | _ => (repairPropTerm ctx loc a).map (.app f')
+    | _ => (repairPropTerm ctx loc a).map (.app f')
+  | .tupleProj ix ar t => (repairPropTerm ctx loc t).map (.tupleProj ix ar)
+  | .unrefine t => (repairPropTerm ctx loc t).map .unrefine
+  | .letIn m ty v b => do
+    let ty' <- repairPropTerm ctx loc ty
+    let v' <- repairPropTerm ctx loc v
+    let tyVal <- (ctx.evalTerm loc ty').toOption
+    let vVal <- (ctx.evalTerm loc v').toOption
+    let b' <- repairPropTerm (ctx.pushLocal "" m tyVal vVal false) loc b
+    some (.letIn m ty' v' b')
+  | t => some t
+termination_by termSize term
+decreasing_by
+  all_goals
+    (try subst _hT)
+    (try subst _hA)
+    (try dsimp [termSize] at *)
+    omega
+
+private def filterSingleFieldClauses (ctx : ElabCtx) (loc : Loc)
+    (projIx arity : Nat) (baseFieldTy : Val) (rawClauses : List Term) :
+    Except FunError (List Term) := do
+  let mut clauseCtx :=
+    { ctx with inType := true }.pushParam "" .many baseFieldTy false
+  let mut kept : List Term := []
+  for raw in rawClauses do
+    match rewriteProjVar 0 projIx arity raw with
+    | some (true, cRewritten) =>
+      let shifted := shiftTerm kept.length 0 cRewritten
+      match repairPropTerm clauseCtx loc shifted with
+      | some cRepaired =>
+        let cVal <- clauseCtx.evalTerm loc cRepaired
+        clauseCtx := clauseCtx.pushParam "" .zero cVal false
+        kept := kept ++ [cRepaired]
+      | none => pure ()
+    | _ => pure ()
+  .ok kept
+
+private def needsInferAnn : Term -> Bool
+  | .tupleLit _ | .refineMk _ _ | .lam _ | .lift _ | .propAndIntro _ _ => true
+  | .letIn _ _ _ b => needsInferAnn b
   | _ => false
+
+private def elabTupleProj (ctx : ElabCtx) (loc : Loc) (targetTerm : Term)
+    (targetTy : Val) (idx : Nat) : Except FunError InferRes := do
+  match baseOfVal targetTy with
+  | .ok (.tupleTy _ env fields) =>
+    let arity := fields.length
+    if idx >= arity then
+      let msg :=
+        s!"tuple index {idx} out of bounds for tuple of size {arity}"
+      .error (FunError.elabError loc msg)
+    else
+      let predVal <-
+        match predOfVal defaultFuel ctx.prog targetTy (.neu (.var ctx.lvl)) with
+        | .ok p => .ok p
+        | .error e => .error (FunError.elabError loc (toString e))
+      let rawVals <-
+        match clausesOf defaultFuel ctx.prog predVal with
+        | .ok cs => .ok cs
+        | .error e => .error (FunError.elabError loc (toString e))
+      let lvlNext := ctx.lvl + 1
+      let rawTerms <- rawVals.mapM fun cv => ctx.quoteVal loc lvlNext cv
+      let targetVal <-
+        if isNoCapTerm ctx.prog (ctx.locals.map (fun b => b.isCap))
+            targetTerm then
+          ctx.evalTerm loc targetTerm
+        else
+          .ok (.neu (.var ctx.lvl))
+      let fieldTy <-
+        match evalTupleFieldType defaultFuel ctx.prog env fields 0 idx arity
+            (unrefineVal targetVal) with
+        | .ok t => .ok t
+        | .error e => .error (FunError.elabError loc (toString e))
+      let baseFieldTy <-
+        match baseOfVal fieldTy with
+        | .ok b => .ok b
+        | .error e => .error (FunError.elabError loc (toString e))
+      let keptClauses <- filterSingleFieldClauses ctx loc idx arity baseFieldTy
+        rawTerms
+      if keptClauses.isEmpty then do
+        let stripped := stripRefineMk targetTerm
+        let projArg <-
+          if needsInferAnn stripped then do
+            let baseTargetTyTerm <-
+              ctx.quoteVal loc ctx.lvl (.tupleTy true env fields)
+            .ok (.ann stripped baseTargetTyTerm)
+          else
+            .ok stripped
+        .ok {
+          term := .tupleProj idx arity projArg
+          ty := baseFieldTy
+        }
+      else
+        let predTerm := foldPropAnd keptClauses
+        let baseFieldTerm <- ctx.quoteVal loc ctx.lvl baseFieldTy
+        let refinedTyTerm := Term.refineTy baseFieldTerm predTerm
+        let refinedTyVal <- ctx.evalTerm loc refinedTyTerm
+        match targetTerm with
+        | .var ix =>
+          let projBase := Term.tupleProj idx arity (.var ix)
+          let projVal <- ctx.evalTerm loc projBase
+          let targetProp <-
+            match predOfVal defaultFuel ctx.prog refinedTyVal
+                (unrefineVal projVal) with
+            | .ok p => .ok p
+            | .error e => .error (FunError.elabError loc (toString e))
+          let targetPropTerm <- quoteFixedProp ctx loc targetProp
+          let term := Term.refineMk projBase
+            (.propWeaken (.proofOf (.var ix)) targetPropTerm)
+          .ok { term, ty := refinedTyVal }
+        | _ =>
+          let targetTyTerm <- ctx.quoteVal loc ctx.lvl targetTy
+          let noCap :=
+            isNoCapTerm ctx.prog (ctx.locals.map (fun b => b.isCap)) targetTerm
+          let pVal <-
+            if noCap then ctx.evalTerm loc targetTerm
+            else .ok (.neu (.var ctx.lvl))
+          let ctx1 := ctx.pushLocal "" .many targetTy pVal false
+          let projBase := Term.tupleProj idx arity (.var 0)
+          let projVal <- ctx1.evalTerm loc projBase
+          let targetProp <-
+            match predOfVal defaultFuel ctx1.prog refinedTyVal
+                (unrefineVal projVal) with
+            | .ok p => .ok p
+            | .error e => .error (FunError.elabError loc (toString e))
+          let targetPropTerm <- quoteFixedProp ctx1 loc targetProp
+          let inner := Term.refineMk projBase
+            (.propWeaken (.proofOf (.var 0)) targetPropTerm)
+          .ok {
+            term := .letIn .many targetTyTerm targetTerm inner
+            ty := refinedTyVal
+          }
+  | _ =>
+    if idx != 0 then
+      let msg := s!"invalid projection `.{idx}`; only `.0` is supported"
+      .error (FunError.elabError loc msg)
+    else
+      match targetTy with
+      | .refineTy _ _ =>
+        match baseOfVal targetTy with
+        | .ok baseTy =>
+          .ok { term := unrefineTerm targetTerm, ty := baseTy }
+        | .error e => .error (FunError.elabError loc (toString e))
+      | _ =>
+        let msg :=
+          s!"cannot project `.0` from non-refined type " ++
+          s!"`{ctx.formatVal targetTy}`"
+        .error (FunError.elabError loc msg)
+
+private def checkDupPatNamesAux (seen : List String) :
+    SPat -> Except FunError (List String)
+  | .var loc name =>
+    if seen.contains name then
+      .error (FunError.elabError loc
+        s!"duplicate variable name `{name}` in pattern")
+    else
+      .ok (name :: seen)
+  | .tuple _ elems =>
+    elems.foldlM checkDupPatNamesAux seen
+
+private def checkDupPatNames (pat : SPat) : Except FunError Unit := do
+  let _ <- checkDupPatNamesAux [] pat
+  .ok ()
+
+mutual
+  private def bindPat (ctx : ElabCtx) (pat : SPat)
+      (valTerm valTyTerm : Term) (valTy : Val) (isCap : Bool) :
+      Except FunError LetHeaderRes :=
+    match pat with
+    | .var _ name => do
+      let noCap :=
+        isNoCapTerm ctx.prog (ctx.locals.map (fun b => b.isCap)) valTerm
+      let valSem <-
+        if isCap || !noCap then .ok (.neu (.var ctx.lvl))
+        else ctx.evalTerm pat.loc valTerm
+      let ctx' := ctx.pushLocal name .many valTy valSem isCap
+      .ok {
+        ctx := ctx'
+        wrap := fun body => .letIn .many valTyTerm valTerm body
+      }
+    | .tuple loc pats => do
+      if isCap then
+        .error (FunError.elabError loc "cannot destructure capability type")
+      else
+        match baseOfVal valTy with
+        | .ok (.tupleTy _ _ fields) =>
+          if fields.length != pats.length then
+            let msg :=
+              s!"pattern arity mismatch: expected {fields.length} " ++
+              s!"element(s), got {pats.length}"
+            .error (FunError.elabError loc msg)
+          else
+            let noCap :=
+              isNoCapTerm ctx.prog (ctx.locals.map (fun b => b.isCap)) valTerm
+            let valSem <-
+              if noCap then ctx.evalTerm loc valTerm
+              else .ok (.neu (.var ctx.lvl))
+            let pLvl := ctx.lvl
+            let ctx0 := ctx.pushLocal "" .many valTy valSem false
+            let sub <- bindTupleSubPats ctx0 pLvl valTy 0 pats
+            .ok {
+              ctx := sub.ctx
+              wrap := fun body => .letIn .many valTyTerm valTerm (sub.wrap body)
+            }
+        | _ =>
+          let msg :=
+            s!"cannot destructure non-tuple type `{ctx.formatVal valTy}`"
+          .error (FunError.elabError loc msg)
+  termination_by (sizeOf pat, (0 : Nat))
+
+  private def bindTupleSubPats (ctx : ElabCtx) (pLvl : Nat) (tupleTy : Val)
+      (idx : Nat) (pats : List SPat) : Except FunError LetHeaderRes :=
+    match pats with
+    | [] => .ok { ctx, wrap := id }
+    | p :: rest => do
+      let pIx := ctx.lvl - pLvl - 1
+      let projRes <- elabTupleProj ctx p.loc (.var pIx) tupleTy idx
+      let projTyTerm <- ctx.quoteVal p.loc ctx.lvl projRes.ty
+      let head <- bindPat ctx p projRes.term projTyTerm projRes.ty false
+      let tail <- bindTupleSubPats head.ctx pLvl tupleTy (idx + 1) rest
+      .ok {
+        ctx := tail.ctx
+        wrap := fun body => head.wrap (tail.wrap body)
+      }
+  termination_by (sizeOf pats, (0 : Nat))
+end
 
 private def elabCheckedBinAt (ctx : ElabCtx) (loc : Loc) (op : BinOp)
     (ty : IntType) (cl cr : Term) : Except FunError Term :=
@@ -686,6 +1251,31 @@ mutual
   private def infer (ctx : ElabCtx) (expr : SExpr) :
       Except FunError InferRes :=
     match expr with
+    | .typeLit loc ty =>
+      if !ctx.inType then
+        let msg := "cannot use type as a runtime value"
+        .error (FunError.elabError loc msg)
+      else
+        elabTypeExpr ctx ty
+    | .tupleLit loc elems =>
+      if ctx.inType then
+        match hElems : elems with
+        | [] =>
+          .error (FunError.elabError loc "tuple requires at least 2 elements")
+        | e0 :: tail =>
+          have _hSize :
+              sizeOf (e0 :: tail) < sizeOf (SExpr.tupleLit loc elems) := by
+            subst hElems; simp; omega
+          match infer ctx e0 with
+          | .ok r0 =>
+            match ctx.convVal e0.loc (.space 1) r0.ty (.space 0) with
+            | .ok true => do
+              let tyTerm <- inferTupleTypeFromExprs ctx loc (e0 :: tail)
+              .ok { term := tyTerm, ty := .space 0 }
+            | _ => inferTupleLit ctx loc (e0 :: tail)
+          | .error _ => inferTupleLit ctx loc (e0 :: tail)
+      else
+        inferTupleLit ctx loc elems
     | .num loc _ =>
       .error (bareIntLitErr loc)
     | .boolLit _ b =>
@@ -729,17 +1319,17 @@ mutual
                 .error (FunError.elabError cond.loc msg)
               else do
                 let condVal <- ctx.evalTerm cond.loc cCond
-                let sndCl : Closure := {
+                let predCl : Closure := {
                   env := [condVal]
                   body := .isTrue (.var 1)
                 }
-                let retVal : Val := .sigma .many .zero .unitTy sndCl
-                let motive <- ctx.quoteVal loc (ctx.lvl + 1) retVal
-                let thenTerm : Term := .pair .many .zero .unitLit (.var 0)
+                let retVal : Val := .refineTy .unitTy predCl
+                let motive <- quoteFixedMotive ctx loc .boolTy retVal
+                let thenTerm : Term := .refineMk .unitLit (.var 0)
                 let elseCtx := pushBoolPath ctx cCond condVal true
                 let cTrapElse <- check elseCtx target trapTyVal
                 let neverMotive <-
-                  elseCtx.quoteVal loc (elseCtx.lvl + 1) retVal
+                  quoteFixedMotive elseCtx loc .neverTy retVal
                 let abortTerm :=
                   Term.trapAbort .contractViolation cTrapElse
                 let elseTerm : Term := .neverRec neverMotive abortTerm
@@ -756,18 +1346,7 @@ mutual
             .error (FunError.elabError loc msg)
     | .proj loc target idx => do
       let res <- infer ctx target
-      if idx != 0 then
-        let msg := s!"invalid projection `.{idx}`; only `.0` is supported"
-        .error (FunError.elabError loc msg)
-      else
-        match res.ty with
-        | .sigma .many .zero fstTy _ =>
-          .ok { term := .fst .many .zero res.term, ty := fstTy }
-        | _ =>
-          let msg :=
-            s!"cannot project `.0` from non-refined type " ++
-            s!"`{ctx.formatVal res.ty}`"
-          .error (FunError.elabError loc msg)
+      elabTupleProj ctx loc res.term res.ty idx
     | .var loc name =>
       lookupVarType ctx loc name
     | .not _ e => do
@@ -854,13 +1433,10 @@ mutual
             term := .boolRec motive cCond thenRes.term cElse
             ty := thenRes.ty
           }
-    | .letIn _ name ty val body => do
-      let hdr <- elabLetHeader ctx name ty val
+    | .letIn _ pat ty val body => do
+      let hdr <- elabLetHeader ctx pat ty val
       let bodyRes <- infer hdr.ctx body
-      .ok {
-        term := .letIn .many hdr.tyTerm hdr.valTerm bodyRes.term
-        ty := bodyRes.ty
-      }
+      .ok { term := hdr.wrap bodyRes.term, ty := bodyRes.ty }
     | .call loc name args =>
       match preludeBinOp name with
       | some binOp =>
@@ -881,7 +1457,32 @@ mutual
           let msg := s!"unknown or forward-referenced function `{name}`"
           .error (FunError.elabError loc msg)
         | some fnMeta => do
-          if ctx.inType && fnMeta.hasCap then
+          if fnMeta.isType then
+            if !ctx.inType then
+              let msg := s!"cannot use type `{name}` as a runtime value"
+              .error (FunError.elabError loc msg)
+            else if fnMeta.paramKinds.isEmpty then
+              let msg :=
+                s!"type `{name}` takes 0 argument(s), got {args.length}"
+              .error (FunError.elabError loc msg)
+            else
+              let expectedArgs := fnMeta.explicitArgCount
+              if args.length != expectedArgs then
+                let msg :=
+                  s!"type `{name}` expects {expectedArgs} " ++
+                  s!"argument(s), got {args.length}"
+                .error (FunError.elabError loc msg)
+              else
+                match ctx.prog.defs[fnMeta.id]? with
+                | none =>
+                  .error (FunError.elabError loc "internal missing type def")
+                | some tyDef => do
+                  let argsRes <-
+                    checkUserCallArgs ctx loc name args fnMeta.paramKinds
+                      tyDef.params [] []
+                  let term := appSpine (.defRef fnMeta.id) argsRes.args
+                  .ok { term, ty := .space 0 }
+          else if ctx.inType && fnMeta.hasCap then
             let msg :=
               s!"cannot call capability function `{name}` " ++
               "in type or `comptime` position"
@@ -938,29 +1539,32 @@ mutual
         term := .neverRec motive firstRes.term
         ty := restRes.ty
       }
-    | .sigma .many .zero .unitTy sndCl => do
-      let firstVal <- ctx.evalTerm first.loc firstRes.term
-      let pairTyTerm <- ctx.quoteVal first.loc ctx.lvl firstRes.ty
-      let ctx1 := ctx.pushLocal "" .many firstRes.ty firstVal false
-      let fstV <-
-        match fstVal .many .zero firstVal with
-        | .ok v => .ok v
-        | .error e => .error (FunError.elabError first.loc (toString e))
-      let sndTy <- ctx1.applyCl first.loc sndCl fstV
-      let proofTyTerm <- ctx1.quoteVal first.loc ctx1.lvl sndTy
-      let proofVal <-
-        match sndVal .many .zero firstVal with
-        | .ok v => .ok v
-        | .error e => .error (FunError.elabError first.loc (toString e))
-      let ctx2 := ctx1.pushLocal "" .zero sndTy proofVal false
-      let restRes <- finishRest ctx2
-      let motive <- ctx2.quoteVal loc (ctx2.lvl + 1) restRes.ty
-      let unitRecTerm :=
-        Term.unitRec motive (.fst .many .zero (.var 1)) restRes.term
-      let innerLet :=
-        Term.letIn .zero proofTyTerm (.snd .many .zero (.var 0)) unitRecTerm
-      let outerLet := Term.letIn .many pairTyTerm firstRes.term innerLet
-      .ok { term := outerLet, ty := restRes.ty }
+    | .refineTy _ _ =>
+      match baseOfVal firstRes.ty with
+      | .ok .unitTy => do
+        let firstVal <- ctx.evalTerm first.loc firstRes.term
+        let refTyTerm <- quoteFixedProp ctx first.loc firstRes.ty
+        let ctx1 := ctx.pushLocal "" .many firstRes.ty firstVal false
+        let proofTy <-
+          match predOfVal defaultFuel ctx.prog firstRes.ty
+              (unrefineVal firstVal) with
+          | .ok p => .ok p
+          | .error e => .error (FunError.elabError first.loc (toString e))
+        let proofTyTerm <- quoteFixedProp ctx1 first.loc proofTy
+        let ctx2 := ctx1.pushLocal "" .zero proofTy .trueIntro false
+        let restRes <- finishRest ctx2
+        let motive <- quoteFixedMotive ctx2 loc .unitTy restRes.ty
+        let unitRecTerm :=
+          Term.unitRec motive (.unrefine (.var 1)) restRes.term
+        let innerLet :=
+          Term.letIn .zero proofTyTerm (.proofOf (.var 0)) unitRecTerm
+        let outerLet := Term.letIn .many refTyTerm firstRes.term innerLet
+        .ok { term := outerLet, ty := restRes.ty }
+      | _ =>
+        let msg :=
+          s!"expected `unit`, `(unit, where ...)`, or `never` before `;`, " ++
+          s!"got `{ctx.formatVal firstRes.ty}`"
+        .error (FunError.elabError first.loc msg)
     | _ =>
       let msg :=
         s!"expected `unit`, `(unit, where ...)`, or `never` before `;`, " ++
@@ -968,11 +1572,28 @@ mutual
       .error (FunError.elabError first.loc msg)
   termination_by (sizeOf first + sizeOf rest, (0 : Nat))
 
+  private def elabRefinePreds (ctx : ElabCtx) (preds : List SExpr) :
+      Except FunError (List Term) :=
+    match preds with
+    | [] => .ok []
+    | p :: rest => do
+      let predTerm <- check ctx p .boolTy
+      let capMask := ctx.locals.map (fun b => b.isCap)
+      if !isNoCapTerm ctx.prog capMask predTerm then
+        let msg := "refinement predicate cannot use capabilities"
+        .error (FunError.elabError p.loc msg)
+      else do
+        let predVal <- ctx.evalTerm p.loc predTerm
+        let ctx' := ctx.pushParam "" .zero (.isTrue predVal) false
+        let restTerms <- elabRefinePreds ctx' rest
+        .ok ((.isTrue predTerm) :: restTerms)
+  termination_by (sizeOf preds, (0 : Nat))
+
   private def elabTypeExpr (ctx : ElabCtx) (tyExpr : SType) :
       Except FunError InferRes :=
     match tyExpr with
     | .expr e => infer { ctx with inType := true } e
-    | .refine _ binder base pred => do
+    | .refine _ binder base preds => do
       let baseRes <- elabTypeExpr ctx base
       let isSpace0 <- ctx.convVal base.loc (.space 1) baseRes.ty (.space 0)
       if !isSpace0 then
@@ -990,17 +1611,406 @@ mutual
         let pureCtx := { ctx with inType := true }
         let predCtx :=
           pureCtx.pushParam (binder.getD "") .many baseVal false
-        let predTerm <- check predCtx pred .boolTy
-        let capMask := predCtx.locals.map (fun b => b.isCap)
-        if !isNoCapTerm ctx.prog capMask predTerm then
-          let msg := "refinement predicate cannot use capabilities"
-          .error (FunError.elabError pred.loc msg)
-        else
-          .ok {
-            term := .sigma .many .zero baseRes.term (.isTrue predTerm)
-            ty := .space 0
-          }
+        let predTerms <- elabRefinePreds predCtx preds
+        .ok {
+          term := .refineTy baseRes.term (foldPropAnd predTerms)
+          ty := .space 0
+        }
+    | .tuple loc items => do
+      let pureCtx := { ctx with inType := true }
+      let fieldInfos <- elabTupleFields pureCtx items []
+      let tupleTyTerm := Term.tupleTy (fieldInfos.map (fun info => info.term))
+      if !hasMoreWhere items then
+        .ok { term := tupleTyTerm, ty := .space 0 }
+      else
+        let tupleTyVal <- pureCtx.evalTerm loc tupleTyTerm
+        let pLvl := pureCtx.lvl
+        let ctx1 := pureCtx.pushParam "" .many tupleTyVal false
+        let tuplePredVal <-
+          match predOfVal defaultFuel ctx1.prog tupleTyVal
+              (.neu (.var pLvl)) with
+          | .ok p => .ok p
+          | .error e => .error (FunError.elabError loc (toString e))
+        let hasProof := !(tuplePredVal matches .propTrue)
+        let (ctx2, proofLvlOpt, proofTyTermOpt) <-
+          if hasProof then do
+            let pt <- ctx1.quoteVal loc ctx1.lvl tuplePredVal
+            let pLvl2 := ctx1.lvl
+            let c2 := ctx1.pushParam "" .zero tuplePredVal false
+            .ok (c2, some pLvl2, some pt)
+          else
+            .ok (ctx1, none, none)
+        let predBody <- elabTupleWhereItems ctx2 loc fieldInfos.length pLvl
+          proofLvlOpt fieldInfos 0 pureCtx.valEnv items
+        let pred :=
+          match proofTyTermOpt with
+          | some pt => Term.letIn .zero pt (.proofOf (.var 0)) predBody
+          | none => predBody
+        .ok { term := .refineTy tupleTyTerm pred, ty := .space 0 }
   termination_by (sizeOf tyExpr, (0 : Nat))
+
+  private def elabTupleFields (ctx : ElabCtx) (items : List STupleItem)
+      (seen : List String) : Except FunError (List ElabFieldInfo) :=
+    match items with
+    | [] => .ok []
+    | .whereClause _ _ :: rest => elabTupleFields ctx rest seen
+    | .field fLoc nameOpt fTyExpr :: rest => do
+      let seen' <-
+        match nameOpt with
+        | some name =>
+          if seen.contains name then
+            let msg := s!"duplicate field name `{name}` in tuple type"
+            .error (FunError.elabError fLoc msg)
+          else
+            .ok (name :: seen)
+        | none => .ok seen
+      let res <- elabTypeExpr ctx fTyExpr
+      let isSpace0 <- ctx.convVal fTyExpr.loc (.space 1) res.ty (.space 0)
+      if !isSpace0 then
+        let isCap <- ctx.convVal fTyExpr.loc (.space 1) res.ty .cap
+        if isCap then
+          let msg := "tuple field cannot have capability type"
+          .error (FunError.elabError fTyExpr.loc msg)
+        else
+          let msg :=
+            s!"expected type in `Type`, got value of type " ++
+            s!"`{ctx.formatVal res.ty}`"
+          .error (FunError.elabError fTyExpr.loc msg)
+      else do
+        let fTyVal <- ctx.evalTerm fTyExpr.loc res.term
+        let baseF <-
+          match baseOfVal fTyVal with
+          | .ok b => .ok b
+          | .error e => .error (FunError.elabError fTyExpr.loc (toString e))
+        let ctx' := ctx.pushParam (nameOpt.getD "") .many baseF false
+        let restInfos <- elabTupleFields ctx' rest seen'
+        let info : ElabFieldInfo :=
+          { name := nameOpt, term := res.term, ty := fTyVal, base := baseF }
+        .ok (info :: restInfos)
+  termination_by (sizeOf items, (0 : Nat))
+
+  private def elabTupleWhereItems (ctx : ElabCtx) (loc : Loc) (arity : Nat)
+      (pLvl : Nat) (proofLvlOpt : Option Nat)
+      (fieldInfos : List ElabFieldInfo) (fieldIdx : Nat)
+      (projEnv : List Val) (items : List STupleItem) :
+      Except FunError Term :=
+    match items with
+    | [] => .ok .propTrue
+    | .field _ nameOpt _ :: rest =>
+      match fieldInfos with
+      | [] => .error (FunError.elabError loc "internal tuple field mismatch")
+      | info :: fRest =>
+        let projVal := Val.neu (.tupleProj fieldIdx arity (.var pLvl))
+        let projEnv' := projVal :: projEnv
+        match nameOpt with
+        | none =>
+          elabTupleWhereItems ctx loc arity pLvl proofLvlOpt fRest
+            (fieldIdx + 1) projEnv' rest
+        | some name => do
+          let fTyVal <- ctx.evalInEnv loc projEnv info.term
+          let fTyTerm <- ctx.quoteVal loc ctx.lvl fTyVal
+          let baseF <-
+            match baseOfVal fTyVal with
+            | .ok b => .ok b
+            | .error e => .error (FunError.elabError loc (toString e))
+          let pIx := ctx.lvl - pLvl - 1
+          let projTerm := Term.tupleProj fieldIdx arity (.var pIx)
+          let isBase <- ctx.convVal loc (.space 0) fTyVal baseF
+          let valTerm <-
+            if isBase then
+              .ok projTerm
+            else
+              match predOfVal defaultFuel ctx.prog fTyVal projVal with
+              | .error e => .error (FunError.elabError loc (toString e))
+              | .ok .propTrue => .ok (.refineMk projTerm .trueIntro)
+              | .ok fPred => do
+                let fPredTerm <- quoteFixedProp ctx loc fPred
+                match proofLvlOpt with
+                | some proofLvl =>
+                  let proofIx := ctx.lvl - proofLvl - 1
+                  .ok (.refineMk projTerm
+                    (.propWeaken (.var proofIx) fPredTerm))
+                | none =>
+                  .error (FunError.elabError loc "internal missing tuple proof")
+          let valSem <- ctx.evalTerm loc valTerm
+          let ctx' := ctx.pushLocal name .many fTyVal valSem false
+          let restTerm <- elabTupleWhereItems ctx' loc arity pLvl proofLvlOpt
+            fRest (fieldIdx + 1) projEnv' rest
+          .ok (.letIn .many fTyTerm valTerm restTerm)
+    | .whereClause _ predExpr :: rest => do
+      let predTerm <- check ctx predExpr .boolTy
+      let capMask := ctx.locals.map (fun b => b.isCap)
+      if !isNoCapTerm ctx.prog capMask predTerm then
+        let msg := "refinement predicate cannot use capabilities"
+        .error (FunError.elabError predExpr.loc msg)
+      else if !hasMoreWhere rest then
+        .ok (.isTrue predTerm)
+      else do
+        let predVal <- ctx.evalTerm predExpr.loc predTerm
+        let ctx' := ctx.pushParam "" .zero (.isTrue predVal) false
+        let restTerm <- elabTupleWhereItems ctx' loc arity pLvl proofLvlOpt
+          fieldInfos fieldIdx projEnv rest
+        .ok (.propAnd (.isTrue predTerm) restTerm)
+  termination_by (sizeOf items, (0 : Nat))
+
+  private def inferTupleTypeFromExprsAux (ctx : ElabCtx) (elems : List SExpr) :
+      Except FunError (List Term) :=
+    match elems with
+    | [] => .ok []
+    | e :: rest => do
+      let term <- check ctx e (.space 0)
+      let tyVal <- ctx.evalTerm e.loc term
+      let baseF <-
+        match baseOfVal tyVal with
+        | .ok b => .ok b
+        | .error err => .error (FunError.elabError e.loc (toString err))
+      let ctx' := ctx.pushParam "" .many baseF false
+      let restTerms <- inferTupleTypeFromExprsAux ctx' rest
+      .ok (term :: restTerms)
+  termination_by (sizeOf elems, (0 : Nat))
+
+  private def inferTupleTypeFromExprs (ctx : ElabCtx) (loc : Loc)
+      (elems : List SExpr) : Except FunError Term :=
+    if elems.length < 2 then
+      .error (FunError.elabError loc "tuple type requires at least 2 fields")
+    else do
+      let fs <- inferTupleTypeFromExprsAux ctx elems
+      .ok (.tupleTy fs)
+  termination_by (sizeOf elems, (1 : Nat))
+
+  private def inferTupleElemsAux (ctx : ElabCtx) (elems : List SExpr) :
+      Except FunError (List (Prod Term Val)) :=
+    match elems with
+    | [] => .ok []
+    | e :: rest => do
+      let res <- infer ctx e
+      if isCapVal res.ty then
+        let msg := "tuple element cannot have capability type"
+        .error (FunError.elabError e.loc msg)
+      else
+        match valSortIsSpace0 defaultFuel ctx.prog ctx.tyEnv res.ty with
+        | .ok true => do
+          let tail <- inferTupleElemsAux ctx rest
+          .ok ((res.term, res.ty) :: tail)
+        | .ok false =>
+          let msg :=
+            s!"expected type in `Type` for tuple element, " ++
+            s!"got `{ctx.formatVal res.ty}`"
+          .error (FunError.elabError e.loc msg)
+        | .error err => .error (FunError.elabError e.loc (toString err))
+  termination_by (sizeOf elems, (0 : Nat))
+
+  private def inferTupleLit (ctx : ElabCtx) (loc : Loc)
+      (elems : List SExpr) : Except FunError InferRes :=
+    if elems.length < 2 then
+      let msg := "tuple literal requires at least 2 elements"
+      .error (FunError.elabError loc msg)
+    else do
+      let inferred <- inferTupleElemsAux ctx elems
+      let fieldTerms <- inferred.mapIdxM fun idx (_, ty) => do
+        let qt <- ctx.quoteVal loc ctx.lvl ty
+        .ok (shiftTerm idx 0 qt)
+      let tupleTyTerm := Term.tupleTy fieldTerms
+      let tupleTyVal <- ctx.evalTerm loc tupleTyTerm
+      let hasRefined <- inferred.anyM fun (_, ty) => do
+        match predOfVal defaultFuel ctx.prog ty (.neu (.var ctx.lvl)) with
+        | .ok .propTrue => .ok false
+        | .ok _ => .ok true
+        | .error err => .error (FunError.elabError loc (toString err))
+      if !hasRefined then
+        let terms := inferred.map (fun p => p.1)
+        .ok { term := .tupleLit terms, ty := tupleTyVal }
+      else
+        let allVars := inferred.all fun (t, _) => t matches .var _
+        if allVars then do
+          let mut unrefs : List Term := []
+          let mut proofs : List Term := []
+          for (t, ty) in inferred do
+            let vVal <- ctx.evalTerm loc t
+            let p <-
+              match predOfVal defaultFuel ctx.prog ty (unrefineVal vVal) with
+              | .ok p => .ok p
+              | .error err => .error (FunError.elabError loc (toString err))
+            if p matches .propTrue then
+              unrefs := unrefs ++ [t]
+            else
+              unrefs := unrefs ++ [.unrefine t]
+              match t with
+              | .var ix => proofs := proofs ++ [.proofOf (.var ix)]
+              | _ => .error (FunError.elabError loc "internal expected var")
+          let proof := foldPropAndIntro proofs
+          .ok { term := .refineMk (.tupleLit unrefs) proof, ty := tupleTyVal }
+        else do
+          let ctxCapMask := ctx.locals.map (fun b => b.isCap)
+          let mut ctxCurr := ctx
+          let mut bindings : List (Prod Term Term) := []
+          let mut elemTypes : List Val := []
+          for (t, ty) in inferred do
+            let tyTerm <- ctxCurr.quoteVal loc ctxCurr.lvl ty
+            let noCap := isNoCapTerm ctx.prog ctxCapMask t
+            let valSem <-
+              if noCap then ctx.evalTerm loc t
+              else .ok (.neu (.var ctxCurr.lvl))
+            let shifted := shiftTerm bindings.length 0 t
+            bindings := bindings ++ [(tyTerm, shifted)]
+            elemTypes := elemTypes ++ [ty]
+            ctxCurr := ctxCurr.pushLocal "" .many ty valSem false
+          let total := inferred.length
+          let mut unrefs : List Term := []
+          let mut proofs : List Term := []
+          for (idx, ty) in elemTypes.mapIdx (fun i t => (i, t)) do
+            let ix := total - 1 - idx
+            let varLvl := ctx.lvl + idx
+            let p <-
+              match predOfVal defaultFuel ctxCurr.prog ty
+                  (.neu (.var varLvl)) with
+              | .ok p => .ok p
+              | .error err => .error (FunError.elabError loc (toString err))
+            if p matches .propTrue then
+              unrefs := unrefs ++ [.var ix]
+            else
+              unrefs := unrefs ++ [.unrefine (.var ix)]
+              proofs := proofs ++ [.proofOf (.var ix)]
+          let inner :=
+            Term.refineMk (.tupleLit unrefs) (foldPropAndIntro proofs)
+          let wrapped := bindings.foldr
+            (fun (tyTerm, valTerm) acc => .letIn .many tyTerm valTerm acc)
+            inner
+          .ok { term := wrapped, ty := tupleTyVal }
+  termination_by (sizeOf elems, (1 : Nat))
+
+  private def checkTupleElemsAux (ctx : ElabCtx) (loc : Loc) (env : List Val)
+      (fields : List Term) (elems : List SExpr) :
+      Except FunError (List CheckedTupleElem) :=
+    match fields, elems with
+    | [], [] => .ok []
+    | f :: fRest, e :: eRest => do
+      let fTy <- ctx.evalInEnv e.loc env f
+      let baseF <-
+        match baseOfVal fTy with
+        | .ok b => .ok b
+        | .error err => .error (FunError.elabError e.loc (toString err))
+      let (keepTerm, keepTy) <-
+        if isCheckingExpr e then do
+          let c <- check ctx e fTy
+          .ok (c, fTy)
+        else do
+          let res <- infer ctx e
+          let c <- coerceToExpected ctx e.loc res.term res.ty fTy
+          let fIsBase <- ctx.convVal e.loc (.space 0) fTy baseF
+          if fIsBase then .ok (res.term, res.ty)
+          else .ok (c, fTy)
+      let eVal <- ctx.evalTerm e.loc keepTerm
+      let tyIsBase <- ctx.convVal e.loc (.space 0) keepTy baseF
+      let env' := (unrefineVal eVal) :: env
+      let tail <- checkTupleElemsAux ctx loc env' fRest eRest
+      let info : CheckedTupleElem :=
+        { term := keepTerm, ty := keepTy, val := eVal,
+          baseTy := baseF, tyIsBase }
+      .ok (info :: tail)
+    | _, _ => .error (FunError.elabError loc "internal tuple arity mismatch")
+  termination_by (sizeOf elems, (0 : Nat))
+
+  private def checkTupleLit (ctx : ElabCtx) (loc : Loc)
+      (elems : List SExpr) (expected : Val) : Except FunError Term := do
+    if ctx.inType then
+      let isSpace0 <- ctx.convVal loc (.space 1) expected (.space 0)
+      if isSpace0 then
+        inferTupleTypeFromExprs ctx loc elems
+      else
+        checkTupleLitValue ctx loc elems expected
+    else
+      checkTupleLitValue ctx loc elems expected
+  termination_by (sizeOf elems, (2 : Nat))
+
+  private def checkTupleLitValue (ctx : ElabCtx) (loc : Loc)
+      (elems : List SExpr) (expected : Val) : Except FunError Term := do
+    let baseExp <-
+      match baseOfVal expected with
+      | .ok b => .ok b
+      | .error _ =>
+        let msg :=
+          s!"type mismatch: expected `{ctx.formatVal expected}`, " ++
+          "got tuple literal"
+        .error (FunError.elabError loc msg)
+    match baseExp with
+    | .tupleTy _ env fields =>
+      if fields.length != elems.length then
+        let msg :=
+          s!"tuple arity mismatch: expected {fields.length} " ++
+          s!"element(s), got {elems.length}"
+        .error (FunError.elabError loc msg)
+      else do
+        let checked <- checkTupleElemsAux ctx loc env fields elems
+        let elemVals := checked.map fun c => unrefineVal c.val
+        let predTarget <-
+          match predOfVal defaultFuel ctx.prog expected
+              (.tupleLit elemVals) with
+          | .ok p => .ok p
+          | .error err => .error (FunError.elabError loc (toString err))
+        let trivial <-
+          match clauseSubset defaultFuel ctx.prog ctx.tyEnv .propTrue
+              predTarget with
+          | .ok b => .ok b
+          | .error err => .error (FunError.elabError loc (toString err))
+        let allBase := checked.all (fun c => c.tyIsBase)
+        let baseElems := checked.map fun c =>
+          if c.tyIsBase then c.term else unrefineTerm c.term
+        if trivial then
+          if allBase then
+            .ok (.tupleLit baseElems)
+          else
+            .ok (.refineMk (.tupleLit baseElems) .trueIntro)
+        else
+          let allVars := checked.all (fun c => c.term matches .var _)
+          if allVars then do
+            let proof <-
+              match predTarget with
+              | .propTrue => .ok .trueIntro
+              | .isTrue tp => findProof ctx loc tp
+              | _ => findProofProp ctx loc predTarget predTarget
+            .ok (.refineMk (.tupleLit baseElems) proof)
+          else do
+            let ctxCapMask := ctx.locals.map (fun b => b.isCap)
+            let mut ctxCurr := ctx
+            let mut bindings : List (Prod Term Term) := []
+            let mut varVals : List Val := []
+            for c in checked do
+              let tyTerm <- ctxCurr.quoteVal loc ctxCurr.lvl c.ty
+              let noCap := isNoCapTerm ctx.prog ctxCapMask c.term
+              let valSem <-
+                if noCap then .ok c.val
+                else .ok (.neu (.var ctxCurr.lvl))
+              let shifted := shiftTerm bindings.length 0 c.term
+              bindings := bindings ++ [(tyTerm, shifted)]
+              varVals := varVals ++ [unrefineVal valSem]
+              ctxCurr := ctxCurr.pushLocal "" .many c.ty valSem false
+            let total := checked.length
+            let mut litElems : List Term := []
+            for (idx, c) in checked.mapIdx (fun i x => (i, x)) do
+              let ix := total - 1 - idx
+              if c.tyIsBase then litElems := litElems ++ [.var ix]
+              else litElems := litElems ++ [.unrefine (.var ix)]
+            let predTarget' <-
+              match predOfVal defaultFuel ctxCurr.prog expected
+                  (.tupleLit varVals) with
+              | .ok p => .ok p
+              | .error err => .error (FunError.elabError loc (toString err))
+            let proof <-
+              match predTarget' with
+              | .propTrue => .ok .trueIntro
+              | .isTrue tp => findProof ctxCurr loc tp
+              | _ => findProofProp ctxCurr loc predTarget' predTarget'
+            let inner := Term.refineMk (.tupleLit litElems) proof
+            .ok (bindings.foldr
+              (fun (tyTerm, valTerm) acc => .letIn .many tyTerm valTerm acc)
+              inner)
+    | _ =>
+      let msg :=
+        s!"type mismatch: expected `{ctx.formatVal expected}`, " ++
+        "got tuple literal"
+      .error (FunError.elabError loc msg)
+  termination_by (sizeOf elems, (1 : Nat))
 
   private def elabValueType (ctx : ElabCtx) (tyExpr : SType) (what : String) :
       Except FunError ValueTypeRes := do
@@ -1022,16 +2032,34 @@ mutual
         .error (FunError.elabError tyExpr.loc msg)
   termination_by (sizeOf tyExpr, (1 : Nat))
 
-  private def elabLetHeader (ctx : ElabCtx) (name : String)
-      (ty : SType) (val : SExpr) : Except FunError LetHeaderRes := do
-    have _hTy : 0 < sizeOf ty := by cases ty <;> simp <;> omega
-    have _hVal : 0 < sizeOf val := by cases val <;> simp <;> omega
-    let letTy <- elabValueType ctx ty "`let` type annotation"
-    let cVal <- check ctx val letTy.ty
-    let valSem <- ctx.evalTerm val.loc cVal
-    let ctx' := ctx.pushLocal name .many letTy.ty valSem letTy.isCap
-    .ok { ctx := ctx', tyTerm := letTy.term, valTerm := cVal }
-  termination_by (sizeOf ty + sizeOf val, (0 : Nat))
+  private def elabLetHeader (ctx : ElabCtx) (pat : SPat)
+      (tyOpt : Option SType) (val : SExpr) : Except FunError LetHeaderRes := do
+    checkDupPatNames pat
+    match tyOpt with
+    | some ty =>
+      have _hTy : 0 < sizeOf ty := by cases ty <;> simp <;> omega
+      have _hVal : 0 < sizeOf val := by cases val <;> simp <;> omega
+      let letTy <- elabValueType ctx ty "`let` type annotation"
+      let cVal <- check ctx val letTy.ty
+      bindPat ctx pat cVal letTy.term letTy.ty letTy.isCap
+    | none =>
+      have _hVal : 0 < sizeOf val := by cases val <;> simp <;> omega
+      let valRes <- infer ctx val
+      let isCap := isCapVal valRes.ty
+      let _ <-
+        if isCap then .ok ()
+        else
+          match valSortIsSpace0 defaultFuel ctx.prog ctx.tyEnv valRes.ty with
+          | .ok true => .ok ()
+          | .ok false =>
+            let msg :=
+              s!"invalid `let` value type `{ctx.formatVal valRes.ty}`; " ++
+              "expected type in `Type` or `Trap`"
+            .error (FunError.elabError val.loc msg)
+          | .error e => .error (FunError.elabError val.loc (toString e))
+      let tyTerm <- ctx.quoteVal val.loc ctx.lvl valRes.ty
+      bindPat ctx pat valRes.term tyTerm valRes.ty isCap
+  termination_by (sizeOf tyOpt + sizeOf val, (0 : Nat))
 
   private def elabIntPair (ctx : ElabCtx) (loc : Loc) (l r : SExpr) :
       Except FunError IntPairRes :=
@@ -1090,10 +2118,10 @@ mutual
     | .seq loc first rest => do
       let res <- elabSeq ctx loc first rest (some expected)
       .ok res.term
-    | .letIn _ name ty val body => do
-      let hdr <- elabLetHeader ctx name ty val
+    | .letIn _ pat ty val body => do
+      let hdr <- elabLetHeader ctx pat ty val
       let cBody <- check hdr.ctx body expected
-      .ok (.letIn .many hdr.tyTerm hdr.valTerm cBody)
+      .ok (hdr.wrap cBody)
     | .ifExpr loc cond thenBranch elseBranch => do
       rejectCapIfType loc expected
       let cCond <- check ctx cond .boolTy
@@ -1112,9 +2140,9 @@ mutual
         | none =>
           let msg := s!"integer literal {n} out of range for {ty.name}"
           .error (FunError.elabError loc msg)
-      | .sigma .many .zero fstTy sndCl => do
-        let cVal <- check ctx (.num loc n) fstTy
-        packRefinement ctx loc cVal sndCl
+      | .refineTy innerTy _ => do
+        let cVal <- check ctx (.num loc n) innerTy
+        packRefinement ctx loc cVal expected
       | _ =>
         let msg :=
           s!"type mismatch: expected `{ctx.formatVal expected}`, " ++
@@ -1127,9 +2155,9 @@ mutual
           let cl <- check ctx l (.intTy ty)
           let cr <- check ctx r (.intTy ty)
           elabCheckedBinAt ctx loc op ty cl cr
-        | .sigma .many .zero fstTy sndCl => do
-          let cVal <- check ctx (.bin loc op l r) fstTy
-          packRefinement ctx loc cVal sndCl
+        | .refineTy innerTy _ => do
+          let cVal <- check ctx (.bin loc op l r) innerTy
+          packRefinement ctx loc cVal expected
         | _ => do
           let res <- infer ctx (.bin loc op l r)
           coerceToExpected ctx loc res.term res.ty expected
@@ -1150,15 +2178,17 @@ mutual
             let msg :=
               s!"function `{name}` expects 2 argument(s), got {args.length}"
             .error (FunError.elabError loc msg)
-        | .sigma .many .zero fstTy sndCl => do
-          let cVal <- check ctx (.call loc name args) fstTy
-          packRefinement ctx loc cVal sndCl
+        | .refineTy innerTy _ => do
+          let cVal <- check ctx (.call loc name args) innerTy
+          packRefinement ctx loc cVal expected
         | _ => do
           let res <- infer ctx (.call loc name args)
           coerceToExpected ctx loc res.term res.ty expected
       | none => do
         let res <- infer ctx (.call loc name args)
         coerceToExpected ctx loc res.term res.ty expected
+    | .tupleLit loc elems =>
+      checkTupleLit ctx loc elems expected
     | e => do
       let res <- infer ctx e
       coerceToExpected ctx e.loc res.term res.ty expected
@@ -1264,7 +2294,7 @@ private def checkParamsLoop (params : List SParam) (minRank : Nat)
       if rank < minRank then
         let msg :=
           s!"parameter `{name}` is out of order; " ++
-          "expected `comptime` -> value -> `where`"
+          "`comptime` parameters must appear first"
         .error (FunError.elabError loc msg)
       else if seen.contains name then
         .error (FunError.elabError loc s!"duplicate parameter name `{name}`")
@@ -1295,33 +2325,27 @@ private def checkParamsLoop (params : List SParam) (minRank : Nat)
           hasCap := acc.hasCap || tyRes.isCap
         }
         checkParamsLoop rest rank (name :: seen) acc'
-    | .contract loc pred =>
-      if rank < minRank then
-        let msg :=
-          "contract `where` is out of order; " ++
-          "expected `comptime` -> value -> `where`"
-        .error (FunError.elabError loc msg)
+    | .contract _ pred => do
+      let pureCtx := { acc.ctx with inType := true }
+      let predTerm <- check pureCtx pred .boolTy
+      let capMask := acc.ctx.locals.map (fun b => b.isCap)
+      if !isNoCapTerm acc.ctx.prog capMask predTerm then
+        let msg := "contract predicate cannot use capabilities"
+        .error (FunError.elabError pred.loc msg)
       else do
-        let pureCtx := { acc.ctx with inType := true }
-        let predTerm <- check pureCtx pred .boolTy
-        let capMask := acc.ctx.locals.map (fun b => b.isCap)
-        if !isNoCapTerm acc.ctx.prog capMask predTerm then
-          let msg := "contract predicate cannot use capabilities"
-          .error (FunError.elabError pred.loc msg)
-        else do
-          let predVal <- acc.ctx.evalTerm pred.loc predTerm
-          let ctx' := acc.ctx.pushParam "" .zero (.isTrue predVal) false
-          let cParam : CParam := { mult := .zero, ty := .isTrue predTerm }
-          let acc' : CheckedParams := {
-            ctx := ctx'
-            cParams := acc.cParams.push cParam
-            paramKinds := acc.paramKinds.push .contract
-            comptimeCount := acc.comptimeCount
-            pureValueCount := acc.pureValueCount
-            contractCount := acc.contractCount + 1
-            hasCap := acc.hasCap
-          }
-          checkParamsLoop rest rank seen acc'
+        let predVal <- acc.ctx.evalTerm pred.loc predTerm
+        let ctx' := acc.ctx.pushParam "" .zero (.isTrue predVal) false
+        let cParam : CParam := { mult := .zero, ty := .isTrue predTerm }
+        let acc' : CheckedParams := {
+          ctx := ctx'
+          cParams := acc.cParams.push cParam
+          paramKinds := acc.paramKinds.push .contract
+          comptimeCount := acc.comptimeCount
+          pureValueCount := acc.pureValueCount
+          contractCount := acc.contractCount + 1
+          hasCap := acc.hasCap
+        }
+        checkParamsLoop rest rank seen acc'
 
 private def checkParams (baseCtx : ElabCtx) (params : List SParam) :
     Except FunError CheckedParams :=
@@ -1343,8 +2367,8 @@ private def checkMainRetType (ctx : ElabCtx) (tyExpr : SType) :
   | .error _ =>
     .error (FunError.elabError tyExpr.loc errMsg)
   | .ok tyRes =>
-    match tyRes.val with
-    | .intTy _ => .ok tyRes
+    match baseOfVal tyRes.val with
+    | .ok (.intTy _) => .ok tyRes
     | _ => .error (FunError.elabError tyExpr.loc errMsg)
 
 private def checkFuncHeader (fn : SFunc) (seenNames : List String) :
@@ -1432,27 +2456,139 @@ private def elabSingleFunc (ctx : ElabCtx) (idx : Nat) (fn : SFunc)
     }
     .ok { cDef, funcMeta }
 
-private def elabFuncs (funcs : List SFunc) (idx : Nat) (ctx : ElabCtx)
+private def checkTypeAliasParamsLoop (params : List SParam)
+    (seen : List String) (acc : CheckedParams) :
+    Except FunError CheckedParams :=
+  match params with
+  | [] => .ok acc
+  | p :: rest => do
+    match p with
+    | .typed loc false name _ =>
+      let msg := s!"type alias parameter `{name}` must be `comptime`"
+      .error (FunError.elabError loc msg)
+    | .typed loc true name ty =>
+      if seen.contains name then
+        .error (FunError.elabError loc s!"duplicate parameter name `{name}`")
+      else do
+        let tyRes <- elabComptimeParamType acc.ctx ty
+        let ctx' := acc.ctx.pushParam name .zero tyRes.val false
+        let acc' : CheckedParams := {
+          ctx := ctx'
+          cParams := acc.cParams.push { mult := .zero, ty := tyRes.term }
+          paramKinds := acc.paramKinds.push .comptime
+          comptimeCount := acc.comptimeCount + 1
+          pureValueCount := acc.pureValueCount
+          contractCount := acc.contractCount
+          hasCap := false
+        }
+        checkTypeAliasParamsLoop rest (name :: seen) acc'
+    | .contract _ pred => do
+      let pureCtx := { acc.ctx with inType := true }
+      let predTerm <- check pureCtx pred .boolTy
+      let capMask := acc.ctx.locals.map (fun b => b.isCap)
+      if !isNoCapTerm acc.ctx.prog capMask predTerm then
+        let msg := "contract predicate cannot use capabilities"
+        .error (FunError.elabError pred.loc msg)
+      else do
+        let predVal <- acc.ctx.evalTerm pred.loc predTerm
+        let ctx' := acc.ctx.pushParam "" .zero (.isTrue predVal) false
+        let cParam : CParam := { mult := .zero, ty := .isTrue predTerm }
+        let acc' : CheckedParams := {
+          ctx := ctx'
+          cParams := acc.cParams.push cParam
+          paramKinds := acc.paramKinds.push .contract
+          comptimeCount := acc.comptimeCount
+          pureValueCount := acc.pureValueCount
+          contractCount := acc.contractCount + 1
+          hasCap := false
+        }
+        checkTypeAliasParamsLoop rest seen acc'
+
+private def checkTypeAliasParams (baseCtx : ElabCtx) (params : List SParam) :
+    Except FunError CheckedParams :=
+  let cleanCtx := { baseCtx with locals := [], lvl := 0, inType := true }
+  checkTypeAliasParamsLoop params [] {
+    ctx := cleanCtx
+    cParams := #[]
+    paramKinds := #[]
+    comptimeCount := 0
+    pureValueCount := 0
+    contractCount := 0
+    hasCap := false
+  }
+
+private def checkTypeAliasHeader (ta : STypeAlias) (seenNames : List String) :
+    Except FunError Unit :=
+  if ta.name == "main" then
+    let msg := "cannot declare `type` alias named `main`"
+    .error (FunError.elabError ta.loc msg)
+  else if seenNames.contains ta.name then
+    .error (FunError.elabError ta.loc s!"duplicate type name `{ta.name}`")
+  else if isPreludeFunc ta.name || (preludeTypeVal ta.name).isSome then
+    let msg := s!"cannot redefine built-in `{ta.name}`"
+    .error (FunError.elabError ta.loc msg)
+  else
+    .ok ()
+
+private def elabSingleTypeAlias (ctx : ElabCtx) (idx : Nat) (ta : STypeAlias)
+    (seenNames : List String) : Except FunError ElabFuncRes := do
+  checkTypeAliasHeader ta seenNames
+  let checked <- checkTypeAliasParams ctx ta.params
+  let body <- elabPureType checked.ctx ta.body
+  let cDef : CDef := {
+    name := ta.name
+    unfold := true
+    piKind := .pure
+    params := checked.cParams.toList
+    retTy := .space 0
+    body := body.term
+  }
+  let funcMeta : FuncMeta := {
+    name := ta.name
+    id := idx
+    paramKinds := checked.paramKinds.toList
+    hasCap := false
+    isType := true
+  }
+  .ok { cDef, funcMeta }
+
+private def elabDecls (decls : List SDecl) (idx : Nat) (ctx : ElabCtx)
     (seenNames : List String) : Except FunError CProgram :=
-  match funcs with
+  match decls with
   | [] =>
     let msg := "program must contain at least one function"
     .error (FunError.elabError Loc.start msg)
-  | [lastFn] => do
+  | [.typeAlias ta] =>
+    if ta.name == "main" then
+      let msg := "cannot declare `type` alias named `main`"
+      .error (FunError.elabError ta.loc msg)
+    else
+      let msg :=
+        s!"last top-level function must be `main`, found `type {ta.name}`"
+      .error (FunError.elabError ta.loc msg)
+  | [.func lastFn] => do
     let res <- elabSingleFunc ctx idx lastFn seenNames true
     .ok { ctx.prog with defs := ctx.prog.defs.push res.cDef, mainId := idx }
-  | fn :: rest => do
+  | .typeAlias ta :: rest => do
+    let res <- elabSingleTypeAlias ctx idx ta seenNames
+    let nextCtx : ElabCtx := {
+      ctx with
+      prog := { ctx.prog with defs := ctx.prog.defs.push res.cDef }
+      funcMeta := res.funcMeta :: ctx.funcMeta
+    }
+    elabDecls rest (idx + 1) nextCtx (ta.name :: seenNames)
+  | .func fn :: rest => do
     let res <- elabSingleFunc ctx idx fn seenNames false
     let nextCtx : ElabCtx := {
       ctx with
       prog := { ctx.prog with defs := ctx.prog.defs.push res.cDef }
       funcMeta := res.funcMeta :: ctx.funcMeta
     }
-    elabFuncs rest (idx + 1) nextCtx (fn.name :: seenNames)
+    elabDecls rest (idx + 1) nextCtx (fn.name :: seenNames)
 
 /-- Bidirectional elaborator producing Core TT `CProgram` with dependent
     `comptime` parameters, capability isolation, and NbE conversion. -/
 public def elaborateProgram (prog : SProgram) : Except FunError CProgram :=
-  elabFuncs prog.funcs 0 ElabCtx.empty []
+  elabDecls prog.decls 0 ElabCtx.empty []
 
 end Fun.Elab

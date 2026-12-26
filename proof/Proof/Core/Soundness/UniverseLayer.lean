@@ -15,6 +15,7 @@ noncomputable section
   Carrier := ULift.{v, u} A.Carrier
   valRel c x := A.valRel c x.down
   realized x := A.realized x.down
+  isProp := A.isProp
 
 public theorem IsSemBij.embedLeft.{u, v, w} {A1 : SemType.{u}}
     {A2 : SemType.{v}} {R : A1.Carrier → A2.Carrier → Prop}
@@ -27,6 +28,7 @@ public theorem IsSemBij.embedLeft.{u, v, w} {A1 : SemType.{u}}
   total x1 := h.total x1.down
   surj a2 := let ⟨a1, ha⟩ := h.surj a2; ⟨⟨a1⟩, ha⟩
   valRelIff x1 a2 ha := h.valRelIff x1.down a2 ha
+  isPropIff := h.isPropIff
 
 public theorem IsSemBij.embedRight.{u, v, w} {A1 : SemType.{u}}
     {A2 : SemType.{v}} {R : A1.Carrier → A2.Carrier → Prop}
@@ -39,6 +41,7 @@ public theorem IsSemBij.embedRight.{u, v, w} {A1 : SemType.{u}}
   total a1 := let ⟨a2, ha⟩ := h.total a1; ⟨⟨a2⟩, ha⟩
   surj x2 := h.surj x2.down
   valRelIff a1 x2 ha := h.valRelIff a1 x2.down ha
+  isPropIff := h.isPropIff
 
 public structure PropView.{u} (Self : Type (u + 1)) (el : Self → SemType.{u})
     (T : Self) : Type u where
@@ -52,17 +55,6 @@ public structure PiView.{u} (prog : CProgram) (Self : Type (u + 1))
   apply : (el T).Carrier → (a : (el dom).Carrier) → (el (cod a)).Carrier
   bijPi : IsSemBij (el T) (SemType.pi prog (el dom) (fun a => el (cod a)))
     (fun f g => ∀ a, apply f a = g.val a)
-
-public structure SigmaView.{u} (Self : Type (u + 1)) (el : Self → SemType.{u})
-    (T : Self) : Type (u + 1) where
-  m1       : Mult
-  m2       : Mult
-  fstTy    : Self
-  sndTy    : (el fstTy).Carrier → Self
-  toPair   : (el T).Carrier → (a : (el fstTy).Carrier) × (el (sndTy a)).Carrier
-  bijSigma : IsSemBij (el T)
-    (SemType.sigma m1 m2 (el fstTy) (fun a => el (sndTy a)))
-    (fun x p => toPair x = p)
 
 public structure LiftView.{u} (Self : Type (u + 1)) (el : Self → SemType.{u})
     (T : Self) : Type (u + 1) where
@@ -78,7 +70,6 @@ public structure SemLayer.{u} (prog : CProgram) : Type (u + 2) where
   ValEq   : (T1 T2 : Code) → (el T1).Carrier → (el T2).Carrier → Prop
   asProp  : (T : Code) → Option (PropView Code el T)
   asPi    : (T : Code) → Option (PiView prog Code el T)
-  asSigma : (T : Code) → Option (SigmaView Code el T)
   asLift  : (T : Code) → Option (LiftView Code el T)
   refl    : ∀ T, EqT T T
   reflV   : ∀ T x, ValEq T T x x
@@ -94,8 +85,6 @@ public structure SemLayer.{u} (prog : CProgram) : Type (u + 2) where
   tag_prop  : ∀ {T} (p : PropView Code el T), asProp T = some p → viewTag T = 1
   tag_pi    : ∀ {T} (pi : PiView prog Code el T), asPi T = some pi →
     viewTag T = 2
-  tag_sigma : ∀ {T} (s : SigmaView Code el T), asSigma T = some s →
-    viewTag T = 3
   tag_lift  : ∀ {T} (l : LiftView Code el T), asLift T = some l → viewTag T = 4
   eq_prop_iff : ∀ {T1 T2} (p1 : PropView Code el T1),
     asProp T1 = some p1 →
@@ -121,23 +110,6 @@ public structure SemLayer.{u} (prog : CProgram) : Type (u + 2) where
     ∀ x1 x2, ValEq T1 T2 x1 x2 ↔
       ∀ a1 a2, ValEq pi1.dom pi2.dom a1 a2 →
         ValEq (pi1.cod a1) (pi2.cod a2) (pi1.apply x1 a1) (pi2.apply x2 a2)
-  eq_sigma_iff : ∀ {T1 T2} (s1 : SigmaView Code el T1),
-    asSigma T1 = some s1 →
-    (EqT T1 T2 ↔
-      match asSigma T2 with
-      | some s2 =>
-        s1.m1 = s2.m1 ∧ s1.m2 = s2.m2 ∧ EqT s1.fstTy s2.fstTy ∧
-        ∀ a1 a2, ValEq s1.fstTy s2.fstTy a1 a2 →
-          EqT (s1.sndTy a1) (s2.sndTy a2)
-      | none => False)
-  valEq_sigma_sigma : ∀ {T1 T2} (s1 : SigmaView Code el T1)
-    (s2 : SigmaView Code el T2),
-    asSigma T1 = some s1 → asSigma T2 = some s2 →
-    ∀ x1 x2, ValEq T1 T2 x1 x2 ↔
-      s1.m1 = s2.m1 ∧ s1.m2 = s2.m2 ∧
-      ValEq s1.fstTy s2.fstTy (s1.toPair x1).1 (s2.toPair x2).1 ∧
-      ValEq (s1.sndTy (s1.toPair x1).1) (s2.sndTy (s2.toPair x2).1)
-        (s1.toPair x1).2 (s2.toPair x2).2
   eq_lift_iff : ∀ {T1 T2} (l1 : LiftView Code el T1),
     asLift T1 = some l1 →
     (EqT T1 T2 ↔
@@ -164,13 +136,6 @@ public theorem SemLayer.asPi_none_of_ne.{u} {prog : CProgram}
   | none => rfl
   | some p => exact False.elim (h (L.tag_pi p hP))
 
-public theorem SemLayer.asSigma_none_of_ne.{u} {prog : CProgram}
-    (L : SemLayer.{u} prog) {T : L.Code} (h : L.viewTag T ≠ 3) :
-    L.asSigma T = none := by
-  cases hP : L.asSigma T with
-  | none => rfl
-  | some p => exact False.elim (h (L.tag_sigma p hP))
-
 public theorem SemLayer.asLift_none_of_ne.{u} {prog : CProgram}
     (L : SemLayer.{u} prog) {T : L.Code} (h : L.viewTag T ≠ 4) :
     L.asLift T = none := by
@@ -178,7 +143,7 @@ public theorem SemLayer.asLift_none_of_ne.{u} {prog : CProgram}
   | none => rfl
   | some p => exact False.elim (h (L.tag_lift p hP))
 
-public theorem props0P {prog : CProgram} : (T : Ty0OrP prog) → Props0P prog T
+@[expose] public def props0P {prog : CProgram} : (T : Ty0OrP prog) → Props0P T
   | .prop p => props0P_prop p
   | .s0 _ v => props0P_view v
 
@@ -192,59 +157,22 @@ public theorem props0P {prog : CProgram} : (T : Ty0OrP prog) → Props0P prog T
 
 @[expose] public def layer0AsPi {prog : CProgram} (T : Ty0OrP prog) :
     Option (PiView prog (Ty0OrP prog) Ty0OrP.toSemType T) :=
-  match h : T.asPi with
+  match T.asPi with
   | none => none
-  | some ⟨A, B⟩ => some
-      { dom := A
-        cod := fun a => .s0 (B a).1 (B a).2
-        apply := fun f a => (Ty0OrP.asPi_eq h ▸ f).val a
-        bijPi := by
-          have hEq := Ty0OrP.asPi_eq h
-          suffices ∀ (S : SemType.{0})
-              (e : S = SemType.pi prog A.toSemType (fun a => (B a).1)),
-              IsSemBij S (SemType.pi prog A.toSemType (fun a => (B a).1))
-                (fun f g => ∀ a, (e ▸ f).val a = g.val a) from this _ hEq
-          intro S e; subst e
-          exact (IsSemBij.refl _).congr (fun f g =>
-            ⟨fun hEq a => hEq ▸ rfl, fun hF => Subtype.ext (funext hF)⟩) }
-
-@[expose] public def layer0AsSigma {prog : CProgram} (T : Ty0OrP prog) :
-    Option (SigmaView (Ty0OrP prog) Ty0OrP.toSemType T) :=
-  match h : T.asSigma with
-  | none => none
-  | some ⟨m1, m2, A, B⟩ => some
-      { m1 := m1
-        m2 := m2
-        fstTy := .s0 A.1 A.2
-        sndTy := B
-        toPair := fun x =>
-          (Ty0OrP.asSigma_eq h ▸ x :
-            (SemType.sigma m1 m2 A.1 (fun a => (B a).toSemType)).Carrier)
-        bijSigma := by
-          have hEq := Ty0OrP.asSigma_eq h
-          suffices ∀ (S : SemType.{0})
-              (e : S = SemType.sigma m1 m2 A.1 (fun a => (B a).toSemType)),
-              IsSemBij S (SemType.sigma m1 m2 A.1 (fun a => (B a).toSemType))
-                (fun x p => (e ▸ x) = p) from this _ hEq
-          intro S e; subst e
-          exact IsSemBij.refl _ }
+  | some d => some
+      { dom := d.dom
+        cod := fun a => .s0 (d.cod a).1 (d.cod a).2
+        apply := d.apply
+        bijPi := d.bijPi }
 
 @[expose] public def layer0AsLift {prog : CProgram} (T : Ty0OrP prog) :
     Option (LiftView (Ty0OrP prog) Ty0OrP.toSemType T) :=
-  match h : T.asLift with
+  match T.asLift with
   | none => none
-  | some A => some
-      { inner := .s0 A.1 A.2
-        unlift := fun x => (Ty0OrP.asLift_eq h ▸ x).down
-        bijLift := by
-          have hEq := Ty0OrP.asLift_eq h
-          suffices ∀ (S : SemType.{0}) (e : S = SemType.lift.{0, 0} A.1),
-              IsSemBij S (SemType.lift.{0, 0} A.1)
-                (fun x y => (e ▸ x).down = y.down) from this _ hEq
-          intro S e; subst e
-          exact (IsSemBij.refl _).congr (fun x y => by
-            cases x; cases y; exact ⟨fun h => by cases h; rfl, fun h =>
-              by cases h; rfl⟩) }
+  | some d => some
+      { inner := .s0 d.inner.1 d.inner.2
+        unlift := d.unlift
+        bijLift := d.bijLift }
 
 public theorem layer0AsProp_map_prop {prog : CProgram} (T : Ty0OrP prog) :
     (layer0AsProp T).map PropView.prop = T.propOf := by
@@ -260,7 +188,6 @@ public theorem layer0AsProp_map_prop {prog : CProgram} (T : Ty0OrP prog) :
   ValEq := ValEq0P
   asProp := layer0AsProp
   asPi := layer0AsPi
-  asSigma := layer0AsSigma
   asLift := layer0AsLift
   refl T := (props0P T).refl
   reflV T x := (props0P T).reflV x
@@ -273,7 +200,6 @@ public theorem layer0AsProp_map_prop {prog : CProgram} (T : Ty0OrP prog) :
   viewTag T :=
     if T.propOf.isSome then 1
     else if T.asPi.isSome then 2
-    else if T.asSigma.isSome then 3
     else if T.asLift.isSome then 4
     else 0
   tag_prop {T} _ h := by
@@ -283,25 +209,29 @@ public theorem layer0AsProp_map_prop {prog : CProgram} (T : Ty0OrP prog) :
     · rename_i p hP; simp [hP]
   tag_pi {T} _ h := by
     dsimp only [layer0AsPi] at h
-    split at h
-    · cases h
-    · rename_i A B hPi
+    cases hPi : T.asPi with
+    | none => simp [hPi] at h
+    | some _ =>
       have hNone := Ty0OrP.asPi_propOf_none hPi
-      simp [hNone, hPi]
-  tag_sigma {T} _ h := by
-    cases T with
-    | prop _ => simp [layer0AsSigma, Ty0OrP.asSigma] at h
-    | s0 _ v =>
-      cases v <;> simp [layer0AsSigma, Ty0OrP.asSigma] at h
-      all_goals simp [Ty0OrP.propOf, TyView0.propOf, Ty0OrP.asPi,
-        Ty0OrP.asSigma]
+      simp [hNone]
   tag_lift {T} _ h := by
-    cases T with
-    | prop _ => simp [layer0AsLift, Ty0OrP.asLift] at h
-    | s0 _ v =>
-      cases v <;> simp [layer0AsLift, Ty0OrP.asLift] at h
-      simp [Ty0OrP.propOf, TyView0.propOf, Ty0OrP.asPi, Ty0OrP.asSigma,
-        Ty0OrP.asLift]
+    dsimp only [layer0AsLift] at h
+    cases hL : T.asLift with
+    | none => simp [hL] at h
+    | some _ =>
+      have hNone := Ty0OrP.asLift_propOf_none hL
+      have hPiNone : T.asPi = none := by
+        cases T with
+        | prop _ => cases hL
+        | s0 _ v =>
+          cases v with
+          | base b =>
+            cases b <;> try simp [Ty0OrP.asLift, BaseView0.asLift] at hL
+            simp [Ty0OrP.asPi, BaseView0.asPi]
+          | refine b _ =>
+            cases b <;> try simp [Ty0OrP.asLift, BaseView0.asLiftRefine] at hL
+            simp [Ty0OrP.asPi, BaseView0.asPiRefine]
+      simp [hNone, hPiNone]
   eq_prop_iff {T1 T2} p1 hP1 := by
     dsimp only [layer0AsProp] at hP1
     split at hP1
@@ -309,109 +239,62 @@ public theorem layer0AsProp_map_prop {prog : CProgram} (T : Ty0OrP prog) :
     · rename_i q1 hQ1
       cases hP1
       rw [eq0P_propOf_iff T1 q1 hQ1 T2]
-      dsimp only [layer0AsProp]
-      split
-      · rename_i _ p2 hS
-        split at hS
-        · cases hS
-        · rename_i q2 hQ2; cases hS; dsimp only [Eq0P_prop]; rw [hQ2]
-      · rename_i _ hN
-        split at hN
-        · rename_i hQ2; dsimp only [Eq0P_prop]; rw [hQ2]
-        · cases hN
-  valEq_prop {T1 T2} p1 hP1 _ x1 x2 := by
+      have hMap := layer0AsProp_map_prop T2
+      cases hL2 : layer0AsProp T2 with
+      | none =>
+        rw [hL2] at hMap; simp only [Option.map_none] at hMap
+        rw [← hMap]
+      | some p2 =>
+        rw [hL2] at hMap; simp only [Option.map_some] at hMap
+        rw [← hMap]; exact Iff.rfl
+  valEq_prop {T1 T2} p1 hP1 hEq x1 x2 := by
     dsimp only [layer0AsProp] at hP1
     split at hP1
     · cases hP1
     · rename_i q1 hQ1
       cases hP1
-      exact valEq0P_propOf_iff T1 q1 hQ1 T2 x1 x2
+      exact valEq0P_propOf_iff T1 q1 hQ1 T2 hEq x1 x2
   eq_pi_iff {T1 T2} pi1 hPi1 := by
     dsimp only [layer0AsPi] at hPi1
-    split at hPi1
-    · cases hPi1
-    · rename_i A1 B1 hA1
+    cases hA1 : T1.asPi with
+    | none => simp [hA1] at hPi1
+    | some d1 =>
+      simp only [hA1] at hPi1
       cases hPi1
-      rw [eq0P_pi_iff T1 A1 B1 hA1 T2]
+      rw [eq0P_pi_iff T1 d1 hA1 T2]
       dsimp only [layer0AsPi]
-      split
-      · rename_i _ pi2 hS
-        split at hS
-        · cases hS
-        · rename_i A2 B2 hA2; cases hS; dsimp only [pi0EqAux]; rw [hA2]
-      · rename_i _ hN
-        split at hN
-        · rename_i hA2; dsimp only [pi0EqAux]; rw [hA2]
-        · cases hN
+      cases T2.asPi <;> rfl
   valEq_pi_pi {T1 T2} pi1 pi2 hPi1 hPi2 x1 x2 := by
     dsimp only [layer0AsPi] at hPi1 hPi2
-    split at hPi1
-    · cases hPi1
-    · rename_i A1 B1 hA1
-      cases hPi1
-      split at hPi2
-      · cases hPi2
-      · rename_i A2 B2 hA2
-        cases hPi2
-        exact valEq0P_pi_pi_iff T1 A1 T2 A2 B1 B2 hA1 hA2 x1 x2
-  eq_sigma_iff {T1 T2} s1 hSig1 := by
-    dsimp only [layer0AsSigma] at hSig1
-    split at hSig1
-    · cases hSig1
-    · rename_i m1 m2 A1 B1 hA1
-      cases hSig1
-      rw [eq0P_sigma_iff T1 m1 m2 A1 B1 hA1 T2]
-      dsimp only [sig0EqAux, layer0AsSigma]
-      cases T2 with
-      | prop _ => exact Iff.rfl
-      | s0 _ v2 => cases v2 <;> exact Iff.rfl
-  valEq_sigma_sigma {T1 T2} s1 s2 hSig1 hSig2 x1 x2 := by
-    dsimp only [layer0AsSigma] at hSig1 hSig2
-    split at hSig1
-    · cases hSig1
-    · rename_i m1 m2 A1 B1 hA1
-      cases hSig1
-      split at hSig2
-      · cases hSig2
-      · rename_i m1' m2' A2 B2 hA2
-        cases hSig2
-        exact valEq0P_sigma_sigma_iff T1 T2 m1 m2 m1' m2' A1 A2 B1 B2 hA1 hA2 x1
-          x2
+    cases hA1 : T1.asPi with
+    | none => simp [hA1] at hPi1
+    | some d1 =>
+      simp only [hA1] at hPi1; cases hPi1
+      cases hA2 : T2.asPi with
+      | none => simp [hA2] at hPi2
+      | some d2 =>
+        simp only [hA2] at hPi2; cases hPi2
+        exact valEq0P_pi_pi_iff T1 T2 d1 d2 hA1 hA2 x1 x2
   eq_lift_iff {T1 T2} l1 hL1 := by
     dsimp only [layer0AsLift] at hL1
-    split at hL1
-    · cases hL1
-    · rename_i A1 hA1
-      cases hL1
-      cases T1 with
-      | prop _ => cases hA1
-      | s0 _ v1 =>
-        cases v1 <;> simp only [Ty0OrP.asLift] at hA1 <;> cases hA1
-        dsimp only [Eq0P, Eq0, layer0AsLift]
-        cases T2 with
-        | prop _ => exact Iff.rfl
-        | s0 _ v2 => cases v2 <;> exact Iff.rfl
+    cases hA1 : T1.asLift with
+    | none => simp [hA1] at hL1
+    | some d1 =>
+      simp only [hA1] at hL1; cases hL1
+      rw [eq0P_lift_iff T1 d1 hA1 T2]
+      dsimp only [layer0AsLift]
+      cases T2.asLift <;> rfl
   valEq_lift_lift {T1 T2} l1 l2 hL1 hL2 x1 x2 := by
     dsimp only [layer0AsLift] at hL1 hL2
-    split at hL1
-    · cases hL1
-    · rename_i A1 hA1
-      cases hL1
-      split at hL2
-      · cases hL2
-      · rename_i A2 hA2
-        cases hL2
-        cases T1 with
-        | prop _ => cases hA1
-        | s0 _ v1 =>
-          cases v1 <;> simp only [Ty0OrP.asLift] at hA1 <;> cases hA1
-          cases T2 with
-          | prop _ => cases hA2
-          | s0 _ v2 =>
-            cases v2 <;> simp only [Ty0OrP.asLift] at hA2 <;> cases hA2
-            dsimp only [ValEq0P, Ty0OrP.toSemType] at x1 ⊢
-            rw [ValEq0.eq_def]
-            rfl
+    cases hA1 : T1.asLift with
+    | none => simp [hA1] at hL1
+    | some d1 =>
+      simp only [hA1] at hL1; cases hL1
+      cases hA2 : T2.asLift with
+      | none => simp [hA2] at hL2
+      | some d2 =>
+        simp only [hA2] at hL2; cases hL2
+        exact valEq0P_lift_lift_iff T1 T2 d1 d2 hA1 hA2 x1 x2
 
 mutual
   public inductive NextView.{u} (prog : CProgram) (L : SemLayer.{u} prog)
@@ -422,11 +305,6 @@ mutual
         (vA : NextCode prog L Atom elAtom A)
         (vB : (a : A.Carrier) → NextCode prog L Atom elAtom (B a)) :
         NextView prog L Atom elAtom (SemType.pi prog A B)
-    | sigma (m1 m2 : Mult) {A : SemType.{u + 1}}
-        {B : A.Carrier → SemType.{u + 1}}
-        (vA : NextCode prog L Atom elAtom A)
-        (vB : (a : A.Carrier) → NextCode prog L Atom elAtom (B a)) :
-        NextView prog L Atom elAtom (SemType.sigma m1 m2 A B)
     | lift  {A : SemType.{u + 1}}
         (vA : NextCode prog L Atom elAtom A) :
         NextView prog L Atom elAtom (SemType.lift.{u + 1, u + 1} A)
@@ -460,7 +338,6 @@ mutual
       if h : ∀ a, (nextCodePropOf (vB a)).isSome then
         some (SemProp.pi prog A (fun a => (nextCodePropOf (vB a)).get (h a)))
       else none
-    | _, .sigma _ _ _ _ => none
     | _, .lift _ => none
 
   @[expose] public def nextCodePropOf.{u} {prog : CProgram} {L : SemLayer.{u}
@@ -479,7 +356,6 @@ mutual
         nextViewPropOf v = some p →
         IsSemBij A (SemType.ofProp p) (fun _ _ => True)
     | _, .atom _, _, h => by cases h
-    | _, .sigma _ _ _ _, _, h => by cases h
     | _, .lift _, _, h => by cases h
     | _, .pi (A := D) _ vB, p, h => by
       unfold nextViewPropOf at h
@@ -655,65 +531,6 @@ public theorem nextViewPropOf_none_of_asPi.{u} {prog : CProgram}
   | none => rfl
   | some p => rw [nextAsPi_up_pi_eq_none vA vB hP] at hPi; cases hPi
 
-@[expose] public def nextAsSigma.{u} {prog : CProgram} {L : SemLayer.{u} prog}
-    {Atom : Type (u + 1)} {elAtom : Atom → SemType.{u + 1}} :
-    (T : NextCodeTy prog L Atom elAtom) →
-    Option (SigmaView (NextCodeTy prog L Atom elAtom) Sigma.fst T)
-  | ⟨_, .up (.sigma m1 m2 vA vB)⟩ =>
-    some
-      { m1 := m1
-        m2 := m2
-        fstTy := ⟨_, vA⟩
-        sndTy := fun a => ⟨_, vB a⟩
-        toPair := id
-        bijSigma := IsSemBij.refl _ }
-  | ⟨_, .lower p⟩ =>
-    (L.asSigma p).map (fun sv =>
-      { m1 := sv.m1
-        m2 := sv.m2
-        fstTy := ⟨_, .lower sv.fstTy⟩
-        sndTy := fun a => ⟨_, .lower (sv.sndTy a.down)⟩
-        toPair := fun x =>
-          ⟨ULift.up (sv.toPair x.down).1, ULift.up (sv.toPair x.down).2⟩
-        bijSigma := by
-          have h1 := sv.bijSigma
-          have h2 : IsSemBij
-              (SemType.sigma sv.m1 sv.m2 (L.el sv.fstTy) (fun a =>
-                L.el (sv.sndTy a)))
-              (SemType.sigma sv.m1 sv.m2 (SemType.embed.{u,
-                u + 1} (L.el sv.fstTy))
-                (fun a => SemType.embed.{u, u + 1} (L.el (sv.sndTy a.down))))
-              (fun p1 p2 => p1.1 = p2.1.down ∧
-                ∃ (h : p1.1 = p2.1.down), (h ▸ p1.2) = p2.2.down) :=
-            IsSemBij.sigma
-              (A1 := L.el sv.fstTy) (B1 := fun a => L.el (sv.sndTy a))
-              (A2 := SemType.embed.{u, u + 1} (L.el sv.fstTy))
-              (B2 := fun a => SemType.embed.{u, u + 1} (L.el (sv.sndTy a.down)))
-              (RA := fun a1 a2 => a1 = a2.down)
-              (RB := fun a1 a2 x1 x2 => ∃ h : a1 = a2.down, (h ▸ x1) = x2.down)
-              (IsSemBij.embedRight (IsSemBij.refl (L.el sv.fstTy)))
-              (fun a1 a2 (h : a1 = a2.down) => by
-                rcases a2 with ⟨a2⟩; dsimp only at h; subst h
-                exact (IsSemBij.embedRight (IsSemBij.refl (L.el (sv.sndTy
-                  a1)))).congr
-                  (fun _ _ => ⟨fun hx => ⟨rfl, hx⟩, fun ⟨_, hx⟩ => hx⟩))
-          refine (IsSemBij.embedLeft (h1.trans h2)).congr (fun x p2 => ?_)
-          rcases p2 with ⟨⟨a2⟩, ⟨b2⟩⟩
-          constructor
-          · rintro ⟨⟨a1, b1⟩, hEq, h1', h1'', h2'⟩
-            have hPair : sv.toPair x.down = ⟨a1, b1⟩ := hEq
-            cases h1'
-            dsimp only at h2'
-            subst h2'
-            rw [hPair]
-          · intro h
-            have h1' : (sv.toPair x.down).1 = a2 :=
-              congrArg (fun p => p.1.down) h
-            refine ⟨sv.toPair x.down, rfl, h1', h1', ?_⟩
-            cases h
-            rfl })
-  | ⟨_, .up _⟩ => none
-
 @[expose] public def nextAsLift.{u} {prog : CProgram} {L : SemLayer.{u} prog}
     {Atom : Type (u + 1)} {elAtom : Atom → SemType.{u + 1}} :
     (T : NextCodeTy prog L Atom elAtom) →
@@ -772,13 +589,6 @@ mutual
           ∀ a1 a2, NextValEqLower pi1.dom vA2 a1 a2 →
             NextEqLower (pi1.cod a1) (vB2 a2)
         | none => False
-    | _, .sigma m1 m2 vA2 vB2 =>
-      match L.asSigma p1 with
-      | some s1 =>
-        s1.m1 = m1 ∧ s1.m2 = m2 ∧ NextEqLower s1.fstTy vA2 ∧
-        ∀ a1 a2, NextValEqLower s1.fstTy vA2 a1 a2 →
-          NextEqLower (s1.sndTy a1) (vB2 a2)
-      | none => False
     | _, .lift vA2 =>
       match L.asLift p1 with
       | some l1 => NextEqLower l1.inner vA2
@@ -809,14 +619,6 @@ mutual
           ∀ a1 a2, NextValEqLower pi1.dom vA2 a1 a2 →
             NextValEqLower (pi1.cod a1) (vB2 a2) (pi1.apply x1 a1) (x2.val a2)
         | none => False
-    | _, .sigma m1 m2 vA2 vB2, x1, x2 =>
-      match L.asSigma p1 with
-      | some s1 =>
-        s1.m1 = m1 ∧ s1.m2 = m2 ∧
-        NextValEqLower s1.fstTy vA2 (s1.toPair x1).1 x2.1 ∧
-        NextValEqLower (s1.sndTy (s1.toPair x1).1) (vB2 x2.1)
-          (s1.toPair x1).2 x2.2
-      | none => False
     | _, .lift vA2, x1, x2 =>
       match L.asLift p1 with
       | some l1 => NextValEqLower l1.inner vA2 (l1.unlift x1) x2.down
@@ -851,13 +653,6 @@ mutual
           ∀ a1 a2, NextValEq vA1 pi2.dom.2 a1 a2 →
             NextEq (vB1 a1) (pi2.cod a2).2
         | none => False
-    | _, _, .sigma m1 m2 vA1 vB1, T2 =>
-      match nextAsSigma ⟨_, T2⟩ with
-      | some s2 =>
-        m1 = s2.m1 ∧ m2 = s2.m2 ∧ NextEq vA1 s2.fstTy.2 ∧
-        ∀ a1 a2, NextValEq vA1 s2.fstTy.2 a1 a2 →
-          NextEq (vB1 a1) (s2.sndTy a2).2
-      | none => False
     | _, _, .lift vA1, T2 =>
       match nextAsLift ⟨_, T2⟩ with
       | some l2 => NextEq vA1 l2.inner.2
@@ -890,13 +685,6 @@ mutual
           ∀ a1 a2, NextValEq vA1 pi2.dom.2 a1 a2 →
             NextValEq (vB1 a1) (pi2.cod a2).2 (x1.val a1) (pi2.apply x2 a2)
         | none => False
-    | _, _, .sigma m1 m2 vA1 vB1, T2, x1, x2 =>
-      match nextAsSigma ⟨_, T2⟩ with
-      | some s2 =>
-        m1 = s2.m1 ∧ m2 = s2.m2 ∧
-        NextValEq vA1 s2.fstTy.2 x1.1 (s2.toPair x2).1 ∧
-        NextValEq (vB1 x1.1) (s2.sndTy (s2.toPair x2).1).2 x1.2 (s2.toPair x2).2
-      | none => False
     | _, _, .lift vA1, T2, x1, x2 =>
       match nextAsLift ⟨_, T2⟩ with
       | some l2 => NextValEq vA1 l2.inner.2 x1.down (l2.unlift x2)
@@ -937,7 +725,6 @@ public theorem nextEq_prop_iff.{u} {prog : CProgram} {L : SemLayer.{u} prog}
       cases hP1
       cases v1 with
       | atom _ => cases hV1
-      | sigma _ _ _ _ => cases hV1
       | lift _ => cases hV1
       | pi vA1 vB1 =>
         dsimp only [NextEq, NextEqView]; rw [hV1]
@@ -955,10 +742,6 @@ public theorem nextEq_prop_iff.{u} {prog : CProgram} {L : SemLayer.{u} prog}
       | up v2 =>
         cases v2 with
         | atom _ => rfl
-        | sigma _ _ _ _ =>
-          dsimp only [NextEq, NextEqLower, NextEqLowerView, nextAsProp,
-            nextViewPropOf]
-          rw [L.asSigma_none_of_ne (by rw [L.tag_prop pr1 hP1']; decide)]
         | lift _ =>
           dsimp only [NextEq, NextEqLower, NextEqLowerView, nextAsProp,
             nextViewPropOf]
@@ -994,7 +777,6 @@ public theorem nextValEq_prop_iff.{u} {prog : CProgram} {L : SemLayer.{u} prog}
     · rename_i q1 hV1
       cases v1 with
       | atom _ => cases hV1
-      | sigma _ _ _ _ => cases hV1
       | lift _ => cases hV1
       | pi vA1 vB1 =>
         dsimp only [NextValEq, NextValEqView]; rw [hV1]
@@ -1008,10 +790,6 @@ public theorem nextValEq_prop_iff.{u} {prog : CProgram} {L : SemLayer.{u} prog}
       | up v2 =>
         cases v2 with
         | atom _ => exact False.elim hEq
-        | sigma _ _ _ _ =>
-          dsimp only [NextEq, NextEqLower, NextEqLowerView] at hEq
-          rw [L.asSigma_none_of_ne (by rw [L.tag_prop pr1 hP1']; decide)] at hEq
-          exact False.elim hEq
         | lift _ =>
           dsimp only [NextEq, NextEqLower, NextEqLowerView] at hEq
           rw [L.asLift_none_of_ne (by rw [L.tag_prop pr1 hP1']; decide)] at hEq
@@ -1149,76 +927,6 @@ mutual
                 exact (ihB a3).congrTri _ _
                   (L.symm _ _ (h21.2 a2 a1 hV21a)) (h23.2 a2 a3 hV23a)
                   _ _ _ (hV12 a1 a2 hV12a) (hV13 a1 a3 hV13a) }
-    | _, .sigma m1 m2 (A := D3) vA3 vB3 =>
-      let ihA := leftCongr_code vA3
-      let ihB (a3 : D3.Carrier) := leftCongr_code (vB3 a3)
-      { congrEq := fun p1 p2 h12 h23 => by
-          dsimp only [NextEqLower, NextEqLowerView] at h23 ⊢
-          cases hS2 : L.asSigma p2 with
-          | none => rw [hS2] at h23; exact False.elim h23
-          | some s2 =>
-            rw [hS2] at h23
-            have h21 := L.symm p1 p2 h12
-            rw [L.eq_sigma_iff s2 hS2] at h21
-            cases hS1 : L.asSigma p1 with
-            | none => rw [hS1] at h21; exact False.elim h21
-            | some s1 =>
-              rw [hS1] at h21
-              rcases h21 with ⟨hm1, hm2, hF21, hSnd21⟩
-              rcases h23 with ⟨hm1', hm2', hF23, hSnd23⟩
-              have hF12 := L.symm _ _ hF21
-              refine ⟨hm1.symm.trans hm1', hm2.symm.trans hm2',
-                ihA.congrEq _ _ hF12 hF23, fun a1 a3 hV13 => ?_⟩
-              obtain ⟨a2, hV12⟩ := (L.bij _ _ hF12).total a1
-              have hV21 := (L.symmV _ _ hF12 a1 a2).mp hV12
-              have hV23 := ihA.congrTri _ _ hF12 hF23 a1 a2 a3 hV12 hV13
-              exact (ihB a3).congrEq _ _ (L.symm _ _ (hSnd21 a2 a1 hV21))
-                (hSnd23 a2 a3 hV23)
-        congrVal := fun p1 p2 h12 h23 x1 x2 x3 hV12 hV23 => by
-          dsimp only [NextEqLower, NextEqLowerView] at h23
-          dsimp only [NextValEqLower, NextValEqLowerView] at hV23 ⊢
-          cases hS2 : L.asSigma p2 with
-          | none => rw [hS2] at h23; exact False.elim h23
-          | some s2 =>
-            rw [hS2] at h23 hV23
-            have h21 := L.symm p1 p2 h12
-            rw [L.eq_sigma_iff s2 hS2] at h21
-            cases hS1 : L.asSigma p1 with
-            | none => rw [hS1] at h21; exact False.elim h21
-            | some s1 =>
-              rw [hS1] at h21
-              rw [L.valEq_sigma_sigma s1 s2 hS1 hS2] at hV12
-              rcases h21 with ⟨hm1, hm2, hF21, hSnd21⟩
-              rcases h23 with ⟨hm1', hm2', hF23, hSnd23⟩
-              have hF12 := L.symm _ _ hF21
-              have hV21f := (L.symmV _ _ hF12 _ _).mp hV12.2.2.1
-              refine ⟨hm1.symm.trans hm1', hm2.symm.trans hm2',
-                ihA.congrVal _ _ hF12 hF23 _ _ _ hV12.2.2.1 hV23.2.2.1,
-                (ihB x3.1).congrVal _ _ (L.symm _ _ (hSnd21 _ _ hV21f))
-                  (hSnd23 _ _ hV23.2.2.1) _ _ _ hV12.2.2.2 hV23.2.2.2⟩
-        congrTri := fun p1 p2 h12 h23 x1 x2 x3 hV12 hV13 => by
-          dsimp only [NextEqLower, NextEqLowerView] at h23
-          dsimp only [NextValEqLower, NextValEqLowerView] at hV13 ⊢
-          cases hS2 : L.asSigma p2 with
-          | none => rw [hS2] at h23; exact False.elim h23
-          | some s2 =>
-            rw [hS2] at h23
-            have h21 := L.symm p1 p2 h12
-            rw [L.eq_sigma_iff s2 hS2] at h21
-            cases hS1 : L.asSigma p1 with
-            | none => rw [hS1] at h21; exact False.elim h21
-            | some s1 =>
-              rw [hS1] at h21 hV13
-              rw [L.valEq_sigma_sigma s1 s2 hS1 hS2] at hV12
-              rcases h21 with ⟨_, _, hF21, hSnd21⟩
-              rcases h23 with ⟨hm1', hm2', hF23, hSnd23⟩
-              have hF12 := L.symm _ _ hF21
-              have hV21f := (L.symmV _ _ hF12 _ _).mp hV12.2.2.1
-              have hV23f :=
-                ihA.congrTri _ _ hF12 hF23 _ _ _ hV12.2.2.1 hV13.2.2.1
-              refine ⟨hm1', hm2', hV23f,
-                (ihB x3.1).congrTri _ _ (L.symm _ _ (hSnd21 _ _ hV21f))
-                  (hSnd23 _ _ hV23f) _ _ _ hV12.2.2.2 hV13.2.2.2⟩ }
     | _, .lift vA3 =>
       let ihA := leftCongr_code vA3
       { congrEq := fun p1 p2 h12 h23 => by
@@ -1429,7 +1137,6 @@ mutual
               | up v3 =>
                 cases v3 with
                 | atom _ => exact False.elim h23
-                | sigma _ _ _ _ => exact False.elim h23
                 | lift _ => exact False.elim h23
                 | pi vA3 vB3 =>
                   cases hP3 : nextViewPropOf (.pi vA3 vB3) with
@@ -1514,7 +1221,6 @@ mutual
               | up v3 =>
                 cases v3 with
                 | atom _ => exact False.elim h23
-                | sigma _ _ _ _ => exact False.elim h23
                 | lift _ => exact False.elim h23
                 | pi vA3 vB3 =>
                   cases hP3 : nextViewPropOf (.pi vA3 vB3) with
@@ -1561,7 +1267,6 @@ mutual
               | up v3 =>
                 cases v3 with
                 | atom _ => exact False.elim h23
-                | sigma _ _ _ _ => exact False.elim h23
                 | lift _ => exact False.elim h23
                 | pi vA3 vB3 =>
                   cases hP3 : nextViewPropOf (.pi vA3 vB3) with
@@ -1579,185 +1284,6 @@ mutual
                     exact (ihB a2).triV (pi1.cod a1) (vB3 a3)
                       (h12.2 a1 a2 hV12a) (h23.2 a2 a3 hV23a)
                       _ _ _ (hV12 a1 a2 hV12a) (hV13 a1 a3 hV13a) }
-    | _, .sigma m1 m2 (A := D2) (B := C2) vA2 vB2 =>
-      let ihA := propsLower_code vA2
-      let ihB (a2 : D2.Carrier) := propsLower_code (vB2 a2)
-      { symm := fun p1 h12 => by
-          dsimp only [NextEqLower, NextEqLowerView] at h12
-          dsimp only [NextEq, NextEqView, nextAsSigma]
-          cases hS1 : L.asSigma p1 with
-          | none => rw [hS1] at h12; exact False.elim h12
-          | some s1 =>
-            rw [hS1] at h12; dsimp only [Option.map]
-            rcases h12 with ⟨hm1, hm2, hF, hSnd⟩
-            refine ⟨hm1.symm, hm2.symm, ihA.symm s1.fstTy hF, fun a2 a1 hV21 =>
-              ?_⟩
-            have hV12 := (ihA.symmV s1.fstTy hF a1.down a2).mpr hV21
-            exact (ihB a2).symm (s1.sndTy a1.down) (hSnd a1.down a2 hV12)
-        trans := fun p1 {_} T3 h12 h23 => by
-          dsimp only [NextEqLower, NextEqLowerView] at h12
-          dsimp only [NextEq, NextEqView] at h23
-          cases hS1 : L.asSigma p1 with
-          | none => rw [hS1] at h12; exact False.elim h12
-          | some s1 =>
-            rw [hS1] at h12
-            rcases h12 with ⟨hm1, hm2, hF12, hSnd12⟩
-            cases T3 with
-            | lower p3 =>
-              dsimp only [nextAsSigma] at h23
-              dsimp only [NextEqLower]
-              rw [L.eq_sigma_iff s1 hS1]
-              cases hS3 : L.asSigma p3 with
-              | none => rw [hS3] at h23; exact False.elim h23
-              | some s3 =>
-                rw [hS3] at h23; dsimp only [Option.map] at h23
-                rcases h23 with ⟨hm1', hm2', hF23, hSnd23⟩
-                refine ⟨hm1.trans hm1', hm2.trans hm2',
-                  ihA.trans s1.fstTy (.lower s3.fstTy) hF12 hF23,
-                    fun a1 a3 hV13 => ?_⟩
-                obtain ⟨a2, hV12⟩ := (ihA.bij s1.fstTy hF12).total a1
-                have hV23 := ihA.triV s1.fstTy (.lower s3.fstTy) hF12 hF23
-                  a1 a2 (ULift.up a3) hV12 hV13
-                exact (ihB a2).trans (s1.sndTy a1) (.lower (s3.sndTy a3))
-                  (hSnd12 a1 a2 hV12) (hSnd23 a2 (ULift.up a3) hV23)
-            | up v3 =>
-              cases v3 with
-              | atom _ => exact False.elim h23
-              | pi _ _ => exact False.elim h23
-              | lift _ => exact False.elim h23
-              | sigma m1' m2' vA3 vB3 =>
-                dsimp only [nextAsSigma] at h23
-                dsimp only [NextEqLower, NextEqLowerView]; rw [hS1]
-                rcases h23 with ⟨hm1', hm2', hF23, hSnd23⟩
-                refine ⟨hm1.trans hm1', hm2.trans hm2',
-                  ihA.trans s1.fstTy vA3 hF12 hF23, fun a1 a3 hV13 => ?_⟩
-                obtain ⟨a2, hV12⟩ := (ihA.bij s1.fstTy hF12).total a1
-                have hV23 := ihA.triV s1.fstTy vA3 hF12 hF23 a1 a2 a3 hV12 hV13
-                exact (ihB a2).trans (s1.sndTy a1) (vB3 a3)
-                  (hSnd12 a1 a2 hV12) (hSnd23 a2 a3 hV23)
-        bij := fun p1 h12 => by
-          dsimp only [NextEqLower, NextEqLowerView] at h12
-          cases hS1 : L.asSigma p1 with
-          | none => rw [hS1] at h12; exact False.elim h12
-          | some s1 =>
-            rw [hS1] at h12
-            rcases h12 with ⟨hm1, hm2, hF, hSnd⟩
-            have hSigB : IsSemBij
-                (SemType.sigma s1.m1 s1.m2 (L.el s1.fstTy) (fun a =>
-                  L.el (s1.sndTy a)))
-                (SemType.sigma m1 m2 D2 C2)
-                (fun p q => NextValEqLower s1.fstTy vA2 p.1 q.1 ∧
-                  NextValEqLower (s1.sndTy p.1) (vB2 q.1) p.2 q.2) := by
-              subst hm1; subst hm2
-              exact IsSemBij.sigma (ihA.bij s1.fstTy hF)
-                (fun a1 a2 hV => (ihB a2).bij (s1.sndTy a1) (hSnd a1 a2 hV))
-            refine (s1.bijSigma.trans hSigB).congr (fun x1 x2 => ?_)
-            dsimp only [NextValEqLower, NextValEqLowerView]; rw [hS1]
-            constructor
-            · rintro ⟨p, rfl, hf, hs⟩
-              exact ⟨hm1, hm2, hf, hs⟩
-            · rintro ⟨_, _, hf, hs⟩
-              exact ⟨s1.toPair x1, rfl, hf, hs⟩
-        symmV := fun p1 h12 x1 x2 => by
-          dsimp only [NextEqLower, NextEqLowerView] at h12
-          dsimp only [NextValEqLower, NextValEqLowerView, NextValEq,
-            NextValEqView,
-            nextAsSigma]
-          cases hS1 : L.asSigma p1 with
-          | none => rw [hS1] at h12; exact False.elim h12
-          | some s1 =>
-            rw [hS1] at h12; dsimp only [Option.map]
-            rcases h12 with ⟨hm1, hm2, hF, hSnd⟩
-            constructor
-            · rintro ⟨_, _, hf, hs⟩
-              have hf' := (ihA.symmV s1.fstTy hF _ _).mp hf
-              have hs' :=
-                ((ihB x2.1).symmV (s1.sndTy _) (hSnd _ _ hf) _ _).mp hs
-              exact ⟨hm1.symm, hm2.symm, hf', hs'⟩
-            · rintro ⟨_, _, hf', hs'⟩
-              have hf := (ihA.symmV s1.fstTy hF _ _).mpr hf'
-              have hs :=
-                ((ihB x2.1).symmV (s1.sndTy _) (hSnd _ _ hf) _ _).mpr hs'
-              exact ⟨hm1, hm2, hf, hs⟩
-        transV := fun p1 {_} T3 h12 h23 x1 x2 x3 hV12 hV23 => by
-          dsimp only [NextEqLower, NextEqLowerView] at h12
-          dsimp only [NextEq, NextEqView] at h23
-          dsimp only [NextValEqLower, NextValEqLowerView] at hV12
-          dsimp only [NextValEq, NextValEqView] at hV23
-          cases hS1 : L.asSigma p1 with
-          | none => rw [hS1] at h12; exact False.elim h12
-          | some s1 =>
-            rw [hS1] at h12 hV12
-            rcases h12 with ⟨hm1, hm2, hF12, hSnd12⟩
-            cases T3 with
-            | lower p3 =>
-              dsimp only [nextAsSigma] at h23 hV23
-              cases hS3 : L.asSigma p3 with
-              | none => rw [hS3] at h23; exact False.elim h23
-              | some s3 =>
-                rw [hS3] at h23 hV23; dsimp only [Option.map] at h23 hV23
-                dsimp only [NextValEqLower]
-                rw [L.valEq_sigma_sigma s1 s3 hS1 hS3]
-                refine ⟨hm1.trans h23.1, hm2.trans h23.2.1,
-                  ihA.transV s1.fstTy (.lower s3.fstTy) hF12 h23.2.2.1
-                    _ _ _ hV12.2.2.1 hV23.2.2.1,
-                  (ihB x2.1).transV (s1.sndTy _) (.lower (s3.sndTy _))
-                    (hSnd12 _ _ hV12.2.2.1) (h23.2.2.2 _ _ hV23.2.2.1)
-                    _ _ _ hV12.2.2.2 hV23.2.2.2⟩
-            | up v3 =>
-              cases v3 with
-              | atom _ => exact False.elim h23
-              | pi _ _ => exact False.elim h23
-              | lift _ => exact False.elim h23
-              | sigma m1' m2' vA3 vB3 =>
-                dsimp only [nextAsSigma] at h23 hV23
-                dsimp only [NextValEqLower, NextValEqLowerView]; rw [hS1]
-                refine ⟨hm1.trans h23.1, hm2.trans h23.2.1,
-                  ihA.transV s1.fstTy vA3 hF12 h23.2.2.1
-                    _ _ _ hV12.2.2.1 hV23.2.2.1,
-                  (ihB x2.1).transV (s1.sndTy _) (vB3 _)
-                    (hSnd12 _ _ hV12.2.2.1) (h23.2.2.2 _ _ hV23.2.2.1)
-                    _ _ _ hV12.2.2.2 hV23.2.2.2⟩
-        triV := fun p1 {_} T3 h12 h23 x1 x2 x3 hV12 hV13 => by
-          dsimp only [NextEqLower, NextEqLowerView] at h12
-          dsimp only [NextEq, NextEqView] at h23
-          dsimp only [NextValEqLower, NextValEqLowerView] at hV12
-          dsimp only [NextValEq, NextValEqView]
-          cases hS1 : L.asSigma p1 with
-          | none => rw [hS1] at h12; exact False.elim h12
-          | some s1 =>
-            rw [hS1] at h12 hV12
-            rcases h12 with ⟨_, _, hF12, hSnd12⟩
-            cases T3 with
-            | lower p3 =>
-              dsimp only [nextAsSigma] at h23 ⊢
-              cases hS3 : L.asSigma p3 with
-              | none => rw [hS3] at h23; exact False.elim h23
-              | some s3 =>
-                rw [hS3] at h23; dsimp only [Option.map] at h23 ⊢
-                dsimp only [NextValEqLower] at hV13
-                rw [L.valEq_sigma_sigma s1 s3 hS1 hS3] at hV13
-                have hV23f := ihA.triV s1.fstTy (.lower s3.fstTy) hF12 h23.2.2.1
-                  _ _ (ULift.up (s3.toPair x3.down).1) hV12.2.2.1 hV13.2.2.1
-                refine ⟨h23.1, h23.2.1, hV23f,
-                  (ihB x2.1).triV (s1.sndTy _) (.lower (s3.sndTy _))
-                    (hSnd12 _ _ hV12.2.2.1) (h23.2.2.2 _ _ hV23f)
-                    _ _ (ULift.up (s3.toPair x3.down).2) hV12.2.2.2 hV13.2.2.2⟩
-            | up v3 =>
-              cases v3 with
-              | atom _ => exact False.elim h23
-              | pi _ _ => exact False.elim h23
-              | lift _ => exact False.elim h23
-              | sigma m1' m2' vA3 vB3 =>
-                dsimp only [nextAsSigma] at h23 ⊢
-                dsimp only [NextValEqLower, NextValEqLowerView] at hV13
-                rw [hS1] at hV13
-                have hV23f := ihA.triV s1.fstTy vA3 hF12 h23.2.2.1
-                  _ _ _ hV12.2.2.1 hV13.2.2.1
-                refine ⟨h23.1, h23.2.1, hV23f,
-                  (ihB x2.1).triV (s1.sndTy _) (vB3 _)
-                    (hSnd12 _ _ hV12.2.2.1) (h23.2.2.2 _ _ hV23f)
-                    _ _ _ hV12.2.2.2 hV13.2.2.2⟩ }
     | _, .lift vA2 =>
       let ihA := propsLower_code vA2
       { symm := fun p1 h12 => by
@@ -1789,7 +1315,6 @@ mutual
               cases v3 with
               | atom _ => exact False.elim h23
               | pi _ _ => exact False.elim h23
-              | sigma _ _ _ _ => exact False.elim h23
               | lift vA3 =>
                 dsimp only [nextAsLift] at h23
                 dsimp only [NextEqLower, NextEqLowerView]; rw [hL1]
@@ -1841,7 +1366,6 @@ mutual
               cases v3 with
               | atom _ => exact False.elim h23
               | pi _ _ => exact False.elim h23
-              | sigma _ _ _ _ => exact False.elim h23
               | lift vA3 =>
                 dsimp only [nextAsLift] at h23 hV23
                 dsimp only [NextValEqLower, NextValEqLowerView]; rw [hL1]
@@ -1870,7 +1394,6 @@ mutual
               cases v3 with
               | atom _ => exact False.elim h23
               | pi _ _ => exact False.elim h23
-              | sigma _ _ _ _ => exact False.elim h23
               | lift vA3 =>
                 dsimp only [nextAsLift] at h23 ⊢
                 dsimp only [NextValEqLower, NextValEqLowerView] at hV13
@@ -2087,7 +1610,6 @@ mutual
             | up v2 =>
               cases v2 with
               | atom _ => exact False.elim h12
-              | sigma _ _ _ _ => exact False.elim h12
               | lift _ => exact False.elim h12
               | pi vA2 vB2 =>
                 cases hP2 : nextViewPropOf (.pi vA2 vB2) with
@@ -2131,11 +1653,6 @@ mutual
                 | up v3 =>
                   cases v3 with
                   | atom _ => exact False.elim h23
-                  | sigma _ _ _ _ =>
-                    dsimp only [NextEq, NextEqLower, NextEqLowerView] at h23
-                    rw [L.asSigma_none_of_ne
-                      (by rw [L.tag_pi pi2 hPi2]; decide)] at h23
-                    exact False.elim h23
                   | lift _ =>
                     dsimp only [NextEq, NextEqLower, NextEqLowerView] at h23
                     rw [L.asLift_none_of_ne (by rw [L.tag_pi pi2 hPi2]; decide)]
@@ -2163,7 +1680,6 @@ mutual
             | up v2 =>
               cases v2 with
               | atom _ => exact False.elim h12
-              | sigma _ _ _ _ => exact False.elim h12
               | lift _ => exact False.elim h12
               | pi vA2 vB2 =>
                 cases hP2 : nextViewPropOf (.pi vA2 vB2) with
@@ -2229,7 +1745,6 @@ mutual
             | up v2 =>
               cases v2 with
               | atom _ => exact False.elim h12
-              | sigma _ _ _ _ => exact False.elim h12
               | lift _ => exact False.elim h12
               | pi vA2 vB2 =>
                 cases hP2 : nextViewPropOf (.pi vA2 vB2) with
@@ -2283,11 +1798,6 @@ mutual
                 | up v3 =>
                   cases v3 with
                   | atom _ => exact False.elim h23
-                  | sigma _ _ _ _ =>
-                    dsimp only [NextEq, NextEqLower, NextEqLowerView] at h23
-                    rw [L.asSigma_none_of_ne
-                      (by rw [L.tag_pi pi2 hPi2]; decide)] at h23
-                    exact False.elim h23
                   | lift _ =>
                     dsimp only [NextEq, NextEqLower, NextEqLowerView] at h23
                     rw [L.asLift_none_of_ne (by rw [L.tag_pi pi2 hPi2]; decide)]
@@ -2317,7 +1827,6 @@ mutual
             | up v2 =>
               cases v2 with
               | atom _ => exact False.elim h12
-              | sigma _ _ _ _ => exact False.elim h12
               | lift _ => exact False.elim h12
               | pi vA2 vB2 =>
                 cases hP2 : nextViewPropOf (.pi vA2 vB2) with
@@ -2376,11 +1885,6 @@ mutual
                 | up v3 =>
                   cases v3 with
                   | atom _ => exact False.elim h23
-                  | sigma _ _ _ _ =>
-                    dsimp only [NextEq, NextEqLower, NextEqLowerView] at h23
-                    rw [L.asSigma_none_of_ne
-                      (by rw [L.tag_pi pi2 hPi2]; decide)] at h23
-                    exact False.elim h23
                   | lift _ =>
                     dsimp only [NextEq, NextEqLower, NextEqLowerView] at h23
                     rw [L.asLift_none_of_ne (by rw [L.tag_pi pi2 hPi2]; decide)]
@@ -2409,7 +1913,6 @@ mutual
             | up v2 =>
               cases v2 with
               | atom _ => exact False.elim h12
-              | sigma _ _ _ _ => exact False.elim h12
               | lift _ => exact False.elim h12
               | pi vA2 vB2 =>
                 cases hP2 : nextViewPropOf (.pi vA2 vB2) with
@@ -2432,327 +1935,6 @@ mutual
                     exact (ihB a1).triV (vB2 a2) (pi3.cod a3).2
                       (h12.2 a1 a2 hV12a) (h23.2 a2 a3 hV23a)
                       _ _ _ (hV12 a1 a2 hV12a) (hV13 a1 a3 hV13a) }
-    | _, .sigma m1 m2 (A := D1) (B := C1) vA1 vB1 =>
-      let ihA := propsNext_code vA1
-      let ihB (a1 : D1.Carrier) := propsNext_code (vB1 a1)
-      { refl := by
-          dsimp only [NextEq, NextEqView, nextAsSigma]
-          refine ⟨rfl, rfl, ihA.refl, fun a1 a2 hV => ?_⟩
-          have hEq :=
-            (ihA.bij vA1 ihA.refl).leftUnique a1 a2 a2 hV (ihA.reflV a2)
-          subst hEq; exact (ihB a1).refl
-        reflV := fun x => by
-          dsimp only [NextValEq, NextValEqView, nextAsSigma]
-          exact ⟨rfl, rfl, ihA.reflV x.1, (ihB x.1).reflV x.2⟩
-        symm := fun {_} T2 h12 => by
-          dsimp only [NextEq, NextEqView] at h12
-          cases T2 with
-          | lower p2 =>
-            dsimp only [nextAsSigma] at h12
-            dsimp only [NextEq, NextEqLower, NextEqLowerView]
-            cases hS2 : L.asSigma p2 with
-            | none => rw [hS2] at h12; exact False.elim h12
-            | some s2 =>
-              rw [hS2] at h12; dsimp only [Option.map] at h12
-              rcases h12 with ⟨hm1, hm2, hF, hSnd⟩
-              refine ⟨hm1.symm, hm2.symm, ihA.symm (.lower s2.fstTy) hF,
-                fun a2 a1 hV21 => ?_⟩
-              have hV12 :=
-                (ihA.symmV (.lower s2.fstTy) hF a1 (ULift.up a2)).mpr hV21
-              exact (ihB a1).symm (.lower (s2.sndTy a2)) (hSnd a1 (ULift.up a2)
-                hV12)
-          | up v2 =>
-            cases v2 with
-            | sigma m1' m2' vA2 vB2 =>
-              dsimp only [nextAsSigma] at h12
-              dsimp only [NextEq, NextEqView, nextAsSigma]
-              rcases h12 with ⟨hm1, hm2, hF, hSnd⟩
-              refine ⟨hm1.symm, hm2.symm, ihA.symm vA2 hF, fun a2 a1 hV21 => ?_⟩
-              have hV12 := (ihA.symmV vA2 hF a1 a2).mpr hV21
-              exact (ihB a1).symm (vB2 a2) (hSnd a1 a2 hV12)
-            | _ => exact False.elim h12
-        trans := fun {_ _} T2 T3 h12 h23 => by
-          dsimp only [NextEq, NextEqView] at h12 ⊢
-          cases T2 with
-          | lower p2 =>
-            dsimp only [nextAsSigma] at h12
-            cases hS2 : L.asSigma p2 with
-            | none => rw [hS2] at h12; exact False.elim h12
-            | some s2 =>
-              rw [hS2] at h12; dsimp only [Option.map] at h12
-              rcases h12 with ⟨hm1, hm2, hF12, hSnd12⟩
-              cases T3 with
-              | lower p3 =>
-                dsimp only [NextEq, NextEqLower] at h23
-                rw [L.eq_sigma_iff s2 hS2] at h23
-                dsimp only [nextAsSigma]
-                cases hS3 : L.asSigma p3 with
-                | none => rw [hS3] at h23; exact False.elim h23
-                | some s3 =>
-                  rw [hS3] at h23; dsimp only [Option.map]
-                  rcases h23 with ⟨hm1', hm2', hF23, hSnd23⟩
-                  refine ⟨hm1.trans hm1', hm2.trans hm2',
-                    ihA.trans (.lower s2.fstTy) (.lower s3.fstTy) hF12 hF23,
-                    fun a1 a3 hV13 => ?_⟩
-                  obtain ⟨a2, hV12⟩ := (ihA.bij (.lower s2.fstTy) hF12).total a1
-                  have hV23 := ihA.triV (.lower s2.fstTy) (.lower s3.fstTy)
-                    hF12 hF23 a1 a2 a3 hV12 hV13
-                  exact (ihB a1).trans (.lower (s2.sndTy a2.down)) (.lower
-                    (s3.sndTy a3.down))
-                    (hSnd12 a1 a2 hV12) (hSnd23 a2.down a3.down hV23)
-              | up v3 =>
-                cases v3 with
-                | sigma m1' m2' vA3 vB3 =>
-                  dsimp only [NextEq, NextEqLower, NextEqLowerView] at h23
-                  rw [hS2] at h23
-                  dsimp only [nextAsSigma]
-                  rcases h23 with ⟨hm1', hm2', hF23, hSnd23⟩
-                  refine ⟨hm1.trans hm1', hm2.trans hm2',
-                    ihA.trans (.lower s2.fstTy) vA3 hF12 hF23, fun a1 a3 hV13 =>
-                      ?_⟩
-                  obtain ⟨a2, hV12⟩ := (ihA.bij (.lower s2.fstTy) hF12).total a1
-                  have hV23 :=
-                    ihA.triV (.lower s2.fstTy) vA3 hF12 hF23 a1 a2 a3 hV12 hV13
-                  exact (ihB a1).trans (.lower (s2.sndTy a2.down)) (vB3 a3)
-                    (hSnd12 a1 a2 hV12) (hSnd23 a2.down a3 hV23)
-                | atom _ => exact False.elim h23
-                | pi vA3 vB3 =>
-                  exact False.elim (nextEqLowerView_pi_false_of_none vA3 vB3
-                    (L.asProp_none_of_ne (by rw [L.tag_sigma s2 hS2]; decide))
-                    (L.asPi_none_of_ne (by rw [L.tag_sigma s2 hS2]; decide))
-                      h23)
-                | lift _ =>
-                  dsimp only [NextEq, NextEqLower, NextEqLowerView] at h23
-                  rw [L.asLift_none_of_ne (by rw [L.tag_sigma s2 hS2]; decide)]
-                    at h23
-                  exact False.elim h23
-          | up v2 =>
-            cases v2 with
-            | sigma m1' m2' vA2 vB2 =>
-              dsimp only [nextAsSigma] at h12
-              dsimp only [NextEq, NextEqView] at h23
-              cases hS3 : nextAsSigma ⟨_, T3⟩ with
-              | none => rw [hS3] at h23; exact False.elim h23
-              | some s3 =>
-                rw [hS3] at h23
-                rcases h12 with ⟨hm1, hm2, hF12, hSnd12⟩
-                rcases h23 with ⟨hm1', hm2', hF23, hSnd23⟩
-                refine ⟨hm1.trans hm1', hm2.trans hm2',
-                  ihA.trans vA2 s3.fstTy.2 hF12 hF23, fun a1 a3 hV13 => ?_⟩
-                obtain ⟨a2, hV12⟩ := (ihA.bij vA2 hF12).total a1
-                have hV23 :=
-                  ihA.triV vA2 s3.fstTy.2 hF12 hF23 a1 a2 a3 hV12 hV13
-                exact (ihB a1).trans (vB2 a2) (s3.sndTy a3).2
-                  (hSnd12 a1 a2 hV12) (hSnd23 a2 a3 hV23)
-            | _ => exact False.elim h12
-        bij := fun {_} T2 h12 => by
-          dsimp only [NextEq, NextEqView] at h12
-          cases hS2 : nextAsSigma ⟨_, T2⟩ with
-          | none => rw [hS2] at h12; exact False.elim h12
-          | some s2 =>
-            rw [hS2] at h12
-            rcases h12 with ⟨hm1, hm2, hF, hSnd⟩
-            have hSigB : IsSemBij (SemType.sigma m1 m2 D1 C1)
-                (SemType.sigma s2.m1 s2.m2 s2.fstTy.1 (fun a => (s2.sndTy a).1))
-                (fun p q => NextValEq vA1 s2.fstTy.2 p.1 q.1 ∧
-                  NextValEq (vB1 p.1) (s2.sndTy q.1).2 p.2 q.2) := by
-              rw [← hm1, ← hm2]
-              exact IsSemBij.sigma (ihA.bij s2.fstTy.2 hF)
-                (fun a1 a2 hV => (ihB a1).bij (s2.sndTy a2).2 (hSnd a1 a2 hV))
-            refine (hSigB.trans s2.bijSigma.symm).congr (fun x1 x2 => ?_)
-            dsimp only [NextValEq, NextValEqView]; rw [hS2]
-            constructor
-            · rintro ⟨q, ⟨hf, hs⟩, hEq⟩
-              subst hEq; exact ⟨hm1, hm2, hf, hs⟩
-            · rintro ⟨_, _, hf, hs⟩
-              exact ⟨s2.toPair x2, ⟨hf, hs⟩, rfl⟩
-        symmV := fun {_} T2 h12 x1 x2 => by
-          dsimp only [NextEq, NextEqView] at h12
-          cases T2 with
-          | lower p2 =>
-            dsimp only [nextAsSigma] at h12
-            dsimp only [NextValEq, NextValEqView, NextValEqLower,
-              NextValEqLowerView,
-              nextAsSigma]
-            cases hS2 : L.asSigma p2 with
-            | none => rw [hS2] at h12; exact False.elim h12
-            | some s2 =>
-              rw [hS2] at h12; dsimp only [Option.map] at h12 ⊢
-              rcases h12 with ⟨hm1, hm2, hF, hSnd⟩
-              constructor
-              · rintro ⟨_, _, hf, hs⟩
-                have hf' := (ihA.symmV (.lower s2.fstTy) hF _ _).mp hf
-                have hs' :=
-                  ((ihB x1.1).symmV (.lower (s2.sndTy _)) (hSnd _ _ hf) _ _).mp
-                  hs
-                exact ⟨hm1.symm, hm2.symm, hf', hs'⟩
-              · rintro ⟨_, _, hf', hs'⟩
-                have hf :=
-                  (ihA.symmV (.lower s2.fstTy) hF x1.1 (ULift.up (s2.toPair
-                  x2.down).1)).mpr hf'
-                have hs :=
-                  ((ihB x1.1).symmV (.lower (s2.sndTy (s2.toPair x2.down).1))
-                  (hSnd _ _ hf) x1.2 (ULift.up (s2.toPair x2.down).2)).mpr hs'
-                exact ⟨hm1, hm2, hf, hs⟩
-          | up v2 =>
-            cases v2 with
-            | sigma m1' m2' vA2 vB2 =>
-              dsimp only [nextAsSigma] at h12
-              dsimp only [NextValEq, NextValEqView, nextAsSigma]
-              rcases h12 with ⟨hm1, hm2, hF, hSnd⟩
-              constructor
-              · rintro ⟨_, _, hf, hs⟩
-                have hf' := (ihA.symmV vA2 hF _ _).mp hf
-                have hs' := ((ihB x1.1).symmV (vB2 _) (hSnd _ _ hf) _ _).mp hs
-                exact ⟨hm1.symm, hm2.symm, hf', hs'⟩
-              · rintro ⟨_, _, hf', hs'⟩
-                have hf := (ihA.symmV vA2 hF _ _).mpr hf'
-                have hs := ((ihB x1.1).symmV (vB2 _) (hSnd _ _ hf) _ _).mpr hs'
-                exact ⟨hm1, hm2, hf, hs⟩
-            | _ => exact False.elim h12
-        transV := fun {_ _} T2 T3 h12 h23 x1 x2 x3 hV12 hV23 => by
-          dsimp only [NextEq, NextEqView] at h12
-          dsimp only [NextValEq, NextValEqView] at hV12 ⊢
-          cases T2 with
-          | lower p2 =>
-            dsimp only [nextAsSigma] at h12 hV12
-            cases hS2 : L.asSigma p2 with
-            | none => rw [hS2] at h12; exact False.elim h12
-            | some s2 =>
-              rw [hS2] at h12 hV12; dsimp only [Option.map] at h12 hV12
-              rcases h12 with ⟨hm1, hm2, hF12, hSnd12⟩
-              cases T3 with
-              | lower p3 =>
-                dsimp only [NextEq, NextEqLower] at h23
-                dsimp only [NextValEq, NextValEqLower] at hV23
-                rw [L.eq_sigma_iff s2 hS2] at h23
-                dsimp only [nextAsSigma]
-                cases hS3 : L.asSigma p3 with
-                | none => rw [hS3] at h23; exact False.elim h23
-                | some s3 =>
-                  rw [hS3] at h23; dsimp only [Option.map]
-                  rw [L.valEq_sigma_sigma s2 s3 hS2 hS3] at hV23
-                  refine ⟨hm1.trans h23.1, hm2.trans h23.2.1,
-                    ihA.transV (.lower s2.fstTy) (.lower s3.fstTy) hF12
-                      h23.2.2.1
-                      _ _ _ hV12.2.2.1 hV23.2.2.1,
-                    (ihB x1.1).transV (.lower (s2.sndTy (s2.toPair x2.down).1))
-                      (.lower (s3.sndTy (s3.toPair x3.down).1))
-                      (hSnd12 _ _ hV12.2.2.1) (h23.2.2.2 _ _ hV23.2.2.1)
-                      _ _ _ hV12.2.2.2 hV23.2.2.2⟩
-              | up v3 =>
-                cases v3 with
-                | sigma m1' m2' vA3 vB3 =>
-                  dsimp only [NextEq, NextEqLower, NextEqLowerView] at h23
-                  dsimp only [NextValEq, NextValEqLower,
-                    NextValEqLowerView] at hV23
-                  rw [hS2] at h23 hV23
-                  dsimp only [nextAsSigma]
-                  refine ⟨hm1.trans h23.1, hm2.trans h23.2.1,
-                    ihA.transV (.lower s2.fstTy) vA3 hF12 h23.2.2.1
-                      _ _ _ hV12.2.2.1 hV23.2.2.1,
-                    (ihB x1.1).transV (.lower (s2.sndTy _)) (vB3 _)
-                      (hSnd12 _ _ hV12.2.2.1) (h23.2.2.2 _ _ hV23.2.2.1)
-                      _ _ _ hV12.2.2.2 hV23.2.2.2⟩
-                | atom _ => exact False.elim h23
-                | pi vA3 vB3 =>
-                  exact False.elim (nextEqLowerView_pi_false_of_none vA3 vB3
-                    (L.asProp_none_of_ne (by rw [L.tag_sigma s2 hS2]; decide))
-                    (L.asPi_none_of_ne (by rw [L.tag_sigma s2 hS2]; decide))
-                      h23)
-                | lift _ =>
-                  dsimp only [NextEq, NextEqLower, NextEqLowerView] at h23
-                  rw [L.asLift_none_of_ne (by rw [L.tag_sigma s2 hS2]; decide)]
-                    at h23
-                  exact False.elim h23
-          | up v2 =>
-            cases v2 with
-            | sigma m1' m2' vA2 vB2 =>
-              dsimp only [nextAsSigma] at h12 hV12
-              dsimp only [NextEq, NextEqView] at h23
-              dsimp only [NextValEq, NextValEqView] at hV23
-              cases hS3 : nextAsSigma ⟨_, T3⟩ with
-              | none => rw [hS3] at h23; exact False.elim h23
-              | some s3 =>
-                rw [hS3] at h23 hV23
-                refine ⟨h12.1.trans h23.1, h12.2.1.trans h23.2.1,
-                  ihA.transV vA2 s3.fstTy.2 h12.2.2.1 h23.2.2.1
-                    _ _ _ hV12.2.2.1 hV23.2.2.1,
-                  (ihB x1.1).transV (vB2 _) (s3.sndTy _).2
-                    (h12.2.2.2 _ _ hV12.2.2.1) (h23.2.2.2 _ _ hV23.2.2.1)
-                    _ _ _ hV12.2.2.2 hV23.2.2.2⟩
-            | _ => exact False.elim h12
-        triV := fun {_ _} T2 T3 h12 h23 x1 x2 x3 hV12 hV13 => by
-          dsimp only [NextEq, NextEqView] at h12
-          dsimp only [NextValEq, NextValEqView] at hV12 hV13
-          cases T2 with
-          | lower p2 =>
-            dsimp only [nextAsSigma] at h12 hV12
-            cases hS2 : L.asSigma p2 with
-            | none => rw [hS2] at h12; exact False.elim h12
-            | some s2 =>
-              rw [hS2] at h12 hV12; dsimp only [Option.map] at h12 hV12
-              rcases h12 with ⟨_, _, hF12, hSnd12⟩
-              cases T3 with
-              | lower p3 =>
-                dsimp only [NextEq, NextEqLower] at h23
-                dsimp only [NextValEq, NextValEqLower]
-                rw [L.eq_sigma_iff s2 hS2] at h23
-                cases hS3 : L.asSigma p3 with
-                | none => rw [hS3] at h23; exact False.elim h23
-                | some s3 =>
-                  rw [hS3] at h23
-                  dsimp only [nextAsSigma] at hV13; rw [hS3] at hV13
-                  dsimp only [Option.map] at hV13
-                  rw [L.valEq_sigma_sigma s2 s3 hS2 hS3]
-                  have hV23f := ihA.triV (.lower s2.fstTy) (.lower s3.fstTy)
-                    hF12 h23.2.2.1 _ _ _ hV12.2.2.1 hV13.2.2.1
-                  refine ⟨h23.1, h23.2.1, hV23f,
-                    (ihB x1.1).triV (.lower (s2.sndTy (s2.toPair x2.down).1))
-                      (.lower (s3.sndTy (s3.toPair x3.down).1))
-                      (hSnd12 _ _ hV12.2.2.1) (h23.2.2.2 _ _ hV23f)
-                      _ _ _ hV12.2.2.2 hV13.2.2.2⟩
-              | up v3 =>
-                cases v3 with
-                | sigma m1' m2' vA3 vB3 =>
-                  dsimp only [NextEq, NextEqLower, NextEqLowerView] at h23
-                  dsimp only [NextValEq, NextValEqLower, NextValEqLowerView]
-                  rw [hS2] at h23 ⊢
-                  dsimp only [nextAsSigma] at hV13
-                  have hV23f := ihA.triV (.lower s2.fstTy) vA3
-                    hF12 h23.2.2.1 _ _ _ hV12.2.2.1 hV13.2.2.1
-                  refine ⟨h23.1, h23.2.1, hV23f,
-                    (ihB x1.1).triV (.lower (s2.sndTy _)) (vB3 _)
-                      (hSnd12 _ _ hV12.2.2.1) (h23.2.2.2 _ _ hV23f)
-                      _ _ _ hV12.2.2.2 hV13.2.2.2⟩
-                | atom _ => exact False.elim h23
-                | pi vA3 vB3 =>
-                  exact False.elim (nextEqLowerView_pi_false_of_none vA3 vB3
-                    (L.asProp_none_of_ne (by rw [L.tag_sigma s2 hS2]; decide))
-                    (L.asPi_none_of_ne (by rw [L.tag_sigma s2 hS2]; decide))
-                      h23)
-                | lift _ =>
-                  dsimp only [NextEq, NextEqLower, NextEqLowerView] at h23
-                  rw [L.asLift_none_of_ne (by rw [L.tag_sigma s2 hS2]; decide)]
-                    at h23
-                  exact False.elim h23
-          | up v2 =>
-            cases v2 with
-            | sigma m1' m2' vA2 vB2 =>
-              dsimp only [nextAsSigma] at h12 hV12
-              dsimp only [NextEq, NextEqView] at h23
-              dsimp only [NextValEq, NextValEqView]
-              cases hS3 : nextAsSigma ⟨_, T3⟩ with
-              | none => rw [hS3] at h23; exact False.elim h23
-              | some s3 =>
-                rw [hS3] at h23 hV13
-                have hV23f := ihA.triV vA2 s3.fstTy.2 h12.2.2.1 h23.2.2.1
-                  _ _ _ hV12.2.2.1 hV13.2.2.1
-                refine ⟨h23.1, h23.2.1, hV23f,
-                  (ihB x1.1).triV (vB2 _) (s3.sndTy _).2
-                    (h12.2.2.2 _ _ hV12.2.2.1) (h23.2.2.2 _ _ hV23f)
-                    _ _ _ hV12.2.2.2 hV13.2.2.2⟩
-            | _ => exact False.elim h12 }
     | _, .lift vA1 =>
       let ihA := propsNext_code vA1
       { refl := ihA.refl
@@ -2802,11 +1984,6 @@ mutual
                   exact False.elim (nextEqLowerView_pi_false_of_none vA3 vB3
                     (L.asProp_none_of_ne (by rw [L.tag_lift l2 hL2]; decide))
                     (L.asPi_none_of_ne (by rw [L.tag_lift l2 hL2]; decide)) h23)
-                | sigma _ _ _ _ =>
-                  dsimp only [NextEq, NextEqLower, NextEqLowerView] at h23
-                  rw [L.asSigma_none_of_ne (by rw [L.tag_lift l2 hL2]; decide)]
-                    at h23
-                  exact False.elim h23
           | up v2 =>
             cases v2 with
             | lift vA2 =>
@@ -2883,11 +2060,6 @@ mutual
                   exact False.elim (nextEqLowerView_pi_false_of_none vA3 vB3
                     (L.asProp_none_of_ne (by rw [L.tag_lift l2 hL2]; decide))
                     (L.asPi_none_of_ne (by rw [L.tag_lift l2 hL2]; decide)) h23)
-                | sigma _ _ _ _ =>
-                  dsimp only [NextEq, NextEqLower, NextEqLowerView] at h23
-                  rw [L.asSigma_none_of_ne (by rw [L.tag_lift l2 hL2]; decide)]
-                    at h23
-                  exact False.elim h23
           | up v2 =>
             cases v2 with
             | lift vA2 =>
@@ -2935,11 +2107,6 @@ mutual
                   exact False.elim (nextEqLowerView_pi_false_of_none vA3 vB3
                     (L.asProp_none_of_ne (by rw [L.tag_lift l2 hL2]; decide))
                     (L.asPi_none_of_ne (by rw [L.tag_lift l2 hL2]; decide)) h23)
-                | sigma _ _ _ _ =>
-                  dsimp only [NextEq, NextEqLower, NextEqLowerView] at h23
-                  rw [L.asSigma_none_of_ne (by rw [L.tag_lift l2 hL2]; decide)]
-                    at h23
-                  exact False.elim h23
           | up v2 =>
             cases v2 with
             | lift vA2 =>
@@ -2980,7 +2147,6 @@ end
   ValEq T1 T2 x1 x2 := NextValEq T1.2 T2.2 x1 x2
   asProp := nextAsProp
   asPi := nextAsPi
-  asSigma := nextAsSigma
   asLift := nextAsLift
   refl T := (propsNext_code T.2).refl
   reflV T x := (propsNext_code T.2).reflV x
@@ -2998,7 +2164,6 @@ end
     | ⟨_, .up (.atom _)⟩ => 0
     | ⟨_, .up (.pi vA vB)⟩ =>
       if (nextViewPropOf (.pi vA vB)).isSome then 1 else 2
-    | ⟨_, .up (.sigma _ _ _ _)⟩ => 3
     | ⟨_, .up (.lift _)⟩ => 4
   tag_prop {T} p h := by
     rcases T with ⟨_, c⟩
@@ -3010,7 +2175,6 @@ end
       · rename_i q hV
         cases v with
         | atom _ => cases hV
-        | sigma _ _ _ _ => cases hV
         | lift _ => cases hV
         | pi vA vB => simp [hV]
     | lower q =>
@@ -3024,7 +2188,6 @@ end
     | up v =>
       cases v with
       | atom _ => cases h
-      | sigma _ _ _ _ => cases h
       | lift _ => cases h
       | pi vA vB =>
         have hNone := nextViewPropOf_none_of_asPi vA vB h
@@ -3034,15 +2197,6 @@ end
       cases hQ : L.asPi q with
       | none => rw [hQ] at h; cases h
       | some pv => exact L.tag_pi pv hQ
-  tag_sigma {T} s h := by
-    rcases T with ⟨_, c⟩
-    cases c with
-    | up v => cases v <;> first | rfl | cases h
-    | lower q =>
-      dsimp only [nextAsSigma] at h
-      cases hQ : L.asSigma q with
-      | none => rw [hQ] at h; cases h
-      | some sv => exact L.tag_sigma sv hQ
   tag_lift {T} l h := by
     rcases T with ⟨_, c⟩
     cases c with
@@ -3071,7 +2225,6 @@ end
         dsimp only [NextEq, NextEqView]; rw [hNone]
         cases nextAsPi ⟨_, c2⟩ <;> exact Iff.rfl
       | atom _ => cases hPi1
-      | sigma _ _ _ _ => cases hPi1
       | lift _ => cases hPi1
     | lower p1' =>
       dsimp only [nextAsPi] at hPi1
@@ -3106,9 +2259,6 @@ end
                 hCod a1.down a2 hV⟩,
                 fun ⟨hDom, hCod⟩ => ⟨hDom, fun a1 a2 hV => hCod ⟨a1⟩ a2 hV⟩⟩
           | atom _ => rfl
-          | sigma _ _ _ _ =>
-            dsimp only [NextEq, NextEqLower, NextEqLowerView, nextAsPi]
-            rw [L.asSigma_none_of_ne (by rw [L.tag_pi pv1 hPi1']; decide)]
           | lift _ =>
             dsimp only [NextEq, NextEqLower, NextEqLowerView, nextAsPi]
             rw [L.asLift_none_of_ne (by rw [L.tag_pi pv1 hPi1']; decide)]
@@ -3124,7 +2274,6 @@ end
         dsimp only [NextValEq, NextValEqView]
         rw [hNone, hPi2]
       | atom _ => cases hPi1
-      | sigma _ _ _ _ => cases hPi1
       | lift _ => cases hPi1
     | lower p1' =>
       dsimp only [nextAsPi] at hPi1
@@ -3154,93 +2303,7 @@ end
             exact ⟨fun h a1 a2 hV => h a1.down a2 hV,
               fun h a1 a2 hV => h ⟨a1⟩ a2 hV⟩
           | atom _ => cases hPi2
-          | sigma _ _ _ _ => cases hPi2
           | lift _ => cases hPi2
-  eq_sigma_iff {T1 T2} s1 hSig1 := by
-    rcases T1 with ⟨_, c1⟩
-    cases c1 with
-    | up v1 =>
-      cases v1 with
-      | sigma _ _ _ _ =>
-        dsimp only [nextAsSigma] at hSig1; cases hSig1
-        rcases T2 with ⟨_, c2⟩; dsimp only [NextEq, NextEqView]
-        cases nextAsSigma ⟨_, c2⟩ <;> exact Iff.rfl
-      | atom _ => cases hSig1
-      | pi _ _ => cases hSig1
-      | lift _ => cases hSig1
-    | lower p1' =>
-      dsimp only [nextAsSigma] at hSig1
-      cases hS1' : L.asSigma p1' with
-      | none => rw [hS1'] at hSig1; cases hSig1
-      | some sv1 =>
-        rw [hS1'] at hSig1; dsimp only [Option.map] at hSig1; cases hSig1
-        rcases T2 with ⟨_, c2⟩
-        cases c2 with
-        | lower p2' =>
-          dsimp only [NextEq, NextEqLower, nextAsSigma]
-          rw [L.eq_sigma_iff sv1 hS1']
-          cases hS2' : L.asSigma p2' with
-          | none => rfl
-          | some sv2 =>
-            dsimp only [Option.map]
-            exact ⟨fun ⟨h1, h2, hF, hS⟩ => ⟨h1, h2, hF, fun a1 a2 hV =>
-              hS a1.down a2.down hV⟩,
-              fun ⟨h1, h2, hF, hS⟩ => ⟨h1, h2, hF, fun a1 a2 hV =>
-                hS ⟨a1⟩ ⟨a2⟩ hV⟩⟩
-        | up v2 =>
-          cases v2 with
-          | sigma m1 m2 vA2 vB2 =>
-            dsimp only [NextEq, NextEqLower, NextEqLowerView, nextAsSigma]
-            rw [hS1']
-            exact ⟨fun ⟨h1, h2, hF, hS⟩ => ⟨h1, h2, hF, fun a1 a2 hV =>
-              hS a1.down a2 hV⟩,
-              fun ⟨h1, h2, hF, hS⟩ => ⟨h1, h2, hF, fun a1 a2 hV =>
-                hS ⟨a1⟩ a2 hV⟩⟩
-          | atom _ => rfl
-          | pi vA2 vB2 =>
-            exact ⟨fun h => False.elim (nextEqLowerView_pi_false_of_none vA2 vB2
-              (L.asProp_none_of_ne (by rw [L.tag_sigma sv1 hS1']; decide))
-              (L.asPi_none_of_ne (by rw [L.tag_sigma sv1 hS1']; decide)) h),
-              False.elim⟩
-          | lift _ =>
-            dsimp only [NextEq, NextEqLower, NextEqLowerView, nextAsSigma]
-            rw [L.asLift_none_of_ne (by rw [L.tag_sigma sv1 hS1']; decide)]
-  valEq_sigma_sigma {T1 T2} s1 s2 hSig1 hSig2 x1 x2 := by
-    rcases T1 with ⟨_, c1⟩
-    cases c1 with
-    | up v1 =>
-      cases v1 with
-      | sigma _ _ _ _ =>
-        dsimp only [nextAsSigma] at hSig1; cases hSig1
-        rcases T2 with ⟨_, c2⟩
-        dsimp only [NextValEq, NextValEqView]; rw [hSig2]; exact Iff.rfl
-      | atom _ => cases hSig1
-      | pi _ _ => cases hSig1
-      | lift _ => cases hSig1
-    | lower p1' =>
-      dsimp only [nextAsSigma] at hSig1
-      cases hS1' : L.asSigma p1' with
-      | none => rw [hS1'] at hSig1; cases hSig1
-      | some sv1 =>
-        rw [hS1'] at hSig1; dsimp only [Option.map] at hSig1; cases hSig1
-        rcases T2 with ⟨_, c2⟩
-        cases c2 with
-        | lower p2' =>
-          dsimp only [nextAsSigma] at hSig2
-          cases hS2' : L.asSigma p2' with
-          | none => rw [hS2'] at hSig2; cases hSig2
-          | some sv2 =>
-            rw [hS2'] at hSig2; dsimp only [Option.map] at hSig2; cases hSig2
-            exact L.valEq_sigma_sigma sv1 sv2 hS1' hS2' x1.down x2.down
-        | up v2 =>
-          cases v2 with
-          | sigma _ _ _ _ =>
-            dsimp only [nextAsSigma] at hSig2; cases hSig2
-            dsimp only [NextValEq, NextValEqLower, NextValEqLowerView]
-            rw [hS1']; exact Iff.rfl
-          | atom _ => cases hSig2
-          | pi _ _ => cases hSig2
-          | lift _ => cases hSig2
   eq_lift_iff {T1 T2} l1 hL1 := by
     rcases T1 with ⟨_, c1⟩
     cases c1 with
@@ -3252,7 +2315,6 @@ end
         cases nextAsLift ⟨_, c2⟩ <;> exact Iff.rfl
       | atom _ => cases hL1
       | pi _ _ => cases hL1
-      | sigma _ _ _ _ => cases hL1
     | lower p1' =>
       dsimp only [nextAsLift] at hL1
       cases hL1' : L.asLift p1' with
@@ -3276,9 +2338,6 @@ end
               (L.asProp_none_of_ne (by rw [L.tag_lift lv1 hL1']; decide))
               (L.asPi_none_of_ne (by rw [L.tag_lift lv1 hL1']; decide)) h),
               False.elim⟩
-          | sigma _ _ _ _ =>
-            dsimp only [NextEq, NextEqLower, NextEqLowerView, nextAsLift]
-            rw [L.asSigma_none_of_ne (by rw [L.tag_lift lv1 hL1']; decide)]
   valEq_lift_lift {T1 T2} l1 l2 hL1 hL2 x1 x2 := by
     rcases T1 with ⟨_, c1⟩
     cases c1 with
@@ -3290,7 +2349,6 @@ end
         dsimp only [NextValEq, NextValEqView]; rw [hL2]
       | atom _ => cases hL1
       | pi _ _ => cases hL1
-      | sigma _ _ _ _ => cases hL1
     | lower p1' =>
       dsimp only [nextAsLift] at hL1
       cases hL1' : L.asLift p1' with
@@ -3314,7 +2372,6 @@ end
               NextValEqLowerView]; rw [hL1']
           | atom _ => cases hL2
           | pi _ _ => cases hL2
-          | sigma _ _ _ _ => cases hL2
 
 
 end

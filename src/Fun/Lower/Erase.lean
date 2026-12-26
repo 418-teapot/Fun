@@ -42,9 +42,12 @@ open Fun.Runtime
     Except CoreError Nat :=
   eraseVarAux ix ix kept mask
 
-@[expose] public def sumTermSize : List Term -> Nat
-  | [] => 0
-  | x :: xs => termSize x + sumTermSize xs
+@[expose] public def wrapTupleProj (ix arity : Nat) (t : RExpr) : RExpr :=
+  let rec go : Nat -> RExpr -> RExpr
+    | 0, acc => acc
+    | n + 1, acc => go n (.snd acc)
+  let shifted := go ix t
+  if ix + 1 < arity then .fst shifted else shifted
 
 @[expose] public def collectAppSpine (t : Term) (acc : List Term) :
     Prod Term (List Term) :=
@@ -56,12 +59,12 @@ open Fun.Runtime
 /-- Bounds collected spine argument sizes so `eraseExpr` terminates
     structurally over `2 * termSize t` without fuel. -/
 public theorem collectAppSpine_bound (t : Term) (acc : List Term) :
-    sumTermSize (collectAppSpine t acc).2 <= termSize t + sumTermSize acc :=
+    termListSize (collectAppSpine t acc).2 <= termSize t + termListSize acc :=
   match t with
   | .app f a => by
     have h := collectAppSpine_bound f (a :: acc)
     simp only [collectAppSpine]
-    simp only [sumTermSize, termSize] at h |-
+    simp only [termListSize, termSize] at h |-
     omega
   | .ann f ty => by
     have h := collectAppSpine_bound f acc
@@ -73,9 +76,11 @@ public theorem collectAppSpine_bound (t : Term) (acc : List Term) :
   | .neverTy | .capRef _ | .pi _ _ _ _ | .lam _ | .var _ | .defRef _
   | .letIn _ _ _ _ | .intLit _ | .primBin _ _ _ _ | .unitRec _ _ _
   | .boolRec _ _ _ _ | .neverRec _ _ | .trapAbort _ _
-  | .sigma _ _ _ _ | .pair _ _ _ _ | .fst _ _ _ | .snd _ _ _
+  | .tupleTy _ | .tupleLit _ | .tupleProj _ _ _ | .refineTy _ _
+  | .baseOf _ | .refineMk _ _ | .unrefine _ | .proofOf _
   | .liftTy _ _ | .lift _ | .lower _
-  | .prop | .isTrue _ | .trueIntro | .falseElim _
+  | .prop | .propTrue | .propAnd _ _ | .predOf _ _ | .propAndIntro _ _
+  | .propWeaken _ _ | .isTrue _ | .trueIntro | .falseElim _
   | .divUnchecked _ _ _ _ _ _ => by
     simp [collectAppSpine]
 
@@ -114,11 +119,11 @@ mutual
       let rr <- eraseExpr prog bound mask r
       .ok (.bin (eraseBinOp op) rl rr)
     | .app fn arg =>
-      have _hSpine : 2 * sumTermSize (collectAppSpine fn [arg]).2 + 1 <
+      have _hSpine : 2 * termListSize (collectAppSpine fn [arg]).2 + 1 <
           2 * termSize t := by
         have hb := collectAppSpine_bound fn [arg]
         subst hTerm
-        simp only [sumTermSize, termSize] at hb |-
+        simp only [termListSize, termSize] at hb |-
         omega
       let spine := collectAppSpine fn [arg]
       match spine.1 with
@@ -126,7 +131,10 @@ mutual
         match prog.defs[id]? with
         | none => .error (.invalidDef id)
         | some d =>
-          if id < bound then
+          if d.retTy == .space 0 then
+            let msg := s!"type-level def {d.name} cannot be called at runtime"
+            .error (.eraseError msg)
+          else if id < bound then
             if spine.2.length == d.params.length then do
               let rArgs <- eraseCallArgs prog bound mask d.params spine.2
               .ok (.call id rArgs)
@@ -139,7 +147,10 @@ mutual
       match prog.defs[id]? with
       | none => .error (.invalidDef id)
       | some d =>
-        if id < bound then
+        if d.retTy == .space 0 then
+          let msg := s!"type-level def {d.name} cannot be used at runtime"
+          .error (.eraseError msg)
+        else if id < bound then
           if d.params.isEmpty then
             .ok (.call id [])
           else
@@ -147,38 +158,27 @@ mutual
         else
           .error (.eraseError s!"forward or recursive call to def {id}")
     | .space _ | .cap | .intTy _ | .unitTy | .boolTy | .neverTy | .capRef _
-    | .pi _ _ _ _ | .lam _ | .sigma _ _ _ _ | .liftTy _ _
-    | .prop | .isTrue _ | .trueIntro =>
+    | .pi _ _ _ _ | .lam _ | .tupleTy _ | .refineTy _ _ | .baseOf _
+    | .proofOf _ | .liftTy _ _ | .prop | .propTrue | .propAnd _ _
+    | .predOf _ _ | .propAndIntro _ _ | .propWeaken _ _
+    | .isTrue _ | .trueIntro =>
       .error (.eraseError "non-runtime term in erased value position")
     | .falseElim _ =>
       .error (.eraseError "falseElim in runtime expression")
-    | .pair m1 m2 a b =>
-      if m1 != .zero && m2 != .zero then do
-        let ra <- eraseExpr prog bound mask a
-        let rb <- eraseExpr prog bound mask b
-        .ok (.pair ra rb)
-      else if m1 != .zero && m2 == .zero then
-        eraseExpr prog bound mask a
-      else if m1 == .zero && m2 != .zero then
-        eraseExpr prog bound mask b
-      else
-        .ok .unit
-    | .fst m1 m2 p =>
-      if m1 == .zero then
-        .error (.eraseError "projection of erased component")
-      else if m2 == .zero then
-        eraseExpr prog bound mask p
+    | .tupleLit es =>
+      have _hEs : 2 * termListSize es + 1 < 2 * termSize t := by
+        subst hTerm
+        simp [termSize]
+        omega
+      eraseTupleElems prog bound mask es
+    | .tupleProj ix arity tuple =>
+      if arity < 2 || ix >= arity then
+        .error (.eraseError "invalid tuple projection index or arity")
       else do
-        let rp <- eraseExpr prog bound mask p
-        .ok (.fst rp)
-    | .snd m1 m2 p =>
-      if m2 == .zero then
-        .error (.eraseError "projection of erased component")
-      else if m1 == .zero then
-        eraseExpr prog bound mask p
-      else do
-        let rp <- eraseExpr prog bound mask p
-        .ok (.snd rp)
+        let rt <- eraseExpr prog bound mask tuple
+        .ok (wrapTupleProj ix arity rt)
+    | .refineMk v _ => eraseExpr prog bound mask v
+    | .unrefine t => eraseExpr prog bound mask t
     | .lift v => eraseExpr prog bound mask v
     | .lower v => eraseExpr prog bound mask v
     | .divUnchecked op _ l r _ _ => do
@@ -189,7 +189,26 @@ mutual
   decreasing_by
     all_goals
       (try subst hTerm)
-      (try dsimp [termSize, sumTermSize] at *)
+      (try dsimp [termSize, termListSize] at *)
+      omega
+
+  @[expose] public def eraseTupleElems (prog : CProgram) (bound : Nat)
+      (mask : List Bool) (es : List Term) : Except CoreError RExpr :=
+    match es with
+    | [a, b] => do
+      let ra <- eraseExpr prog bound mask a
+      let rb <- eraseExpr prog bound mask b
+      .ok (.pair ra rb)
+    | a :: b :: c :: rest => do
+      have _hA : 0 < termSize a := termSize_pos a
+      let ra <- eraseExpr prog bound mask a
+      let rRest <- eraseTupleElems prog bound mask (b :: c :: rest)
+      .ok (.pair ra rRest)
+    | _ => .error (.eraseError "tupleLit requires at least 2 elements")
+  termination_by 2 * termListSize es + 1
+  decreasing_by
+    all_goals
+      (try dsimp [termListSize] at *)
       omega
 
   @[expose] public def eraseCallArgs (prog : CProgram) (bound : Nat)
@@ -207,19 +226,22 @@ mutual
         let rest <- eraseCallArgs prog bound mask ps as
         .ok (ra :: rest)
     | _, _ => .error (.eraseError "argument count mismatch")
-  termination_by 2 * sumTermSize args + 1
+  termination_by 2 * termListSize args + 1
   decreasing_by
     all_goals
-      (try dsimp [sumTermSize] at *)
+      (try dsimp [termListSize] at *)
       omega
 end
 
 @[expose] public def eraseDef (prog : CProgram) (fid : Nat) (d : CDef) :
-    Except CoreError RFunc := do
-  let mask <- buildParamMask prog.caps d.params
-  let arity := (mask.filter id).length
-  let rBody <- eraseExpr prog fid mask d.body
-  .ok { arity := arity, body := rBody }
+    Except CoreError RFunc :=
+  if d.retTy == .space 0 then
+    .ok { arity := 0, body := .unit }
+  else do
+    let mask <- buildParamMask prog.caps d.params
+    let arity := (mask.filter id).length
+    let rBody <- eraseExpr prog fid mask d.body
+    .ok { arity := arity, body := rBody }
 
 @[expose] public def eraseDefsAux (prog : CProgram) (idx : Nat)
     (acc : Array RFunc) : Except CoreError (Array RFunc) :=

@@ -41,11 +41,41 @@ namespace BinOp
 
 end BinOp
 
+public inductive SPat where
+  | var   (loc : Loc) (name : String)
+  | tuple (loc : Loc) (elems : List SPat)
+  deriving Repr, BEq
+
+@[expose] public def SPat.loc : SPat -> Loc
+  | .var l _   => l
+  | .tuple l _ => l
+
 mutual
+  public def SPat.dump : SPat -> String
+    | .var _ name => name
+    | .tuple _ elems =>
+      let elemsStr := String.intercalate " " (SPat.dumpList elems)
+      s!"(tuple {elemsStr})"
+  termination_by p => sizeOf p
+
+  public def SPat.dumpList : List SPat -> List String
+    | [] => []
+    | p :: rest => SPat.dump p :: SPat.dumpList rest
+  termination_by ps => sizeOf ps
+end
+
+mutual
+  public inductive STupleItem where
+    | field       (loc : Loc) (name : Option String) (ty : SType)
+    | whereClause (loc : Loc) (pred : SExpr)
+    deriving Repr, BEq
+
   /-- Surface AST types and expressions (no hardcoded built-in types). -/
   public inductive SType where
     | expr   (expr : SExpr)
-    | refine (loc : Loc) (binder : Option String) (base : SType) (pred : SExpr)
+    | refine (loc : Loc) (binder : Option String) (base : SType)
+        (preds : List SExpr)
+    | tuple  (loc : Loc) (items : List STupleItem)
     deriving Repr, BEq
 
   public inductive SExpr where
@@ -53,7 +83,9 @@ mutual
     | boolLit    (loc : Loc) (value : Bool)
     | unitLit    (loc : Loc)
     | var        (loc : Loc) (name : String)
-    | letIn      (loc : Loc) (name : String) (ty : SType)
+    | typeLit    (loc : Loc) (ty : SType)
+    | tupleLit   (loc : Loc) (elems : List SExpr)
+    | letIn      (loc : Loc) (pat : SPat) (ty : Option SType)
         (value body : SExpr)
     | seq        (loc : Loc) (first rest : SExpr)
     | bin        (loc : Loc) (op : BinOp) (left right : SExpr)
@@ -71,6 +103,8 @@ end
   | .boolLit l _        => l
   | .unitLit l          => l
   | .var l _            => l
+  | .typeLit l _        => l
+  | .tupleLit l _       => l
   | .letIn l _ _ _ _    => l
   | .seq l _ _          => l
   | .bin l _ _ _        => l
@@ -83,14 +117,31 @@ end
 @[expose] public def SType.loc : SType -> Loc
   | .expr e         => e.loc
   | .refine l _ _ _ => l
+  | .tuple l _      => l
 
 mutual
+  public def STupleItem.dump : STupleItem -> String
+    | .field _ none ty => s!"(field {SType.dump ty})"
+    | .field _ (some name) ty => s!"(field {name} {SType.dump ty})"
+    | .whereClause _ pred => s!"(where {SExpr.dump pred})"
+  termination_by it => sizeOf it
+
+  public def STupleItem.dumpList : List STupleItem -> List String
+    | [] => []
+    | it :: rest => STupleItem.dump it :: STupleItem.dumpList rest
+  termination_by its => sizeOf its
+
   public def SType.dump : SType -> String
     | .expr e => SExpr.dump e
-    | .refine _ none base pred =>
-      s!"(refine {SType.dump base} {SExpr.dump pred})"
-    | .refine _ (some name) base pred =>
-      s!"(refine {name} {SType.dump base} {SExpr.dump pred})"
+    | .refine _ none base preds =>
+      let predsStr := String.intercalate " " (SExpr.dumpList preds)
+      s!"(refine {SType.dump base} {predsStr})"
+    | .refine _ (some name) base preds =>
+      let predsStr := String.intercalate " " (SExpr.dumpList preds)
+      s!"(refine {name} {SType.dump base} {predsStr})"
+    | .tuple _ items =>
+      let itemsStr := String.intercalate " " (STupleItem.dumpList items)
+      s!"(tuple {itemsStr})"
   termination_by t => sizeOf t
 
   public def SExpr.dump : SExpr -> String
@@ -98,8 +149,14 @@ mutual
     | .boolLit _ b => s!"(bool {b})"
     | .unitLit _ => "()"
     | .var _ name => s!"(var {name})"
-    | .letIn _ name ty val body =>
-      s!"(let {name} {SType.dump ty} {SExpr.dump val} {SExpr.dump body})"
+    | .typeLit _ ty => SType.dump ty
+    | .tupleLit _ elems =>
+      let elemsStr := String.intercalate " " (SExpr.dumpList elems)
+      s!"(tuple {elemsStr})"
+    | .letIn _ pat (some ty) val body =>
+      s!"(let {pat.dump} {SType.dump ty} {SExpr.dump val} {SExpr.dump body})"
+    | .letIn _ pat none val body =>
+      s!"(let {pat.dump} {SExpr.dump val} {SExpr.dump body})"
     | .seq _ first rest =>
       s!"(seq {SExpr.dump first} {SExpr.dump rest})"
     | .bin _ op l r =>
@@ -180,15 +237,43 @@ public def dump (f : SFunc) : String :=
 
 end SFunc
 
+public structure STypeAlias where
+  loc    : Loc
+  name   : String
+  params : List SParam
+  body   : SType
+  deriving Repr, BEq
+
+namespace STypeAlias
+
+public def dump (a : STypeAlias) : String :=
+  let paramsStr := String.intercalate " " (a.params.map SParam.dump)
+  s!"(type {a.name} ({paramsStr}) {a.body.dump})"
+
+end STypeAlias
+
+public inductive SDecl where
+  | typeAlias (decl : STypeAlias)
+  | func      (decl : SFunc)
+  deriving Repr, BEq
+
+namespace SDecl
+
+public def dump : SDecl -> String
+  | .typeAlias d => d.dump
+  | .func f      => f.dump
+
+end SDecl
+
 public structure SProgram where
-  funcs : List SFunc
+  decls : List SDecl
   deriving Repr, BEq
 
 namespace SProgram
 
 public def dump (p : SProgram) : String :=
-  let funcsStr := String.intercalate "\n" (p.funcs.map fun f => "  " ++ f.dump)
-  s!"(program\n{funcsStr}\n)"
+  let declsStr := String.intercalate "\n" (p.decls.map fun d => "  " ++ d.dump)
+  s!"(program\n{declsStr}\n)"
 
 end SProgram
 

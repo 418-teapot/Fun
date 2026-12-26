@@ -31,6 +31,7 @@ public structure FuncMeta where
   id         : Nat
   paramKinds : List ElabParamKind
   hasCap     : Bool
+  isType     : Bool := false
 
 namespace FuncMeta
 

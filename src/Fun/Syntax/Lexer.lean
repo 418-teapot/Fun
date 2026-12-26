@@ -8,6 +8,7 @@ open Fun.Common
 
 public inductive TokenKind where
   | kwFun
+  | kwType
   | kwLet
   | kwTrue
   | kwFalse
@@ -51,6 +52,7 @@ namespace TokenKind
 
 public def describe : TokenKind -> String
   | .kwFun      => "`fun`"
+  | .kwType     => "`type`"
   | .kwLet      => "`let`"
   | .kwTrue     => "`true`"
   | .kwFalse    => "`false`"
@@ -172,6 +174,7 @@ termination_by chars.size - idx
 private def keywordOrIdent (s : String) : TokenKind :=
   match s with
   | "fun"      => .kwFun
+  | "type"     => .kwType
   | "let"      => .kwLet
   | "true"     => .kwTrue
   | "false"    => .kwFalse
@@ -266,8 +269,8 @@ decreasing_by all_goals omega
 
 end Lexer
 
-/-- Reserves keywords (`fun`/`let`/`true`/`false`/`if`/`else`/`comptime`)
-    and always appends a trailing `.eof` sentinel token. -/
+/-- Reserves keywords (`fun`/`type`/`let`/`true`/`false`/`if`/`else`/
+    `comptime`/`where`) and always appends a trailing `.eof` sentinel token. -/
 public def tokenize (src : String) : Except FunError (Array Token) :=
   let chars := src.toList.toArray
   Lexer.lexLoop chars 0 Loc.start #[]

@@ -71,21 +71,36 @@ public inductive CoreNoCapTerm : Term → Prop where
   | primBin (op : CoreBinOp) (ty : IntType) {l r : Term} :
     CoreNoCapTerm l → CoreNoCapTerm r →
     CoreNoCapTerm (.primBin op ty l r)
-  | sigma {m1 m2 : Mult} {fstTy sndTy : Term} :
-    CoreNoCapTerm fstTy → CoreNoCapTerm sndTy →
-    CoreNoCapTerm (.sigma m1 m2 fstTy sndTy)
-  | pair {m1 m2 : Mult} {fst snd : Term} :
-    CoreNoCapTerm fst → CoreNoCapTerm snd →
-    CoreNoCapTerm (.pair m1 m2 fst snd)
-  | fst {m1 m2 : Mult} {p : Term} :
-    CoreNoCapTerm p → CoreNoCapTerm (.fst m1 m2 p)
-  | snd {m1 m2 : Mult} {p : Term} :
-    CoreNoCapTerm p → CoreNoCapTerm (.snd m1 m2 p)
+  | tupleTy {fs : List Term} :
+    (∀ f ∈ fs, CoreNoCapTerm f) → CoreNoCapTerm (.tupleTy fs)
+  | tupleLit {es : List Term} :
+    (∀ e ∈ es, CoreNoCapTerm e) → CoreNoCapTerm (.tupleLit es)
+  | tupleProj (ix arity : Nat) {t : Term} :
+    CoreNoCapTerm t → CoreNoCapTerm (.tupleProj ix arity t)
+  | refineTy {ty pred : Term} :
+    CoreNoCapTerm ty → CoreNoCapTerm pred →
+    CoreNoCapTerm (.refineTy ty pred)
+  | baseOf {ty : Term} : CoreNoCapTerm ty → CoreNoCapTerm (.baseOf ty)
+  | refineMk {val proof : Term} :
+    CoreNoCapTerm val → CoreNoCapTerm proof →
+    CoreNoCapTerm (.refineMk val proof)
+  | unrefine {t : Term} : CoreNoCapTerm t → CoreNoCapTerm (.unrefine t)
+  | proofOf {t : Term} : CoreNoCapTerm t → CoreNoCapTerm (.proofOf t)
   | liftTy (delta : Nat) {ty : Term} :
     CoreNoCapTerm ty → CoreNoCapTerm (.liftTy delta ty)
   | lift {val : Term} : CoreNoCapTerm val → CoreNoCapTerm (.lift val)
   | lower {val : Term} : CoreNoCapTerm val → CoreNoCapTerm (.lower val)
   | prop : CoreNoCapTerm .prop
+  | propTrue : CoreNoCapTerm .propTrue
+  | propAnd {l r : Term} :
+    CoreNoCapTerm l → CoreNoCapTerm r → CoreNoCapTerm (.propAnd l r)
+  | predOf {ty val : Term} :
+    CoreNoCapTerm ty → CoreNoCapTerm val → CoreNoCapTerm (.predOf ty val)
+  | propAndIntro {l r : Term} :
+    CoreNoCapTerm l → CoreNoCapTerm r → CoreNoCapTerm (.propAndIntro l r)
+  | propWeaken {proof target : Term} :
+    CoreNoCapTerm proof → CoreNoCapTerm target →
+    CoreNoCapTerm (.propWeaken proof target)
   | isTrue {c : Term} : CoreNoCapTerm c → CoreNoCapTerm (.isTrue c)
   | trueIntro : CoreNoCapTerm .trueIntro
   | falseElim {p : Term} : CoreNoCapTerm p → CoreNoCapTerm (.falseElim p)
@@ -94,35 +109,49 @@ public inductive CoreNoCapTerm : Term → Prop where
     CoreNoCapTerm nz → CoreNoCapTerm noOv →
     CoreNoCapTerm (.divUnchecked op ty l r nz noOv)
 
-/-- Syntactic check that a term contains no `.divUnchecked` nodes. -/
-@[expose] public def noDivUnchecked : Term → Bool
-  | .space _ | .cap | .intTy _ | .unitTy | .unitLit | .boolTy | .boolLit _
-  | .neverTy | .capRef _ | .var _ | .defRef _ | .intLit _
-  | .prop | .trueIntro => true
-  | .unitRec m s b =>
-    noDivUnchecked m && noDivUnchecked s && noDivUnchecked b
-  | .boolRec m s t e =>
-    noDivUnchecked m && noDivUnchecked s &&
-      noDivUnchecked t && noDivUnchecked e
-  | .neverRec m s => noDivUnchecked m && noDivUnchecked s
-  | .trapAbort _ c => noDivUnchecked c
-  | .ann t ty => noDivUnchecked t && noDivUnchecked ty
-  | .pi _ _ d c => noDivUnchecked d && noDivUnchecked c
-  | .lam b => noDivUnchecked b
-  | .app f a => noDivUnchecked f && noDivUnchecked a
-  | .letIn _ ty v b =>
-    noDivUnchecked ty && noDivUnchecked v && noDivUnchecked b
-  | .primBin _ _ l r => noDivUnchecked l && noDivUnchecked r
-  | .sigma _ _ a b => noDivUnchecked a && noDivUnchecked b
-  | .pair _ _ a b => noDivUnchecked a && noDivUnchecked b
-  | .fst _ _ p => noDivUnchecked p
-  | .snd _ _ p => noDivUnchecked p
-  | .liftTy _ ty => noDivUnchecked ty
-  | .lift v => noDivUnchecked v
-  | .lower v => noDivUnchecked v
-  | .isTrue c => noDivUnchecked c
-  | .falseElim p => noDivUnchecked p
-  | .divUnchecked _ _ _ _ _ _ => false
+mutual
+  /-- Syntactic check that a term contains no `.divUnchecked` nodes. -/
+  @[expose] public def noDivUnchecked : Term → Bool
+    | .space _ | .cap | .intTy _ | .unitTy | .unitLit | .boolTy | .boolLit _
+    | .neverTy | .capRef _ | .var _ | .defRef _ | .intLit _
+    | .prop | .propTrue | .trueIntro => true
+    | .unitRec m s b =>
+      noDivUnchecked m && noDivUnchecked s && noDivUnchecked b
+    | .boolRec m s t e =>
+      noDivUnchecked m && noDivUnchecked s &&
+        noDivUnchecked t && noDivUnchecked e
+    | .neverRec m s => noDivUnchecked m && noDivUnchecked s
+    | .trapAbort _ c => noDivUnchecked c
+    | .ann t ty => noDivUnchecked t && noDivUnchecked ty
+    | .pi _ _ d c => noDivUnchecked d && noDivUnchecked c
+    | .lam b => noDivUnchecked b
+    | .app f a => noDivUnchecked f && noDivUnchecked a
+    | .letIn _ ty v b =>
+      noDivUnchecked ty && noDivUnchecked v && noDivUnchecked b
+    | .primBin _ _ l r => noDivUnchecked l && noDivUnchecked r
+    | .tupleTy fs => noDivUncheckedList fs
+    | .tupleLit es => noDivUncheckedList es
+    | .tupleProj _ _ t => noDivUnchecked t
+    | .refineTy ty pred => noDivUnchecked ty && noDivUnchecked pred
+    | .baseOf ty => noDivUnchecked ty
+    | .refineMk v p => noDivUnchecked v && noDivUnchecked p
+    | .unrefine t => noDivUnchecked t
+    | .proofOf t => noDivUnchecked t
+    | .liftTy _ ty => noDivUnchecked ty
+    | .lift v => noDivUnchecked v
+    | .lower v => noDivUnchecked v
+    | .propAnd l r => noDivUnchecked l && noDivUnchecked r
+    | .predOf ty v => noDivUnchecked ty && noDivUnchecked v
+    | .propAndIntro l r => noDivUnchecked l && noDivUnchecked r
+    | .propWeaken p tgt => noDivUnchecked p && noDivUnchecked tgt
+    | .isTrue c => noDivUnchecked c
+    | .falseElim p => noDivUnchecked p
+    | .divUnchecked _ _ _ _ _ _ => false
+
+  @[expose] public def noDivUncheckedList : List Term → Bool
+    | [] => true
+    | t :: ts => noDivUnchecked t && noDivUncheckedList ts
+end
 
 /-- Pure Core term: every primitive binary operation is pure and no
     `.divUnchecked` nodes occur. -/
@@ -162,36 +191,133 @@ public inductive CorePureTerm : Term → Prop where
   | primBin (op : CoreBinOp) (ty : IntType) {l r : Term} :
     CorePureTerm l → CorePureTerm r →
     CorePureTerm (.primBin op ty l r)
-  | sigma {m1 m2 : Mult} {fstTy sndTy : Term} :
-    CorePureTerm fstTy → CorePureTerm sndTy →
-    CorePureTerm (.sigma m1 m2 fstTy sndTy)
-  | pair {m1 m2 : Mult} {fst snd : Term} :
-    CorePureTerm fst → CorePureTerm snd → CorePureTerm (.pair m1 m2 fst snd)
-  | fst {m1 m2 : Mult} {p : Term} : CorePureTerm p → CorePureTerm (.fst m1 m2 p)
-  | snd {m1 m2 : Mult} {p : Term} : CorePureTerm p → CorePureTerm (.snd m1 m2 p)
+  | tupleTy {fs : List Term} :
+    (∀ f ∈ fs, CorePureTerm f) → CorePureTerm (.tupleTy fs)
+  | tupleLit {es : List Term} :
+    (∀ e ∈ es, CorePureTerm e) → CorePureTerm (.tupleLit es)
+  | tupleProj (ix arity : Nat) {t : Term} :
+    CorePureTerm t → CorePureTerm (.tupleProj ix arity t)
+  | refineTy {ty pred : Term} :
+    CorePureTerm ty → CorePureTerm pred →
+    CorePureTerm (.refineTy ty pred)
+  | baseOf {ty : Term} : CorePureTerm ty → CorePureTerm (.baseOf ty)
+  | refineMk {val proof : Term} :
+    CorePureTerm val → CorePureTerm proof →
+    CorePureTerm (.refineMk val proof)
+  | unrefine {t : Term} : CorePureTerm t → CorePureTerm (.unrefine t)
+  | proofOf {t : Term} : CorePureTerm t → CorePureTerm (.proofOf t)
   | liftTy (delta : Nat) {ty : Term} :
     CorePureTerm ty → CorePureTerm (.liftTy delta ty)
   | lift {val : Term} : CorePureTerm val → CorePureTerm (.lift val)
   | lower {val : Term} : CorePureTerm val → CorePureTerm (.lower val)
   | prop : CorePureTerm .prop
+  | propTrue : CorePureTerm .propTrue
+  | propAnd {l r : Term} :
+    CorePureTerm l → CorePureTerm r → CorePureTerm (.propAnd l r)
+  | predOf {ty val : Term} :
+    CorePureTerm ty → CorePureTerm val → CorePureTerm (.predOf ty val)
+  | propAndIntro {l r : Term} :
+    CorePureTerm l → CorePureTerm r → CorePureTerm (.propAndIntro l r)
+  | propWeaken {proof target : Term} :
+    CorePureTerm proof → CorePureTerm target →
+    CorePureTerm (.propWeaken proof target)
   | isTrue {c : Term} : CorePureTerm c → CorePureTerm (.isTrue c)
   | trueIntro : CorePureTerm .trueIntro
   | falseElim {p : Term} : CorePureTerm p → CorePureTerm (.falseElim p)
+
+private theorem noDivUncheckedList_mem {ts : List Term} {t : Term}
+    (h : noDivUncheckedList ts = true) (hMem : t ∈ ts) :
+    noDivUnchecked t = true := by
+  induction ts with
+  | nil => cases hMem
+  | cons x xs ih =>
+    simp only [noDivUncheckedList, Bool.and_eq_true] at h
+    rcases List.mem_cons.mp hMem with rfl | hXs
+    · exact h.1
+    · exact ih h.2 hXs
+
+private theorem termSize_mem_le_termListSize {x : Term} {xs : List Term}
+    (h : x ∈ xs) : termSize x ≤ termListSize xs := by
+  induction xs with
+  | nil => cases h
+  | cons y ys ih =>
+    rcases List.mem_cons.mp h with rfl | hYs
+    · simp [termListSize]
+    · have := ih hYs; simp [termListSize]; omega
 
 /-- A `CoreNoCapTerm` without `.divUnchecked` is a `CorePureTerm`. -/
 public theorem coreNoCapTerm_noDivUnchecked_is_corePureTerm {t : Term}
     (hNoCap : CoreNoCapTerm t) (hNoDiv : noDivUnchecked t = true) :
     CorePureTerm t := by
-  induction hNoCap with
+  cases hNoCap with
   | divUnchecked => simp [noDivUnchecked] at hNoDiv
-  | _ =>
-    simp_all only [noDivUnchecked, Bool.and_eq_true, true_implies]
-    constructor <;> assumption
+  | @tupleTy fs hFs =>
+    simp only [noDivUnchecked] at hNoDiv
+    exact .tupleTy fun f hf =>
+      have _hLt : termSize f < termSize (.tupleTy fs) := by
+        have := termSize_mem_le_termListSize hf
+        simp [termSize]; omega
+      coreNoCapTerm_noDivUnchecked_is_corePureTerm (hFs f hf)
+        (noDivUncheckedList_mem hNoDiv hf)
+  | @tupleLit es hEs =>
+    simp only [noDivUnchecked] at hNoDiv
+    exact .tupleLit fun e he =>
+      have _hLt : termSize e < termSize (.tupleLit es) := by
+        have := termSize_mem_le_termListSize he
+        simp [termSize]; omega
+      coreNoCapTerm_noDivUnchecked_is_corePureTerm (hEs e he)
+        (noDivUncheckedList_mem hNoDiv he)
+  | space | cap | intTy | capRef | var | defRef | intLit | unitTy | unitLit
+  | boolTy | boolLit | neverTy | prop | propTrue | trueIntro =>
+    constructor
+  | lam h1 | tupleProj _ _ h1 | baseOf h1 | unrefine h1 | proofOf h1
+  | liftTy _ h1 | lift h1 | lower h1 | isTrue h1 | falseElim h1 =>
+    simp only [noDivUnchecked] at hNoDiv
+    constructor
+    exact coreNoCapTerm_noDivUnchecked_is_corePureTerm h1 hNoDiv
+  | pi h1 h2 | app h1 h2 | ann h1 h2 | primBin _ _ h1 h2 | neverRec h1 h2
+  | refineTy h1 h2 | refineMk h1 h2 | propAnd h1 h2 | predOf h1 h2
+  | propAndIntro h1 h2 | propWeaken h1 h2 =>
+    simp only [noDivUnchecked, Bool.and_eq_true] at hNoDiv
+    constructor <;>
+      exact coreNoCapTerm_noDivUnchecked_is_corePureTerm ‹_› (by simp [hNoDiv])
+  | unitRec h1 h2 h3 | letIn h1 h2 h3 =>
+    simp only [noDivUnchecked, Bool.and_eq_true] at hNoDiv
+    constructor <;>
+      exact coreNoCapTerm_noDivUnchecked_is_corePureTerm ‹_› (by simp [hNoDiv])
+  | boolRec h1 h2 h3 h4 =>
+    simp only [noDivUnchecked, Bool.and_eq_true] at hNoDiv
+    constructor <;>
+      exact coreNoCapTerm_noDivUnchecked_is_corePureTerm ‹_› (by simp [hNoDiv])
+termination_by termSize t
+decreasing_by
+  all_goals
+    (try simp_all only [termSize])
+    try omega
 
 /-- Pure Core program: every definition body satisfies `CorePureTerm`. -/
 public structure CorePure (prog : CProgram) : Prop where
   defs_pure : ∀ (fid : Nat) (h : fid < prog.defs.size),
     CorePureTerm (prog.defs[fid]).body
+
+/-- Runtime type obtained by shifting down `ix` nested right-associated
+    pairs. -/
+@[expose] public def shiftTupleRTy : Nat → RTy → Option RTy
+  | 0, ty => some ty
+  | n + 1, .pair _ b => shiftTupleRTy n b
+  | _, _ => none
+
+/-- Runtime element type extracted by `wrapTupleProj ix arity`. -/
+@[expose] public def wrapTupleProjRTy (ix arity : Nat) (ty : RTy) :
+    Option RTy :=
+  match shiftTupleRTy ix ty with
+  | some shifted =>
+    if ix + 1 < arity then
+      match shifted with
+      | .pair a _ => some a
+      | _ => none
+    else some shifted
+  | none => none
 
 mutual
   /-- Core term whose runtime-erased subexpressions produce a value of
@@ -255,6 +381,7 @@ mutual
     | app {env : List (Option RTy)} {fn arg : Term} {targetId : Nat}
         {d : CDef} {args : List Term}
         (hDef : prog.defs[targetId]? = some d)
+        (hNotType : (d.retTy == .space 0) = false)
         (hSig : targetId < sigs.size)
         (hSpine : collectAppSpine fn [arg] = (.defRef targetId, args))
         (hArgs : CoreErasedArgs prog sigs env d.params args
@@ -262,37 +389,27 @@ mutual
       CoreErasedTyped prog sigs env (.app fn arg) (sigs[targetId]'hSig).ret
     | defRef {env : List (Option RTy)} {targetId : Nat} {d : CDef}
         (hDef : prog.defs[targetId]? = some d)
+        (hNotType : (d.retTy == .space 0) = false)
         (hSig : targetId < sigs.size)
         (hEmpty : d.params = [])
         (hSigParams : (sigs[targetId]'hSig).params = []) :
       CoreErasedTyped prog sigs env (.defRef targetId)
         (sigs[targetId]'hSig).ret
-    | pair {env : List (Option RTy)} {m1 m2 : Mult} {a b : Term}
-        {t1 t2 : RTy} :
-      m1 ≠ .zero → m2 ≠ .zero →
-      CoreErasedTyped prog sigs env a t1 →
-      CoreErasedTyped prog sigs env b t2 →
-      CoreErasedTyped prog sigs env (.pair m1 m2 a b) (.pair t1 t2)
-    | pairFst {env : List (Option RTy)} {m1 : Mult} {a b : Term} {t1 : RTy} :
-      m1 ≠ .zero → CoreErasedTyped prog sigs env a t1 →
-      CoreErasedTyped prog sigs env (.pair m1 .zero a b) t1
-    | pairSnd {env : List (Option RTy)} {m2 : Mult} {a b : Term} {t2 : RTy} :
-      m2 ≠ .zero → CoreErasedTyped prog sigs env b t2 →
-      CoreErasedTyped prog sigs env (.pair .zero m2 a b) t2
-    | pairErased {env : List (Option RTy)} (a b : Term) :
-      CoreErasedTyped prog sigs env (.pair .zero .zero a b) .unit
-    | fst {env : List (Option RTy)} {m1 m2 : Mult} {p : Term} {t1 t2 : RTy} :
-      m1 ≠ .zero → m2 ≠ .zero → CoreErasedTyped prog sigs env p (.pair t1 t2) →
-      CoreErasedTyped prog sigs env (.fst m1 m2 p) t1
-    | fstErased {env : List (Option RTy)} {m1 : Mult} {p : Term} {t1 : RTy} :
-      m1 ≠ .zero → CoreErasedTyped prog sigs env p t1 →
-      CoreErasedTyped prog sigs env (.fst m1 .zero p) t1
-    | snd {env : List (Option RTy)} {m1 m2 : Mult} {p : Term} {t1 t2 : RTy} :
-      m1 ≠ .zero → m2 ≠ .zero → CoreErasedTyped prog sigs env p (.pair t1 t2) →
-      CoreErasedTyped prog sigs env (.snd m1 m2 p) t2
-    | sndErased {env : List (Option RTy)} {m2 : Mult} {p : Term} {t2 : RTy} :
-      m2 ≠ .zero → CoreErasedTyped prog sigs env p t2 →
-      CoreErasedTyped prog sigs env (.snd .zero m2 p) t2
+    | tupleLit {env : List (Option RTy)} {es : List Term} {rty : RTy} :
+      CoreErasedTuple prog sigs env es rty →
+      CoreErasedTyped prog sigs env (.tupleLit es) rty
+    | tupleProj {env : List (Option RTy)} (ix arity : Nat) {tuple : Term}
+        {tupTy elemTy : RTy} :
+      2 ≤ arity → ix < arity →
+      CoreErasedTyped prog sigs env tuple tupTy →
+      wrapTupleProjRTy ix arity tupTy = some elemTy →
+      CoreErasedTyped prog sigs env (.tupleProj ix arity tuple) elemTy
+    | refineMk {env : List (Option RTy)} {val proof : Term} {ty : RTy} :
+      CoreErasedTyped prog sigs env val ty →
+      CoreErasedTyped prog sigs env (.refineMk val proof) ty
+    | unrefine {env : List (Option RTy)} {t : Term} {ty : RTy} :
+      CoreErasedTyped prog sigs env t ty →
+      CoreErasedTyped prog sigs env (.unrefine t) ty
     | lift {env : List (Option RTy)} {v : Term} {ty : RTy} :
       CoreErasedTyped prog sigs env v ty →
       CoreErasedTyped prog sigs env (.lift v) ty
@@ -305,6 +422,20 @@ mutual
       CoreErasedTyped prog sigs env r (.int ty) →
       CoreErasedTyped prog sigs env
         (.divUnchecked op ty l r nz noOv) (.int ty)
+
+  /-- Tuple element typing mirroring right-nested pair erasure in
+      `eraseTupleElems`. -/
+  public inductive CoreErasedTuple (prog : CProgram) (sigs : Array FuncSig) :
+      List (Option RTy) → List Term → RTy → Prop where
+    | pair {env : List (Option RTy)} {a b : Term} {ta tb : RTy} :
+      CoreErasedTyped prog sigs env a ta →
+      CoreErasedTyped prog sigs env b tb →
+      CoreErasedTuple prog sigs env [a, b] (.pair ta tb)
+    | cons {env : List (Option RTy)} {a b c : Term} {rest : List Term}
+        {ta trest : RTy} :
+      CoreErasedTyped prog sigs env a ta →
+      CoreErasedTuple prog sigs env (b :: c :: rest) trest →
+      CoreErasedTuple prog sigs env (a :: b :: c :: rest) (.pair ta trest)
 
   /-- Call-argument typing for saturated calls: erased parameters skip
       typing while kept parameters type-check against `sigs`. -/
@@ -346,11 +477,14 @@ public structure CoreErasedProgTyping (prog : CProgram)
     (sigs : Array FuncSig) : Prop where
   size_eq : prog.defs.size = sigs.size
   defs_typed : ∀ (fid : Nat) (h : fid < prog.defs.size),
-    ∃ paramEnv : List (Option RTy),
-      ParamsErasedEnv prog (prog.defs[fid]).params paramEnv
-        (sigs[fid]'(size_eq ▸ h)).params ∧
-      CoreErasedTyped prog sigs paramEnv.reverse
-        (prog.defs[fid]).body (sigs[fid]'(size_eq ▸ h)).ret
+    ((prog.defs[fid].retTy == .space 0) = true ∧
+      sigs[fid]'(size_eq ▸ h) = { params := [], ret := .unit }) ∨
+    ((prog.defs[fid].retTy == .space 0) = false ∧
+      ∃ paramEnv : List (Option RTy),
+        ParamsErasedEnv prog (prog.defs[fid]).params paramEnv
+          (sigs[fid]'(size_eq ▸ h)).params ∧
+        CoreErasedTyped prog sigs paramEnv.reverse
+          (prog.defs[fid]).body (sigs[fid]'(size_eq ▸ h)).ret)
 
 /-- Core program whose definitions admit a consistent runtime signature
     assignment under `CoreErasedTyped`. -/
@@ -519,17 +653,25 @@ private theorem eraseDefsAux_ok (prog : CProgram) :
 private theorem eraseDef_ok {prog : CProgram} {fid : Nat} {d : CDef}
     {rf : RFunc}
     (h : eraseDef prog fid d = .ok rf) :
-    rf.arity = ((keptMask prog d).filter _root_.id).length ∧
-      eraseExpr prog fid (keptMask prog d) d.body = .ok rf.body := by
+    ((d.retTy == .space 0) = true ∧ rf = { arity := 0, body := .unit }) ∨
+    ((d.retTy == .space 0) = false ∧
+      rf.arity = ((keptMask prog d).filter _root_.id).length ∧
+      eraseExpr prog fid (keptMask prog d) d.body = .ok rf.body) := by
   unfold eraseDef at h
-  unpack_bind h => mask, hMask
-  have hMaskEq := buildParamMask_ok hMask
-  unpack_bind h => rBody, hBody
-  have hEq := Except.ok.inj h
-  subst hEq
-  simp only [keptMask] at hMaskEq ⊢
-  rw [← hMaskEq]
-  exact ⟨rfl, hBody⟩
+  cases hRet : (d.retTy == .space 0) with
+  | true =>
+    simp only [hRet, ↓reduceIte, Except.ok.injEq] at h
+    exact Or.inl ⟨rfl, h.symm⟩
+  | false =>
+    simp only [hRet, Bool.false_eq_true, ↓reduceIte] at h
+    unpack_bind h => mask, hMask
+    have hMaskEq := buildParamMask_ok hMask
+    unpack_bind h => rBody, hBody
+    have hEq := Except.ok.inj h
+    subst hEq
+    simp only [keptMask] at hMaskEq ⊢
+    rw [← hMaskEq]
+    exact Or.inr ⟨trivial, rfl, hBody⟩
 
 private theorem filterMap_id_reverse {α : Type} (l : List (Option α)) :
     l.reverse.filterMap _root_.id = (l.filterMap _root_.id).reverse := by
@@ -617,9 +759,12 @@ private theorem collectAppSpine_pure {t : Term} {acc : List Term}
   | .space _ | .cap | .intTy _ | .unitTy | .unitLit | .unitRec _ _ _
   | .boolTy | .boolLit _ | .boolRec _ _ _ _ | .neverTy | .neverRec _ _
   | .trapAbort _ _ | .capRef _ | .pi _ _ _ _ | .lam _ | .var _ | .defRef _
-  | .letIn _ _ _ _ | .intLit _ | .primBin _ _ _ _ | .sigma _ _ _ _
-  | .pair _ _ _ _ | .fst _ _ _ | .snd _ _ _ | .liftTy _ _ | .lift _
-  | .lower _ | .prop | .isTrue _ | .trueIntro | .falseElim _
+  | .letIn _ _ _ _ | .intLit _ | .primBin _ _ _ _
+  | .tupleTy _ | .tupleLit _ | .tupleProj _ _ _ | .refineTy _ _
+  | .baseOf _ | .refineMk _ _ | .unrefine _ | .proofOf _
+  | .liftTy _ _ | .lift _ | .lower _
+  | .prop | .propTrue | .propAnd _ _ | .predOf _ _ | .propAndIntro _ _
+  | .propWeaken _ _ | .isTrue _ | .trueIntro | .falseElim _
   | .divUnchecked _ _ _ _ _ _ =>
     ⟨ht, hAcc⟩
 termination_by termSize t
@@ -666,6 +811,50 @@ private theorem mult_ne_zero_beq {m : Mult} (h : m ≠ .zero) :
 private theorem mult_zero_beq :
     (Mult.zero == Mult.zero) = true ∧ (Mult.zero != Mult.zero) = false :=
   ⟨rfl, rfl⟩
+
+private theorem wrapTupleProjGo_hasType {sigs : Array FuncSig}
+    {bound : Nat} {env : List RTy} {ix : Nat} {re : RExpr}
+    {ty shiftedTy : RTy}
+    (hRe : ExprHasType sigs bound env re ty)
+    (hShift : shiftTupleRTy ix ty = some shiftedTy) :
+    ExprHasType sigs bound env (wrapTupleProj.go ix re) shiftedTy := by
+  induction ix generalizing re ty with
+  | zero =>
+    simp only [shiftTupleRTy, Option.some.injEq] at hShift
+    subst hShift
+    simpa [wrapTupleProj.go] using hRe
+  | succ ix' ih =>
+    cases ty with
+    | pair a b =>
+      simp only [shiftTupleRTy] at hShift
+      simpa [wrapTupleProj.go] using ih (.snd hRe) hShift
+    | _ => simp [shiftTupleRTy] at hShift
+
+private theorem wrapTupleProj_hasType {sigs : Array FuncSig}
+    {bound : Nat} {env : List RTy} {ix arity : Nat} {re : RExpr}
+    {tupTy elemTy : RTy}
+    (hRe : ExprHasType sigs bound env re tupTy)
+    (hProj : wrapTupleProjRTy ix arity tupTy = some elemTy) :
+    ExprHasType sigs bound env (wrapTupleProj ix arity re) elemTy := by
+  unfold wrapTupleProjRTy at hProj
+  cases hShift : shiftTupleRTy ix tupTy with
+  | none => simp [hShift] at hProj
+  | some shifted =>
+    simp only [hShift] at hProj
+    have hShifted := wrapTupleProjGo_hasType hRe hShift
+    unfold wrapTupleProj
+    split at hProj <;> rename_i hLt
+    · simp only [hLt, ↓reduceIte]
+      cases shifted with
+      | pair a b =>
+        simp only [Option.some.injEq] at hProj
+        subst hProj
+        exact .fst hShifted
+      | _ => simp at hProj
+    · simp only [hLt, ↓reduceIte]
+      simp only [Option.some.injEq] at hProj
+      subst hProj
+      exact hShifted
 
 mutual
   private theorem eraseExpr_hasType {prog : CProgram} {sigs : Array FuncSig}
@@ -716,7 +905,8 @@ mutual
       finish_ok hEr (.ifElse (eraseExpr_hasType hScrut hScrutEr)
         (by simpa using eraseExpr_hasType hThen hThenEr)
         (by simpa using eraseExpr_hasType hElse hElseEr))
-    | neverRec hInner | ann hInner | lift hInner | lower hInner =>
+    | neverRec hInner | ann hInner | refineMk hInner | unrefine hInner
+    | lift hInner | lower hInner =>
       unfold eraseExpr at hEr; exact eraseExpr_hasType hInner hEr
     | trapAbort reason _ ty =>
       simp only [eraseExpr] at hEr
@@ -731,74 +921,44 @@ mutual
           | rw [← eraseBinOp_int ty hOp]
           | rw [← eraseBinOp_cmp ty hOp]
         exact .bin (eraseExpr_hasType hL hLEr) (eraseExpr_hasType hR hREr))
-    | @app _ fn arg targetId d args hDef hSig hSpine hArgs =>
+    | @app _ fn arg targetId d args hDef hNotType hSig hSpine hArgs =>
       have hb := collectAppSpine_bound fn [arg]
       have hS1 : (collectAppSpine fn [arg]).1 = .defRef targetId :=
         congrArg Prod.fst hSpine
       have hS2 : (collectAppSpine fn [arg]).2 = args :=
         congrArg Prod.snd hSpine
-      have _hPos : 2 * sumTermSize args + 1 < 2 * termSize (.app fn arg) := by
+      have _hPos : 2 * termListSize args + 1 < 2 * termSize (.app fn arg) := by
         rw [← hS2]
-        simp only [sumTermSize, termSize] at hb ⊢
+        simp only [termListSize, termSize] at hb ⊢
         omega
       unfold eraseExpr at hEr
       dsimp only at hEr
       rw [hS1, hS2] at hEr
       dsimp only at hEr
       rw [hDef] at hEr
+      simp only [hNotType, Bool.false_eq_true, ↓reduceIte] at hEr
       unpack_guard dite_ok_err hEr => hBound
       unpack_guard ite_bool_ok_err hEr => hLen
       unpack_bind hEr => rArgs, hArgsEr
       finish_ok hEr (.call hBound hSig (eraseCallArgs_hasType hArgs hArgsEr))
-    | @defRef _ targetId d hDef hSig _ hSigParams =>
+    | @defRef _ targetId d hDef hNotType hSig _ hSigParams =>
       unfold eraseExpr at hEr
       rw [hDef] at hEr
+      simp only [hNotType, Bool.false_eq_true, ↓reduceIte] at hEr
       unpack_guard dite_ok_err hEr => hBound
       unpack_guard ite_bool_ok_err hEr => hEmpty
       finish_ok hEr (.call hBound hSig (by rw [hSigParams]; exact .nil))
-    | pair hm1 hm2 hA hB =>
+    | @tupleLit _ es _ hTup =>
       unfold eraseExpr at hEr
-      simp only [(mult_ne_zero_beq hm1).2, (mult_ne_zero_beq hm2).2,
-        Bool.and_self, ↓reduceIte] at hEr
-      unpack_bind hEr => ra, hAEr
-      unpack_bind hEr => rb, hBEr
-      finish_ok hEr (.pair (eraseExpr_hasType hA hAEr)
-        (eraseExpr_hasType hB hBEr))
-    | pairFst hm1 hA =>
+      exact eraseTupleElems_hasType hTup hEr
+    | @tupleProj _ ix arity tuple _ _ hAr hIx hTup hProj =>
       unfold eraseExpr at hEr
-      simp only [(mult_ne_zero_beq hm1).2, mult_zero_beq.1, mult_zero_beq.2,
-        Bool.and_false, Bool.and_true, Bool.false_eq_true, ↓reduceIte] at hEr
-      exact eraseExpr_hasType hA hEr
-    | pairSnd hm2 hB =>
-      unfold eraseExpr at hEr
-      simp only [(mult_ne_zero_beq hm2).2, mult_zero_beq.1, mult_zero_beq.2,
-        Bool.and_true, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hEr
-      exact eraseExpr_hasType hB hEr
-    | pairErased _ _ =>
-      simp only [eraseExpr, BEq.beq, bne] at hEr
-      finish_ok hEr .unit
-    | fst hm1 hm2 hP =>
-      unfold eraseExpr at hEr
-      simp only [(mult_ne_zero_beq hm1).1, (mult_ne_zero_beq hm2).1,
-        Bool.false_eq_true, ↓reduceIte] at hEr
-      unpack_bind hEr => rp, hPEr
-      finish_ok hEr (.fst (eraseExpr_hasType hP hPEr))
-    | fstErased hm1 hP =>
-      unfold eraseExpr at hEr
-      simp only [(mult_ne_zero_beq hm1).1, mult_zero_beq.1,
-        Bool.false_eq_true, ↓reduceIte] at hEr
-      exact eraseExpr_hasType hP hEr
-    | snd hm1 hm2 hP =>
-      unfold eraseExpr at hEr
-      simp only [(mult_ne_zero_beq hm1).1, (mult_ne_zero_beq hm2).1,
-        Bool.false_eq_true, ↓reduceIte] at hEr
-      unpack_bind hEr => rp, hPEr
-      finish_ok hEr (.snd (eraseExpr_hasType hP hPEr))
-    | sndErased hm2 hP =>
-      unfold eraseExpr at hEr
-      simp only [(mult_ne_zero_beq hm2).1, mult_zero_beq.1,
-        Bool.false_eq_true, ↓reduceIte] at hEr
-      exact eraseExpr_hasType hP hEr
+      have hCond : (arity < 2 || decide (ix ≥ arity)) = false := by
+        simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not, Nat.not_lt]
+        exact ⟨by omega, by omega⟩
+      simp only [hCond, Bool.false_eq_true, ↓reduceIte] at hEr
+      unpack_bind hEr => rt, hTEr
+      finish_ok hEr (wrapTupleProj_hasType (eraseExpr_hasType hTup hTEr) hProj)
     | @divUnchecked _ op ty _ _ _ _ hL hR =>
       unfold eraseExpr at hEr
       unpack_bind hEr => rl, hLEr
@@ -810,7 +970,35 @@ mutual
   decreasing_by
     all_goals
       (try rw [hTerm])
-      (try dsimp only [termSize, sumTermSize] at *)
+      (try dsimp only [termSize, termListSize] at *)
+      omega
+
+  private theorem eraseTupleElems_hasType {prog : CProgram}
+      {sigs : Array FuncSig} {bound : Nat} {env : List (Option RTy)}
+      {es : List Term} {rty : RTy} {re : RExpr}
+      (hTup : CoreErasedTuple prog sigs env es rty)
+      (hEr : eraseTupleElems prog bound (env.map Option.isSome) es = .ok re) :
+      ExprHasType sigs bound (env.filterMap _root_.id) re rty := by
+    generalize hEsEq : es = es0 at hTup hEr
+    cases hTup with
+    | pair hA hB =>
+      unfold eraseTupleElems at hEr
+      unpack_bind hEr => ra, hAEr
+      unpack_bind hEr => rb, hBEr
+      finish_ok hEr (.pair (eraseExpr_hasType hA hAEr)
+        (eraseExpr_hasType hB hBEr))
+    | @cons _ a b c rest _ _ hA hRest =>
+      have _hA : 0 < termSize a := termSize_pos a
+      unfold eraseTupleElems at hEr
+      unpack_bind hEr => ra, hAEr
+      unpack_bind hEr => rRest, hRestEr
+      finish_ok hEr (.pair (eraseExpr_hasType hA hAEr)
+        (eraseTupleElems_hasType hRest hRestEr))
+  termination_by 2 * termListSize es + 1
+  decreasing_by
+    all_goals
+      (try rw [hEsEq])
+      (try dsimp only [termListSize] at *)
       omega
 
   private theorem eraseCallArgs_hasType {prog : CProgram} {sigs : Array FuncSig}
@@ -844,11 +1032,11 @@ mutual
       unpack_bind hEr => rest, hRestEr
       finish_ok hEr (.cons (eraseExpr_hasType hA hAEr)
         (eraseCallArgs_hasType hRest hRestEr))
-  termination_by 2 * sumTermSize args + 1
+  termination_by 2 * termListSize args + 1
   decreasing_by
     all_goals
       (try rw [hArgsEq])
-      (try dsimp only [sumTermSize] at *)
+      (try dsimp only [termListSize] at *)
       omega
 end
 
@@ -894,33 +1082,44 @@ public theorem eraseProgram_wellFormed {prog : CProgram} {rProg : RProgram}
       main_lt := by simpa [hSize] using hMainLt
       main_params := ?_
       funcs_typed := ?_ }
-  · obtain ⟨mainEnv, hMainParams, _⟩ := hProg.defs_typed prog.mainId hMainLt
-    obtain ⟨hMainFilter, hMainMask⟩ := paramsErasedEnv_spec hMainParams
-    rw [← hMainEq, ← hMainMask] at hMaskEq
-    rw [hMaskEq] at hAnyFalse
-    rw [← hMainFilter]
-    have hRev := any_isSome_false_filterMap mainEnv.reverse hAnyFalse
-    rw [filterMap_id_reverse, List.reverse_eq_nil_iff] at hRev
-    exact hRev
+  · rcases hProg.defs_typed prog.mainId hMainLt with
+      ⟨_, hMainSig⟩ | ⟨_, mainEnv, hMainParams, _⟩
+    · rw [hMainSig]
+    · obtain ⟨hMainFilter, hMainMask⟩ := paramsErasedEnv_spec hMainParams
+      rw [← hMainEq, ← hMainMask] at hMaskEq
+      rw [hMaskEq] at hAnyFalse
+      rw [← hMainFilter]
+      have hRev := any_isSome_false_filterMap mainEnv.reverse hAnyFalse
+      rw [filterMap_id_reverse, List.reverse_eq_nil_iff] at hRev
+      exact hRev
   · intro fid hFid
     have hFidDefs : fid < prog.defs.size := by simpa [hSize] using hFid
     obtain ⟨rf, hErDef, hRfGet⟩ := hElem fid (Nat.zero_le _) hFidDefs
     have hFuncsEq : funcs[fid] = rf :=
       Option.some.inj (by rw [← Array.getElem?_eq_getElem hFid, hRfGet])
-    obtain ⟨hRfArity, hRfBody⟩ := eraseDef_ok hErDef
-    obtain ⟨paramEnv, hParamEnv, hBodyTyped⟩ := hProg.defs_typed fid hFidDefs
-    obtain ⟨hFilter, hParamMask⟩ := paramsErasedEnv_spec hParamEnv
-    have hMaskEq' : keptMask prog prog.defs[fid] =
-        paramEnv.reverse.map Option.isSome := by
-      simpa [keptMask] using hParamMask.symm
-    refine
-      { arity_eq := ?_
-        body_typed := ?_ }
-    · rw [hFuncsEq, hRfArity, hMaskEq', filter_isSome_length,
-        filterMap_id_reverse, List.length_reverse, hFilter]
-    · rw [hFuncsEq, ← hFilter, ← filterMap_id_reverse]
-      rw [hMaskEq'] at hRfBody
-      exact eraseExpr_hasType hBodyTyped hRfBody
+    rcases eraseDef_ok hErDef with
+      ⟨hRetZero, hRfEq⟩ | ⟨hRetNe, hRfArity, hRfBody⟩
+    · rcases hProg.defs_typed fid hFidDefs with
+        ⟨_, hSigEq⟩ | ⟨hNotZero, _⟩
+      · refine
+          { arity_eq := by rw [hFuncsEq, hRfEq, hSigEq]; rfl
+            body_typed := by rw [hFuncsEq, hRfEq, hSigEq]; exact .unit }
+      · simp [hRetZero] at hNotZero
+    · rcases hProg.defs_typed fid hFidDefs with
+        ⟨hRetZero, _⟩ | ⟨_, paramEnv, hParamEnv, hBodyTyped⟩
+      · simp [hRetZero] at hRetNe
+      · obtain ⟨hFilter, hParamMask⟩ := paramsErasedEnv_spec hParamEnv
+        have hMaskEq' : keptMask prog prog.defs[fid] =
+            paramEnv.reverse.map Option.isSome := by
+          simpa [keptMask] using hParamMask.symm
+        refine
+          { arity_eq := ?_
+            body_typed := ?_ }
+        · rw [hFuncsEq, hRfArity, hMaskEq', filter_isSome_length,
+            filterMap_id_reverse, List.length_reverse, hFilter]
+        · rw [hFuncsEq, ← hFilter, ← filterMap_id_reverse]
+          rw [hMaskEq'] at hRfBody
+          exact eraseExpr_hasType hBodyTyped hRfBody
 
 /-- Derives `rProg.mainId < rProg.funcs.size` from successful erasure. -/
 public theorem eraseProgram_main_lt {prog : CProgram} {rProg : RProgram}
@@ -944,6 +1143,21 @@ public theorem eraseProgram_eval_correct {prog : CProgram} {rProg : RProgram}
         (finalState res) :=
   eval_correct (eraseProgram_wellFormed hTyped hErase)
     (eraseProgram_main_lt hErase) res
+
+private theorem wrapTupleProjGo_trapFree {ix : Nat} {re : RExpr}
+    (hRe : RuntimeTrapFree re) :
+    RuntimeTrapFree (wrapTupleProj.go ix re) := by
+  induction ix generalizing re with
+  | zero => simpa [wrapTupleProj.go] using hRe
+  | succ ix' ih => simpa [wrapTupleProj.go] using ih (.snd hRe)
+
+private theorem wrapTupleProj_trapFree {ix arity : Nat} {re : RExpr}
+    (hRe : RuntimeTrapFree re) :
+    RuntimeTrapFree (wrapTupleProj ix arity re) := by
+  unfold wrapTupleProj
+  split
+  · exact .fst (wrapTupleProjGo_trapFree hRe)
+  · exact wrapTupleProjGo_trapFree hRe
 
 mutual
   private theorem eraseExpr_trapFree {prog : CProgram} {bound : Nat}
@@ -987,7 +1201,8 @@ mutual
       finish_ok hEr (.ifElse (eraseExpr_trapFree hScrutPure hScrutEr)
         (eraseExpr_trapFree hThenPure hThenEr)
         (eraseExpr_trapFree hElsePure hElseEr))
-    | neverRec _ hInner | ann hInner _ | lift hInner | lower hInner =>
+    | neverRec _ hInner | ann hInner _ | refineMk hInner _ | unrefine hInner
+    | lift hInner | lower hInner =>
       unfold eraseExpr at hEr; exact eraseExpr_trapFree hInner hEr
     | @primBin op _ l r hLPure hRPure =>
       unfold eraseExpr at hEr
@@ -1001,9 +1216,9 @@ mutual
         (List.mem_singleton.mp ha) ▸ hArgPure
       have hb := collectAppSpine_bound fn [arg]
       have _hPos :
-          2 * sumTermSize (collectAppSpine fn [arg]).2 + 1 <
+          2 * termListSize (collectAppSpine fn [arg]).2 + 1 <
             2 * termSize (.app fn arg) := by
-        simp only [sumTermSize, termSize] at hb ⊢; omega
+        simp only [termListSize, termSize] at hb ⊢; omega
       unfold eraseExpr at hEr
       dsimp only at hEr
       cases hHead : (collectAppSpine fn [arg]).1 with
@@ -1013,6 +1228,7 @@ mutual
         | none => simp [hDef] at hEr
         | some d =>
           simp only [hDef] at hEr
+          unpack_guard ite_bool_err_ok hEr => hNotType
           unpack_guard dite_ok_err hEr => hBound
           unpack_guard ite_bool_ok_err hEr => hLen
           unpack_bind hEr => rArgs, hArgsEr
@@ -1024,46 +1240,60 @@ mutual
       | none => simp [hDef] at hEr
       | some d =>
         simp only [hDef] at hEr
+        unpack_guard ite_bool_err_ok hEr => hNotType
         unpack_guard dite_ok_err hEr => hBound
         unpack_guard ite_bool_ok_err hEr => hEmpty
         finish_ok hEr (.call fun _ hMem => by simp at hMem)
-    | pair hAPure hBPure =>
+    | tupleLit hEs =>
       unfold eraseExpr at hEr
-      split at hEr
-      · unpack_bind hEr => ra, hAEr
-        unpack_bind hEr => rb, hBEr
-        finish_ok hEr (.pair (eraseExpr_trapFree hAPure hAEr)
-          (eraseExpr_trapFree hBPure hBEr))
-      · split at hEr
-        · exact eraseExpr_trapFree hAPure hEr
-        · split at hEr
-          · exact eraseExpr_trapFree hBPure hEr
-          · finish_ok hEr .unit
-    | fst hPPure =>
+      exact eraseTupleElems_trapFree hEs hEr
+    | tupleProj ix arity hT =>
       unfold eraseExpr at hEr
-      split at hEr
-      · simp at hEr
-      · split at hEr
-        · exact eraseExpr_trapFree hPPure hEr
-        · unpack_bind hEr => rp, hPEr
-          finish_ok hEr (.fst (eraseExpr_trapFree hPPure hPEr))
-    | snd hPPure =>
-      unfold eraseExpr at hEr
-      split at hEr
-      · simp at hEr
-      · split at hEr
-        · exact eraseExpr_trapFree hPPure hEr
-        · unpack_bind hEr => rp, hPEr
-          finish_ok hEr (.snd (eraseExpr_trapFree hPPure hPEr))
+      unpack_guard ite_bool_err_ok hEr => hCond
+      unpack_bind hEr => rt, hTEr
+      finish_ok hEr (wrapTupleProj_trapFree (eraseExpr_trapFree hT hTEr))
     | space _ | cap | intTy _ | unitTy | boolTy | neverTy | capRef _
-    | pi _ _ | lam _ | sigma _ _ | liftTy _ _
-    | prop | isTrue _ | trueIntro | falseElim _ =>
+    | pi _ _ | lam _ | tupleTy _ | refineTy _ _ | baseOf _ | proofOf _
+    | liftTy _ _ | prop | propTrue | propAnd _ _ | predOf _ _
+    | propAndIntro _ _ | propWeaken _ _ | isTrue _ | trueIntro
+    | falseElim _ =>
       simp [eraseExpr] at hEr
   termination_by 2 * termSize t
   decreasing_by
     all_goals
       (try rw [hTerm])
-      (try dsimp only [termSize, sumTermSize] at *)
+      (try dsimp only [termSize, termListSize] at *)
+      omega
+
+  private theorem eraseTupleElems_trapFree {prog : CProgram} {bound : Nat}
+      {mask : List Bool} {es : List Term} {re : RExpr}
+      (hPure : ∀ e ∈ es, CorePureTerm e)
+      (hEr : eraseTupleElems prog bound mask es = .ok re) :
+      RuntimeTrapFree re := by
+    match es with
+    | [a, b] =>
+      have hA : CorePureTerm a := hPure a (by simp)
+      have hB : CorePureTerm b := hPure b (by simp)
+      unfold eraseTupleElems at hEr
+      unpack_bind hEr => ra, hAEr
+      unpack_bind hEr => rb, hBEr
+      finish_ok hEr (.pair (eraseExpr_trapFree hA hAEr)
+        (eraseExpr_trapFree hB hBEr))
+    | a :: b :: c :: rest =>
+      have hA : CorePureTerm a := hPure a (by simp)
+      have hRest : ∀ x ∈ b :: c :: rest, CorePureTerm x :=
+        fun x hx => hPure x (by simp [hx])
+      have _hPos : 0 < termSize a := termSize_pos a
+      unfold eraseTupleElems at hEr
+      unpack_bind hEr => ra, hAEr
+      unpack_bind hEr => rRest, hRestEr
+      finish_ok hEr (.pair (eraseExpr_trapFree hA hAEr)
+        (eraseTupleElems_trapFree hRest hRestEr))
+    | [] | [_] => simp [eraseTupleElems] at hEr
+  termination_by 2 * termListSize es + 1
+  decreasing_by
+    all_goals
+      (try dsimp only [termListSize] at *)
       omega
 
   private theorem eraseCallArgs_trapFree {prog : CProgram} {bound : Nat}
@@ -1098,10 +1328,10 @@ mutual
         rcases List.mem_cons.mp hx with rfl | hMem
         · exact eraseExpr_trapFree hAPure hAEr
         · exact eraseCallArgs_trapFree hAsPure hRestEr x hMem
-  termination_by 2 * sumTermSize args + 1
+  termination_by 2 * termListSize args + 1
   decreasing_by
     all_goals
-      (try dsimp only [sumTermSize] at *)
+      (try dsimp only [termListSize] at *)
       omega
 end
 
@@ -1120,9 +1350,10 @@ public theorem eraseProgram_trapFree {prog : CProgram} {rProg : RProgram}
   obtain ⟨rf, hErDef, hRfGet⟩ := hElem fid (Nat.zero_le _) hFidDefs
   have hFuncsEq : funcs[fid] = rf :=
     Option.some.inj (by rw [← Array.getElem?_eq_getElem hFid, hRfGet])
-  obtain ⟨_, hRfBody⟩ := eraseDef_ok hErDef
-  rw [hFuncsEq]
-  exact eraseExpr_trapFree (hPure.defs_pure fid hFidDefs) hRfBody
+  rcases eraseDef_ok hErDef with ⟨_, hRfEq⟩ | ⟨_, _, hRfBody⟩
+  · rw [hFuncsEq, hRfEq]; exact .unit
+  · rw [hFuncsEq]
+    exact eraseExpr_trapFree (hPure.defs_pure fid hFidDefs) hRfBody
 
 mutual
   private theorem evalExpr_trapFree_ok {rProg : RProgram}

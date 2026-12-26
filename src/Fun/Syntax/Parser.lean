@@ -208,6 +208,87 @@ private def parseCommaList {A : Type} (tokens : Array Token) (start : Nat)
   else
     .error (FunError.parse (peekAt tokens start).loc emptyErr)
 
+private def isNamedPrefix (tokens : Array Token) (pos : Nat) : Bool :=
+  match (peekAt tokens pos).kind with
+  | .ident _ => (peekAt tokens (pos + 1)).kind == .colon
+  | _        => false
+
+private def parsePat (tokens : Array Token) (pos : Nat)
+    (_hPos : pos <= tokens.size) : Except FunError (Adv SPat tokens pos) := do
+  if h : pos < tokens.size then
+    let tok := tokens[pos]
+    match tok.kind with
+    | .ident name =>
+      .ok { val := .var tok.loc name, next := pos + 1,
+            hLt := by omega, hBnd := by omega }
+    | .lparen =>
+      match consumeKind? tokens (pos + 1) .rparen with
+      | some rp =>
+        .error (FunError.parse rp.val "empty tuple pattern is not supported")
+      | none =>
+        let first <- parsePat tokens (pos + 1) (by omega)
+        match consumeKind? tokens first.next .comma with
+        | none =>
+          let rp <- expectKind tokens first.next .rparen "`)`"
+          .ok (rp.liftAdv (by have := first.hLt; omega)
+            |>.map fun _ => first.val)
+        | some pComma =>
+          if (peekAt tokens pComma.next).kind == .rparen then
+            let msg := "single-element tuple patterns are not supported"
+            .error (FunError.parse tok.loc msg)
+          else
+            let rest <- parseCommaListTail tokens pos first.next
+              (by have := first.hLt; omega) first.hBnd .rparen fun p _hGt hp =>
+                (parsePat tokens p hp).map Adv.toRes
+            let rp <- expectKind tokens rest.next .rparen "`)`"
+            .ok (rp.liftAdv (by
+                have := first.hLt; have := rest.hLe; omega)
+              |>.map fun _ => .tuple tok.loc (first.val :: rest.val))
+    | _ =>
+      let msg := s!"expected pattern, found {tok.kind.describe}"
+      .error (FunError.parse tok.loc msg)
+  else
+    let msg := "expected pattern, found end of file"
+    .error (FunError.parse (peekAt tokens pos).loc msg)
+termination_by tokens.size - pos
+
+private inductive ParenTailItem where
+  | expr (e : SExpr)
+  | item (it : STupleItem)
+
+private def sexprToSType : SExpr -> SType
+  | .typeLit _ ty => ty
+  | e             => .expr e
+
+private def splitTupleItems : List STupleItem ->
+    Prod (List (Prod (Option String) SType)) (List SExpr)
+  | [] => ([], [])
+  | .field _ b t :: rest =>
+    let (fs, ps) := splitTupleItems rest
+    ((b, t) :: fs, ps)
+  | .whereClause _ p :: rest =>
+    let (fs, ps) := splitTupleItems rest
+    (fs, p :: ps)
+
+private def buildParenType (loc : Loc) (items : List STupleItem)
+    (sawComma : Bool) : Except FunError SType :=
+  let (fields, preds) := splitTupleItems items
+  match fields with
+  | [(b, t)] =>
+    if preds.isEmpty then
+      if sawComma then
+        let msg := "single-element tuple types are not supported"
+        .error (FunError.parse loc msg)
+      else if b.isSome then
+        let msg := "named field requires a tuple or `where` clause"
+        .error (FunError.parse loc msg)
+      else
+        .ok t
+    else
+      .ok (.refine loc b t preds)
+  | _ :: _ :: _ => .ok (.tuple loc items)
+  | [] => .error (FunError.parse loc "expected type inside parentheses")
+
 -- Precedence-ranked mutual recursion over `(tokens.size - pos, rank)`,
 -- without fuel.
 mutual
@@ -377,10 +458,51 @@ mutual
           .ok { val := .unitLit tok.loc, next := rp.next,
                 hLt := by have := rp.hLt; omega, hBnd := rp.hBnd }
         | none =>
-          let inner <- parseExpr tokens (pos + 1) (by omega)
-          let rp <- expectKind tokens inner.next .rparen "`)`"
-          .ok (rp.liftAdv (by have := inner.hLt; omega)
-            |>.map fun _ => inner.val)
+          if (peekAt tokens (pos + 1)).kind == .kwWhere then
+            let msg := "expected type or expression before `where`"
+            .error (FunError.parse (peekAt tokens (pos + 1)).loc msg)
+          else if isNamedPrefix tokens (pos + 1) then
+            let tyRes <- parseParenTypeBody tokens tok.loc (pos + 1) (by omega)
+            .ok (tyRes.liftAdv (by omega) |>.map (.typeLit tok.loc))
+          else
+            let first <- parseExpr tokens (pos + 1) (by omega)
+            match consumeKind? tokens first.next .comma with
+            | none =>
+              let rp <- expectKind tokens first.next .rparen "`)`"
+              .ok (rp.liftAdv (by have := first.hLt; omega)
+                |>.map fun _ => first.val)
+            | some pComma =>
+              if (peekAt tokens pComma.next).kind == .rparen then
+                let msg := "single-element tuples are not supported"
+                .error (FunError.parse tok.loc msg)
+              else
+                let tail <- parseParenTail tokens pComma.next pComma.hBnd
+                let rp <- expectKind tokens tail.next .rparen "`)`"
+                let hasTypeItem := tail.val.any fun
+                  | .item _ => true
+                  | .expr _ => false
+                if hasTypeItem then
+                  let firstItem := STupleItem.field first.val.loc none
+                    (sexprToSType first.val)
+                  let restItems := tail.val.map fun
+                    | .expr e => STupleItem.field e.loc none (sexprToSType e)
+                    | .item it => it
+                  match buildParenType tok.loc (firstItem :: restItems)
+                      true with
+                  | .ok ty =>
+                    .ok (rp.liftAdv (by
+                        have := first.hLt; have := pComma.hLt
+                        have := tail.hLe; omega)
+                      |>.map fun _ => .typeLit tok.loc ty)
+                  | .error err => .error err
+                else
+                  let restExprs := tail.val.filterMap fun
+                    | .expr e => some e
+                    | .item _ => none
+                  .ok (rp.liftAdv (by
+                      have := first.hLt; have := pComma.hLt
+                      have := tail.hLe; omega)
+                    |>.map fun _ => .tupleLit tok.loc (first.val :: restExprs))
       | .ident name =>
         match consumeKind? tokens (pos + 1) .lparen with
         | some lp =>
@@ -403,6 +525,9 @@ mutual
   decreasing_by
     . exact Prod.Lex.right _ (by omega)
     . apply Prod.Lex.left; omega
+    . apply Prod.Lex.left; omega
+    . apply Prod.Lex.left
+      have := first.hLt; have := pComma.hLt; have := pComma.hBnd; omega
     . apply Prod.Lex.left; have := lp.hLt; omega
 
   private def parseIf (tokens : Array Token) (pos : Nat)
@@ -435,81 +560,227 @@ mutual
       (hPos : pos <= tokens.size) : Except FunError (Adv SType tokens pos) := do
     match consumeKind? tokens pos .lparen with
     | some lp =>
-      let isNamed : Bool :=
-        match (peekAt tokens lp.next).kind with
-        | .ident _ => (peekAt tokens (lp.next + 1)).kind == .colon
-        | _        => false
-      if isNamed then
-        let nameTok <- expectIdent tokens lp.next "binder name"
-        let pColon <- expectKind tokens nameTok.next .colon "`:`"
-        let base <- parseType tokens pColon.next pColon.hBnd
-        let pComma <- expectKind tokens base.next .comma "`,`"
-        let pWhere <- expectKind tokens pComma.next .kwWhere "`where`"
-        let pred <- parseExpr tokens pWhere.next pWhere.hBnd
-        let pRP <- expectKind tokens pred.next .rparen "`)`"
-        .ok (pRP.liftAdv (by
-            have := lp.hLt; have := nameTok.hLt; have := pColon.hLt
-            have := base.hLt; have := pComma.hLt; have := pWhere.hLt
-            have := pred.hLt; omega)
-          |>.map fun _ =>
-            .refine lp.val (some nameTok.val.val) base.val pred.val)
-      else
-        match consumeKind? tokens lp.next .rparen with
-        | some rp =>
-          .ok (rp.liftAdv (Nat.le_of_lt lp.hLt) |>.map fun _ =>
-            .expr (.unitLit lp.val))
-        | none =>
-          let base <- parseType tokens lp.next lp.hBnd
-          match consumeKind? tokens base.next .comma with
-          | some pComma =>
-            let pWhere <- expectKind tokens pComma.next .kwWhere "`where`"
-            let pred <- parseExpr tokens pWhere.next pWhere.hBnd
-            let pRP <- expectKind tokens pred.next .rparen "`)`"
-            .ok (pRP.liftAdv (by
-                have := lp.hLt; have := base.hLt; have := pComma.hLt
-                have := pWhere.hLt; have := pred.hLt; omega)
-              |>.map fun _ => .refine lp.val none base.val pred.val)
-          | none =>
-            let pRP <- expectKind tokens base.next .rparen "`)`"
-            .ok (pRP.liftAdv (by
-                have := lp.hLt; have := base.hLt; omega)
-              |>.map fun _ => base.val)
+      let res <- parseParenTypeBody tokens lp.val lp.next lp.hBnd
+      .ok (res.liftAdv (Nat.le_of_lt lp.hLt))
     | none =>
       let e <- parseExpr tokens pos hPos
-      .ok (e.map .expr)
+      .ok (e.map sexprToSType)
   termination_by (tokens.size - pos, 16)
   decreasing_by
-    . apply Prod.Lex.left
-      have := lp.hLt; have := nameTok.hLt; have := pColon.hLt
-      have := pColon.hBnd; omega
-    . apply Prod.Lex.left
-      have := lp.hLt; have := nameTok.hLt; have := pColon.hLt
-      have := base.hLt; have := pComma.hLt; have := pWhere.hLt
-      have := pWhere.hBnd; omega
-    . apply Prod.Lex.left
-      have := lp.hLt; have := lp.hBnd; omega
-    . apply Prod.Lex.left
-      have := lp.hLt; have := base.hLt; have := pComma.hLt
-      have := pWhere.hLt; have := pWhere.hBnd; omega
+    . apply Prod.Lex.left; have := lp.hLt; have := lp.hBnd; omega
     . exact Prod.Lex.right _ (by omega)
+
+  private def parseParenTypeBody (tokens : Array Token) (lpLoc : Loc)
+      (pos : Nat) (hPos : pos <= tokens.size) :
+      Except FunError (Adv SType tokens pos) := do
+    match consumeKind? tokens pos .rparen with
+    | some rp =>
+      .ok (rp.map fun _ => .expr (.unitLit lpLoc))
+    | none =>
+      if (peekAt tokens pos).kind == .kwWhere then
+        let msg := "expected type before `where`"
+        .error (FunError.parse (peekAt tokens pos).loc msg)
+      else
+        let firstRes : Except FunError (Adv STupleItem tokens pos) :=
+          if isNamedPrefix tokens pos then do
+            let nameTok <- expectIdent tokens pos "binder name"
+            let pColon <- expectKind tokens nameTok.next .colon "`:`"
+            let ty <- parseType tokens pColon.next pColon.hBnd
+            .ok (ty.liftAdv (by
+                have := nameTok.hLt; have := pColon.hLt; omega)
+              |>.map fun t => .field nameTok.val.loc (some nameTok.val.val) t)
+          else do
+            let ty <- parseType tokens pos hPos
+            .ok (ty.map fun t => .field t.loc none t)
+        let first <- firstRes
+        match consumeKind? tokens first.next .comma with
+        | none =>
+          let rp <- expectKind tokens first.next .rparen "`)`"
+          match buildParenType lpLoc [first.val] false with
+          | .ok ty =>
+            .ok (rp.liftAdv (by have := first.hLt; omega) |>.map fun _ => ty)
+          | .error err => .error err
+        | some pComma =>
+          if (peekAt tokens pComma.next).kind == .rparen then
+            let msg := "single-element tuple types are not supported"
+            .error (FunError.parse lpLoc msg)
+          else
+            let tail <- parseTupleTypeTail tokens pComma.next pComma.hBnd
+            let rp <- expectKind tokens tail.next .rparen "`)`"
+            match buildParenType lpLoc (first.val :: tail.val) true with
+            | .ok ty =>
+              .ok (rp.liftAdv (by
+                  have := first.hLt; have := pComma.hLt
+                  have := tail.hLe; omega)
+                |>.map fun _ => ty)
+            | .error err => .error err
+  termination_by (tokens.size - pos, 17)
+  decreasing_by
+    . apply Prod.Lex.left
+      have := nameTok.hLt; have := pColon.hLt; have := pColon.hBnd; omega
+    . exact Prod.Lex.right _ (by omega)
+    . apply Prod.Lex.left
+      have := first.hLt; have := pComma.hLt; have := pComma.hBnd; omega
+
+  private def parseTupleTypeTail (tokens : Array Token) (pos : Nat)
+      (hPos : pos <= tokens.size) :
+      Except FunError (Res (List STupleItem) tokens pos) := do
+    if (peekAt tokens pos).kind == .rparen then
+      .ok (Res.pure [] pos hPos)
+    else
+      match consumeKind? tokens pos .kwWhere with
+      | some kw =>
+        let pred <- parseExpr tokens kw.next kw.hBnd
+        let item := STupleItem.whereClause kw.val pred.val
+        match consumeKind? tokens pred.next .comma with
+        | none =>
+          .ok { val := [item], next := pred.next,
+                hLe := by have := kw.hLt; have := pred.hLt; omega,
+                hBnd := pred.hBnd }
+        | some pComma =>
+          let rest <- parseTupleTypeTail tokens pComma.next pComma.hBnd
+          .ok (rest.lift (by
+              have := kw.hLt; have := pred.hLt; have := pComma.hLt; omega)
+            |>.map fun xs => item :: xs)
+      | none =>
+        if isNamedPrefix tokens pos then
+          let nameTok <- expectIdent tokens pos "binder name"
+          let pColon <- expectKind tokens nameTok.next .colon "`:`"
+          let ty <- parseType tokens pColon.next pColon.hBnd
+          let item := STupleItem.field nameTok.val.loc
+            (some nameTok.val.val) ty.val
+          match consumeKind? tokens ty.next .comma with
+          | none =>
+            .ok { val := [item], next := ty.next,
+                  hLe := by
+                    have := nameTok.hLt; have := pColon.hLt
+                    have := ty.hLt; omega,
+                  hBnd := ty.hBnd }
+          | some pComma =>
+            let rest <- parseTupleTypeTail tokens pComma.next pComma.hBnd
+            .ok (rest.lift (by
+                have := nameTok.hLt; have := pColon.hLt
+                have := ty.hLt; have := pComma.hLt; omega)
+              |>.map fun xs => item :: xs)
+        else
+          let ty <- parseType tokens pos hPos
+          let item := STupleItem.field ty.val.loc none ty.val
+          match consumeKind? tokens ty.next .comma with
+          | none =>
+            .ok { val := [item], next := ty.next,
+                  hLe := Nat.le_of_lt ty.hLt, hBnd := ty.hBnd }
+          | some pComma =>
+            let rest <- parseTupleTypeTail tokens pComma.next pComma.hBnd
+            .ok (rest.lift (by have := ty.hLt; have := pComma.hLt; omega)
+              |>.map fun xs => item :: xs)
+  termination_by (tokens.size - pos, 18)
+  decreasing_by
+    . apply Prod.Lex.left; have := kw.hLt; have := kw.hBnd; omega
+    . apply Prod.Lex.left
+      have := kw.hLt; have := pred.hLt; have := pComma.hLt
+      have := pComma.hBnd; omega
+    . apply Prod.Lex.left
+      have := nameTok.hLt; have := pColon.hLt; have := pColon.hBnd; omega
+    . apply Prod.Lex.left
+      have := nameTok.hLt; have := pColon.hLt
+      have := ty.hLt; have := pComma.hLt; have := pComma.hBnd; omega
+    . exact Prod.Lex.right _ (by omega)
+    . apply Prod.Lex.left
+      have := ty.hLt; have := pComma.hLt; have := pComma.hBnd; omega
+
+  private def parseParenTail (tokens : Array Token) (pos : Nat)
+      (hPos : pos <= tokens.size) :
+      Except FunError (Res (List ParenTailItem) tokens pos) := do
+    if (peekAt tokens pos).kind == .rparen then
+      .ok (Res.pure [] pos hPos)
+    else
+      match consumeKind? tokens pos .kwWhere with
+      | some kw =>
+        let pred <- parseExpr tokens kw.next kw.hBnd
+        let item := ParenTailItem.item (.whereClause kw.val pred.val)
+        match consumeKind? tokens pred.next .comma with
+        | none =>
+          .ok { val := [item], next := pred.next,
+                hLe := by have := kw.hLt; have := pred.hLt; omega,
+                hBnd := pred.hBnd }
+        | some pComma =>
+          let rest <- parseParenTail tokens pComma.next pComma.hBnd
+          .ok (rest.lift (by
+              have := kw.hLt; have := pred.hLt; have := pComma.hLt; omega)
+            |>.map fun xs => item :: xs)
+      | none =>
+        if isNamedPrefix tokens pos then
+          let nameTok <- expectIdent tokens pos "binder name"
+          let pColon <- expectKind tokens nameTok.next .colon "`:`"
+          let ty <- parseType tokens pColon.next pColon.hBnd
+          let item := ParenTailItem.item
+            (.field nameTok.val.loc (some nameTok.val.val) ty.val)
+          match consumeKind? tokens ty.next .comma with
+          | none =>
+            .ok { val := [item], next := ty.next,
+                  hLe := by
+                    have := nameTok.hLt; have := pColon.hLt
+                    have := ty.hLt; omega,
+                  hBnd := ty.hBnd }
+          | some pComma =>
+            let rest <- parseParenTail tokens pComma.next pComma.hBnd
+            .ok (rest.lift (by
+                have := nameTok.hLt; have := pColon.hLt
+                have := ty.hLt; have := pComma.hLt; omega)
+              |>.map fun xs => item :: xs)
+        else
+          let e <- parseExpr tokens pos hPos
+          let item := ParenTailItem.expr e.val
+          match consumeKind? tokens e.next .comma with
+          | none =>
+            .ok { val := [item], next := e.next,
+                  hLe := Nat.le_of_lt e.hLt, hBnd := e.hBnd }
+          | some pComma =>
+            let rest <- parseParenTail tokens pComma.next pComma.hBnd
+            .ok (rest.lift (by have := e.hLt; have := pComma.hLt; omega)
+              |>.map fun xs => item :: xs)
+  termination_by (tokens.size - pos, 19)
+  decreasing_by
+    . apply Prod.Lex.left; have := kw.hLt; have := kw.hBnd; omega
+    . apply Prod.Lex.left
+      have := kw.hLt; have := pred.hLt; have := pComma.hLt
+      have := pComma.hBnd; omega
+    . apply Prod.Lex.left
+      have := nameTok.hLt; have := pColon.hLt; have := pColon.hBnd; omega
+    . apply Prod.Lex.left
+      have := nameTok.hLt; have := pColon.hLt
+      have := ty.hLt; have := pComma.hLt; have := pComma.hBnd; omega
+    . exact Prod.Lex.right _ (by omega)
+    . apply Prod.Lex.left
+      have := e.hLt; have := pComma.hLt; have := pComma.hBnd; omega
 
   private def parseBlockBody (tokens : Array Token) (pos : Nat)
       (hPos : pos <= tokens.size) :
       Except FunError (Adv SExpr tokens pos) := do
     match consumeKind? tokens pos .kwLet with
     | some kw =>
-      let nameTok <- expectIdent tokens kw.next "variable name"
-      let pColon <- expectKind tokens nameTok.next .colon "`:`"
-      let ty <- parseType tokens pColon.next pColon.hBnd
-      let pEq <- expectKind tokens ty.next .eq "`=`"
-      let val <- parseExpr tokens pEq.next pEq.hBnd
-      let pSemi <- expectKind tokens val.next .semi "`;`"
-      let body <- parseBlockBody tokens pSemi.next pSemi.hBnd
-      .ok (body.liftAdv (by
-          have := kw.hLt; have := nameTok.hLt; have := pColon.hLt
-          have := ty.hLt; have := pEq.hLt; have := val.hLt
-          have := pSemi.hLt; omega)
-        |>.map (.letIn kw.val nameTok.val.val ty.val val.val))
+      let pat <- parsePat tokens kw.next kw.hBnd
+      match consumeKind? tokens pat.next .colon with
+      | some pColon =>
+        let ty <- parseType tokens pColon.next pColon.hBnd
+        let pEq <- expectKind tokens ty.next .eq "`=`"
+        let val <- parseExpr tokens pEq.next pEq.hBnd
+        let pSemi <- expectKind tokens val.next .semi "`;`"
+        let body <- parseBlockBody tokens pSemi.next pSemi.hBnd
+        .ok (body.liftAdv (by
+            have := kw.hLt; have := pat.hLt; have := pColon.hLt
+            have := ty.hLt; have := pEq.hLt; have := val.hLt
+            have := pSemi.hLt; omega)
+          |>.map (.letIn kw.val pat.val (some ty.val) val.val))
+      | none =>
+        let pEq <- expectKind tokens pat.next .eq "`=`"
+        let val <- parseExpr tokens pEq.next pEq.hBnd
+        let pSemi <- expectKind tokens val.next .semi "`;`"
+        let body <- parseBlockBody tokens pSemi.next pSemi.hBnd
+        .ok (body.liftAdv (by
+            have := kw.hLt; have := pat.hLt
+            have := pEq.hLt; have := val.hLt; have := pSemi.hLt; omega)
+          |>.map (.letIn kw.val pat.val none val.val))
     | none =>
       if h : pos < tokens.size then
         let first <- parseExpr tokens pos hPos
@@ -523,18 +794,24 @@ mutual
       else
         let msg := "expected block body expression"
         .error (FunError.parse (peekAt tokens pos).loc msg)
-  termination_by (tokens.size - pos, 17)
+  termination_by (tokens.size - pos, 20)
   decreasing_by
     . apply Prod.Lex.left
-      have := kw.hLt; have := nameTok.hLt
+      have := kw.hLt; have := pat.hLt
       have := pColon.hLt; have := pColon.hBnd; omega
     . apply Prod.Lex.left
-      have := kw.hLt; have := nameTok.hLt; have := pColon.hLt
+      have := kw.hLt; have := pat.hLt; have := pColon.hLt
       have := ty.hLt; have := pEq.hLt; have := pEq.hBnd; omega
     . apply Prod.Lex.left
-      have := kw.hLt; have := nameTok.hLt; have := pColon.hLt
+      have := kw.hLt; have := pat.hLt; have := pColon.hLt
       have := ty.hLt; have := pEq.hLt; have := val.hLt
       have := pSemi.hLt; have := pSemi.hBnd; omega
+    . apply Prod.Lex.left
+      have := kw.hLt; have := pat.hLt; have := pEq.hLt
+      have := pEq.hBnd; omega
+    . apply Prod.Lex.left
+      have := kw.hLt; have := pat.hLt; have := pEq.hLt
+      have := val.hLt; have := pSemi.hLt; have := pSemi.hBnd; omega
     . exact Prod.Lex.right _ (by omega)
     . apply Prod.Lex.left
       have := first.hLt; have := pSemi.hLt; have := pSemi.hBnd; omega
@@ -547,7 +824,7 @@ mutual
     let pClose <- expectKind tokens body.next .rbrace "`}`"
     .ok (pClose.liftAdv (by have := pOpen.hLt; have := body.hLt; omega)
       |>.map fun _ => body.val)
-  termination_by (tokens.size - pos, 18)
+  termination_by (tokens.size - pos, 21)
   decreasing_by
     apply Prod.Lex.left
     have := pOpen.hLt; have := pOpen.hBnd; omega
@@ -626,11 +903,11 @@ private def parseAttrs (tokens : Array Token) (pos : Nat)
     .ok (Res.pure [] pos hPos)
 termination_by tokens.size - pos
 
-private def parseFunction (tokens : Array Token) (pos : Nat)
-    (hPos : pos <= tokens.size) : Except FunError (Adv SFunc tokens pos) := do
-  let attrs <- parseAttrs tokens pos hPos
-  let fTok <- expectKind tokens attrs.next .kwFun "`fun`"
-  let loc := if attrs.val.isEmpty then fTok.val else (peekAt tokens pos).loc
+private def parseFunctionAfterAttrs (tokens : Array Token) (attrLoc : Loc)
+    (attrs : List SAttr) (pos : Nat) (_hPos : pos <= tokens.size) :
+    Except FunError (Adv SFunc tokens pos) := do
+  let fTok <- expectKind tokens pos .kwFun "`fun`"
+  let loc := if attrs.isEmpty then fTok.val else attrLoc
   let nameTok <- expectIdent tokens fTok.next "function name"
   let pLP <- expectKind tokens nameTok.next .lparen "`(`"
   let params <- parseCommaList tokens pLP.next pLP.hBnd .rparen
@@ -641,27 +918,79 @@ private def parseFunction (tokens : Array Token) (pos : Nat)
   let retTy <- parseType tokens pArrow.next pArrow.hBnd
   let body <- parseBlock tokens retTy.next retTy.hBnd
   .ok (body.liftAdv (by
-      have := attrs.hLe; have := fTok.hLt; have := nameTok.hLt
+      have := fTok.hLt; have := nameTok.hLt
       have := pLP.hLt; have := params.hLe; have := pRP.hLt
       have := pArrow.hLt; have := retTy.hLt; omega)
     |>.map fun bodyExpr =>
-      { loc, attrs := attrs.val, name := nameTok.val.val,
+      { loc, attrs, name := nameTok.val.val,
         params := params.val, retTy := retTy.val, body := bodyExpr })
 
-private def parseFunctionsTail (tokens : Array Token) (pos : Nat)
-    (hPos : pos <= tokens.size) : Except FunError (List SFunc) := do
+private def parseTypeAlias (tokens : Array Token) (pos : Nat)
+    (_hPos : pos <= tokens.size) :
+    Except FunError (Adv STypeAlias tokens pos) := do
+  let tTok <- expectKind tokens pos .kwType "`type`"
+  let nameTok <- expectIdent tokens tTok.next "type name"
+  let paramsRes <-
+    match consumeKind? tokens nameTok.next .lparen with
+    | some lp => do
+      let ps <- parseCommaList tokens lp.next lp.hBnd .rparen
+        "expected parameter or `)`" fun p _hLe hp =>
+          (parseParam tokens p hp).map Adv.toRes
+      let rp <- expectKind tokens ps.next .rparen "`)`"
+      .ok { val := ps.val, next := rp.next,
+            hLe := by have := lp.hLt; have := ps.hLe; have := rp.hLt; omega,
+            hBnd := rp.hBnd : Res (List SParam) tokens nameTok.next }
+    | none =>
+      .ok (Res.pure [] nameTok.next nameTok.hBnd)
+  let pEq <- expectKind tokens paramsRes.next .eq "`=`"
+  let body <- parseType tokens pEq.next pEq.hBnd
+  .ok (body.liftAdv (by
+      have := tTok.hLt; have := nameTok.hLt; have := paramsRes.hLe
+      have := pEq.hLt; omega)
+    |>.map fun bodyTy =>
+      { loc := tTok.val, name := nameTok.val.val,
+        params := paramsRes.val, body := bodyTy })
+
+private def parseDecl (tokens : Array Token) (pos : Nat)
+    (hPos : pos <= tokens.size) : Except FunError (Adv SDecl tokens pos) := do
+  let attrs <- parseAttrs tokens pos hPos
+  let attrLoc := (peekAt tokens pos).loc
+  let tok := peekAt tokens attrs.next
+  match tok.kind with
+  | .kwType =>
+    if !attrs.val.isEmpty then
+      let msg := "attributes are not supported on `type` declarations"
+      .error (FunError.parse attrLoc msg)
+    else
+      let ta <- parseTypeAlias tokens attrs.next attrs.hBnd
+      .ok (ta.liftAdv attrs.hLe |>.map .typeAlias)
+  | .kwFun =>
+    let fn <- parseFunctionAfterAttrs tokens attrLoc attrs.val
+      attrs.next attrs.hBnd
+    .ok (fn.liftAdv attrs.hLe |>.map .func)
+  | _ =>
+    let msg :=
+      if attrs.val.isEmpty then
+        s!"expected `fun`, `type`, `#`, or end of file, " ++
+        s!"found {tok.kind.describe}"
+      else
+        s!"expected `fun` after attributes, found {tok.kind.describe}"
+    .error (FunError.parse tok.loc msg)
+
+private def parseDeclsTail (tokens : Array Token) (pos : Nat)
+    (hPos : pos <= tokens.size) : Except FunError (List SDecl) := do
   let tok := peekAt tokens pos
   match tok.kind with
   | .eof => .ok []
-  | .kwFun | .hash =>
-    let f <- parseFunction tokens pos hPos
-    have _hTerm : tokens.size - f.next < tokens.size - pos := by
-      have := f.hLt; have := f.hBnd; omega
-    let rest <- parseFunctionsTail tokens f.next f.hBnd
-    .ok (f.val :: rest)
+  | .kwFun | .kwType | .hash =>
+    let d <- parseDecl tokens pos hPos
+    have _hTerm : tokens.size - d.next < tokens.size - pos := by
+      have := d.hLt; have := d.hBnd; omega
+    let rest <- parseDeclsTail tokens d.next d.hBnd
+    .ok (d.val :: rest)
   | _ =>
     let msg :=
-      s!"expected `fun`, `#`, or end of file, found {tok.kind.describe}"
+      s!"expected `fun`, `type`, `#`, or end of file, found {tok.kind.describe}"
     .error (FunError.parse tok.loc msg)
 termination_by tokens.size - pos
 
@@ -672,9 +1001,9 @@ public def parseTokens (tokens : Array Token) : Except FunError SProgram := do
   if tok.kind == .eof then
     .error (FunError.parse tok.loc "expected at least one function definition")
   else
-    let first <- Parser.parseFunction tokens 0 (Nat.zero_le _)
-    let rest <- Parser.parseFunctionsTail tokens first.next first.hBnd
-    .ok { funcs := first.val :: rest }
+    let first <- Parser.parseDecl tokens 0 (Nat.zero_le _)
+    let rest <- Parser.parseDeclsTail tokens first.next first.hBnd
+    .ok { decls := first.val :: rest }
 
 public def parseSource (src : String) : Except FunError SProgram := do
   let tokens <- tokenize src

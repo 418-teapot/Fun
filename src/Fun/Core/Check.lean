@@ -42,6 +42,38 @@ public structure CheckCtx where
 @[expose] public def CheckCtx.tyEnv (ctx : CheckCtx) : List Val :=
   ctx.entries.map (fun e => e.ty)
 
+@[expose] public def valSortIsSpace0 (fuel : Nat) (prog : CProgram)
+    (tyEnv : List Val) (v : Val) : Except CoreError Bool :=
+  match fuel with
+  | 0 => .error .outOfFuel
+  | fuel + 1 =>
+    match v with
+    | .intTy _ | .unitTy | .boolTy | .neverTy
+    | .tupleTy _ _ _ | .refineTy _ _ => .ok true
+    | .liftTy d t =>
+      if d == 0 then valSortIsSpace0 fuel prog tyEnv t else .ok false
+    | .pi .pure _ dom codCl => do
+      let domIsProp <- isPropVal fuel prog tyEnv dom
+      let domOk <-
+        if domIsProp then .ok true else valSortIsSpace0 fuel prog tyEnv dom
+      if !domOk then .ok false
+      else do
+        let cod <- applyClosure fuel prog codCl (.neu (.var tyEnv.length))
+        valSortIsSpace0 fuel prog (dom :: tyEnv) cod
+    | .neu (.baseOf _) => .ok true
+    | .neu n => do
+      match <- neutralType fuel prog tyEnv n with
+      | some (.space 0) => .ok true
+      | _ => .ok false
+    | _ => .ok false
+termination_by fuel
+
+@[expose] public def isValidMotiveSort (stage : CheckStage) : Val -> Bool
+  | .space 0 => true
+  | .space _ => stage == .erased
+  | .prop => stage == .erased
+  | _ => false
+
 mutual
   /-- Bidirectional Core TT type inference (`stage` tracks runtime vs erased,
       `allowCap` gates capability usage). -/
@@ -90,24 +122,21 @@ mutual
     | .boolRec motive scrut thenBranch elseBranch => do
       let mSort <- inferTerm fuel prog bound .erased false
         (ctx.pushFresh .many .boolTy false) motive
-      match mSort with
-      | .space n =>
-        if stage == .runtime && n != 0 then
-          .error (.typeError "runtime boolRec motive must live in Type 0")
-        else do
-          checkTerm fuel prog bound stage allowCap ctx scrut .boolTy
-          let scrutVal <- eval fuel prog ctx.env scrut
-          let capMask := ctx.entries.map (fun e => e.isCap)
-          let thenTy <- eval fuel prog (.boolLit true :: ctx.env) motive
-          let thenPremise := boolPathPremise prog capMask scrut scrutVal false
-          let thenCtx := ctx.pushFresh .zero thenPremise false
-          checkTerm fuel prog bound stage allowCap thenCtx thenBranch thenTy
-          let elseTy <- eval fuel prog (.boolLit false :: ctx.env) motive
-          let elsePremise := boolPathPremise prog capMask scrut scrutVal true
-          let elseCtx := ctx.pushFresh .zero elsePremise false
-          checkTerm fuel prog bound stage allowCap elseCtx elseBranch elseTy
-          eval fuel prog (scrutVal :: ctx.env) motive
-      | _ => .error (.typeError "boolRec motive must be a type")
+      if !isValidMotiveSort stage mSort then
+        .error (.typeError "invalid boolRec motive sort")
+      else do
+        checkTerm fuel prog bound stage allowCap ctx scrut .boolTy
+        let scrutVal <- eval fuel prog ctx.env scrut
+        let capMask := ctx.entries.map (fun e => e.isCap)
+        let thenTy <- eval fuel prog (.boolLit true :: ctx.env) motive
+        let thenPremise := boolPathPremise prog capMask scrut scrutVal false
+        let thenCtx := ctx.pushFresh .zero thenPremise false
+        checkTerm fuel prog bound stage allowCap thenCtx thenBranch thenTy
+        let elseTy <- eval fuel prog (.boolLit false :: ctx.env) motive
+        let elsePremise := boolPathPremise prog capMask scrut scrutVal true
+        let elseCtx := ctx.pushFresh .zero elsePremise false
+        checkTerm fuel prog bound stage allowCap elseCtx elseBranch elseTy
+        eval fuel prog (scrutVal :: ctx.env) motive
     | .neverTy =>
       if stage != .erased then
         .error (.typeError "never type not allowed at runtime")
@@ -116,15 +145,12 @@ mutual
     | .neverRec motive scrut => do
       let mSort <- inferTerm fuel prog bound .erased false
         (ctx.pushFresh .many .neverTy false) motive
-      match mSort with
-      | .space n =>
-        if stage == .runtime && n != 0 then
-          .error (.typeError "runtime neverRec motive must live in Type 0")
-        else do
-          checkTerm fuel prog bound stage allowCap ctx scrut .neverTy
-          let scrutVal <- eval fuel prog ctx.env scrut
-          eval fuel prog (scrutVal :: ctx.env) motive
-      | _ => .error (.typeError "neverRec motive must be a type")
+      if !isValidMotiveSort stage mSort then
+        .error (.typeError "invalid neverRec motive sort")
+      else do
+        checkTerm fuel prog bound stage allowCap ctx scrut .neverTy
+        let scrutVal <- eval fuel prog ctx.env scrut
+        eval fuel prog (scrutVal :: ctx.env) motive
     | .trapAbort _ capArg =>
       if stage != .runtime || !allowCap then
         .error (.typeError "trapAbort not allowed in pure or erased position")
@@ -241,6 +267,8 @@ mutual
         | some d =>
           if d.piKind == .cap && (stage == .erased || !allowCap) then
             .error (.typeError "capability definition not allowed here")
+          else if d.retTy == .space 0 && stage != .erased then
+            .error (.typeError "type-level definition not allowed at runtime")
           else
             eval fuel prog [] (buildDefPi d.piKind d.params d.retTy)
     | .letIn mult ty val body => do
@@ -253,52 +281,71 @@ mutual
       match op with
       | .wrappingAdd | .wrappingSub | .wrappingMul => .ok (.intTy ty)
       | .eq | .ne | .lt | .le => .ok .boolTy
-    | .sigma m1 m2 a b =>
+    | .tupleTy fs =>
       if stage != .erased then
-        .error (.typeError "Sigma type not allowed at runtime")
+        .error (.typeError "tuple type not allowed at runtime")
+      else if fs.length < 2 then
+        .error (.typeError "tuple type requires at least 2 fields")
       else do
-        let aSort <- inferTerm fuel prog bound .erased false ctx a
-        match aSort with
-        | .space n => do
-          let aVal <- eval fuel prog ctx.env a
-          let ctx' := ctx.pushFresh m1 aVal false
-          let bSort <- inferTerm fuel prog bound .erased false ctx' b
-          match bSort with
-          | .space m => .ok (.space (Nat.max n m))
-          | .prop =>
-            if m2 != .zero then
-              let msg := "Sigma Prop component requires zero multiplicity"
-              .error (.typeError msg)
-            else
-              .ok (.space n)
-          | _ => .error (.typeError "invalid Sigma second component sort")
-        | _ => .error (.typeError "Sigma first component must be a type")
-    | .pair _ _ _ _ =>
-      .error (.typeError "cannot infer type of pair")
-    | .fst m1 m2 p => do
-      let pTy <- inferTerm fuel prog bound stage allowCap ctx p
-      match pTy with
-      | .sigma m1' m2' fstTy _ =>
-        if m1 != m1' || m2 != m2' then
-          .error (.typeError "sigma multiplicity mismatch in fst")
-        else if stage == .runtime && m1 == .zero then
-          .error (.typeError "cannot project erased component at runtime")
-        else
-          .ok fstTy
-      | _ => .error (.typeError "expected Sigma type in fst")
-    | .snd m1 m2 p => do
-      let pTy <- inferTerm fuel prog bound stage allowCap ctx p
-      match pTy with
-      | .sigma m1' m2' _ sndCl =>
-        if m1 != m1' || m2 != m2' then
-          .error (.typeError "sigma multiplicity mismatch in snd")
-        else if stage == .runtime && m2 == .zero then
-          .error (.typeError "cannot project erased component at runtime")
+        checkTupleFields fuel prog bound ctx fs
+        .ok (.space 0)
+    | .tupleLit _ =>
+      .error (.typeError "cannot infer type of tuple literal")
+    | .tupleProj ix arity tuple => do
+      let tTy <- inferTerm fuel prog bound stage allowCap ctx tuple
+      let bTy <- baseOfVal tTy
+      match bTy with
+      | .tupleTy _ env fields =>
+        if fields.length != arity || arity < 2 || ix >= arity then
+          .error (.typeError "invalid tuple projection index or arity")
         else do
-          let pVal <- eval fuel prog ctx.env p
-          let pFst <- fstVal m1 m2 pVal
-          applyClosure fuel prog sndCl pFst
-      | _ => .error (.typeError "expected Sigma type in snd")
+          let tVal <- eval fuel prog ctx.env tuple
+          let fieldTy <- evalTupleFieldType fuel prog env fields 0 ix arity
+            (unrefineVal tVal)
+          baseOfVal fieldTy
+      | _ => .error (.typeError "expected tuple type in tupleProj")
+    | .refineTy ty pred =>
+      if stage != .erased then
+        .error (.typeError "refinement type not allowed at runtime")
+      else do
+        let tySort <- inferTerm fuel prog bound .erased false ctx ty
+        match tySort with
+        | .space 0 => do
+          let tyVal <- eval fuel prog ctx.env ty
+          let predSort <- inferTerm fuel prog bound .erased false
+            (ctx.pushFresh .many tyVal false) pred
+          match predSort with
+          | .prop => .ok (.space 0)
+          | _ => .error (.typeError "refinement predicate must be a Prop")
+        | _ => .error (.typeError "refinement base must live in Type 0")
+    | .baseOf ty =>
+      if stage != .erased then
+        .error (.typeError "baseOf not allowed at runtime")
+      else do
+        let tySort <- inferTerm fuel prog bound .erased false ctx ty
+        match tySort with
+        | .space 0 => .ok (.space 0)
+        | _ => .error (.typeError "baseOf argument must live in Type 0")
+    | .refineMk _ _ =>
+      .error (.typeError "cannot infer type of refineMk")
+    | .unrefine term => do
+      let tTy <- inferTerm fuel prog bound stage allowCap ctx term
+      let isS0 <- valSortIsSpace0 fuel prog ctx.tyEnv tTy
+      if !isS0 then
+        .error (.typeError "unrefine requires value of Type 0")
+      else
+        baseOfVal tTy
+    | .proofOf term =>
+      if stage != .erased then
+        .error (.typeError "proofOf not allowed at runtime")
+      else do
+        let tTy <- inferTerm fuel prog bound .erased false ctx term
+        let isS0 <- valSortIsSpace0 fuel prog ctx.tyEnv tTy
+        if !isS0 then
+          .error (.typeError "proofOf requires value of Type 0")
+        else do
+          let tVal <- eval fuel prog ctx.env term
+          predOfVal fuel prog tTy (unrefineVal tVal)
     | .liftTy delta ty =>
       if stage != .erased then
         .error (.typeError "Lift type not allowed at runtime")
@@ -319,6 +366,56 @@ mutual
         .error (.typeError "Prop not allowed at runtime")
       else
         .ok (.space 1)
+    | .propTrue =>
+      if stage != .erased then
+        .error (.typeError "propTrue not allowed at runtime")
+      else
+        .ok .prop
+    | .propAnd left right =>
+      if stage != .erased then
+        .error (.typeError "propAnd not allowed at runtime")
+      else do
+        let lSort <- inferTerm fuel prog bound .erased false ctx left
+        match lSort with
+        | .prop => do
+          let lVal <- eval fuel prog ctx.env left
+          let rSort <- inferTerm fuel prog bound .erased false
+            (ctx.pushFresh .zero lVal false) right
+          match rSort with
+          | .prop => .ok .prop
+          | _ => .error (.typeError "propAnd right branch must be a Prop")
+        | _ => .error (.typeError "propAnd left branch must be a Prop")
+    | .predOf ty val =>
+      if stage != .erased then
+        .error (.typeError "predOf not allowed at runtime")
+      else do
+        let tySort <- inferTerm fuel prog bound .erased false ctx ty
+        match tySort with
+        | .space 0 => do
+          let tyVal <- eval fuel prog ctx.env ty
+          let bTy <- baseOfVal tyVal
+          checkTerm fuel prog bound .erased false ctx val bTy
+          .ok .prop
+        | _ => .error (.typeError "predOf type argument must live in Type 0")
+    | .propAndIntro _ _ =>
+      .error (.typeError "cannot infer type of propAndIntro")
+    | .propWeaken proof target =>
+      if stage != .erased then
+        .error (.typeError "propWeaken not allowed at runtime")
+      else do
+        let pTy <- inferTerm fuel prog bound .erased false ctx proof
+        let pIsProp <- isPropVal fuel prog ctx.tyEnv pTy
+        if !pIsProp then
+          .error (.typeError "propWeaken proof must have a Prop type")
+        else do
+          let tSort <- inferTerm fuel prog bound .erased false ctx target
+          match tSort with
+          | .prop => do
+            let tVal <- eval fuel prog ctx.env target
+            let ok <- clauseSubset fuel prog ctx.tyEnv pTy tVal
+            if ok then .ok tVal
+            else .error (.typeError "propWeaken target not entailed by proof")
+          | _ => .error (.typeError "propWeaken target must be a Prop")
     | .isTrue c =>
       if stage != .erased then
         .error (.typeError "isTrue not allowed at runtime")
@@ -351,10 +448,63 @@ mutual
   decreasing_by
     all_goals
       (try subst hTerm)
-      (try dsimp [termSize] at *)
+      (try dsimp [termSize, termListSize] at *)
       first
         | exact Prod.Lex.right _ (by omega)
         | exact Prod.Lex.left _ _ (by omega)
+
+  @[expose] public def checkTupleFields (fuel : Nat) (prog : CProgram)
+      (bound : Nat) (ctx : CheckCtx) (fs : List Term) :
+      Except CoreError Unit :=
+    match fs with
+    | [] => .ok ()
+    | f :: rest => do
+      have _hF : 0 < termSize f := termSize_pos f
+      let fSort <- inferTerm fuel prog bound .erased false ctx f
+      match fSort with
+      | .space 0 => do
+        let fVal <- eval fuel prog ctx.env f
+        let baseF <- baseOfVal fVal
+        checkTupleFields fuel prog bound (ctx.pushFresh .many baseF false) rest
+      | _ => .error (.typeError "tuple field must live in Type 0")
+  termination_by (termListSize fs, (3 : Nat))
+  decreasing_by
+    all_goals
+      (try dsimp [termListSize] at *)
+      first
+        | exact Prod.Lex.left _ _ (by omega)
+        | exact Prod.Lex.right _ (by omega)
+        | (cases hRest : termListSize rest with
+          | zero => exact Prod.Lex.right _ (by omega)
+          | succ _ => exact Prod.Lex.left _ _ (by omega))
+
+  @[expose] public def checkTupleElems (fuel : Nat) (prog : CProgram)
+      (bound : Nat) (stage : CheckStage) (allowCap : Bool) (ctx : CheckCtx)
+      (env : List Val) (fields es : List Term) :
+      Except CoreError (List Val) :=
+    match fields, es with
+    | [], [] => .ok []
+    | f :: fRest, e :: eRest => do
+      have _hE : 0 < termSize e := termSize_pos e
+      let fTy <- eval fuel prog env f
+      let baseF <- baseOfVal fTy
+      checkTerm fuel prog bound stage allowCap ctx e baseF
+      let eVal <- eval fuel prog ctx.env e
+      let env' := unrefineVal eVal :: env
+      let restVals <- checkTupleElems fuel prog bound stage allowCap ctx
+        env' fRest eRest
+      .ok (eVal :: restVals)
+    | _, _ => .error (.typeError "tuple arity mismatch")
+  termination_by (termListSize es, (3 : Nat))
+  decreasing_by
+    all_goals
+      (try dsimp [termListSize] at *)
+      first
+        | exact Prod.Lex.left _ _ (by omega)
+        | exact Prod.Lex.right _ (by omega)
+        | (cases hRest : termListSize eRest with
+          | zero => exact Prod.Lex.right _ (by omega)
+          | succ _ => exact Prod.Lex.left _ _ (by omega))
 
   @[expose] public def checkLetHeader (fuel : Nat) (prog : CProgram)
       (bound : Nat) (stage : CheckStage) (allowCap : Bool) (ctx : CheckCtx)
@@ -422,21 +572,50 @@ mutual
     | .letIn mult ty val body => do
       let ctx' <- checkLetHeader fuel prog bound stage allowCap ctx mult ty val
       checkTerm fuel prog bound stage allowCap ctx' body expected
-    | .pair m1 m2 a b =>
-      match expected with
-      | .sigma m1' m2' fstTy sndCl =>
-        if m1 != m1' || m2 != m2' then
-          .error (.typeError "sigma multiplicity mismatch in pair")
+    | .tupleLit es => do
+      if es.length < 2 then
+        .error (.typeError "tuple literal requires at least 2 elements")
+      else do
+        let isS0 <- valSortIsSpace0 fuel prog ctx.tyEnv expected
+        if !isS0 then
+          .error (.typeError "expected Type 0 tuple type for tuple literal")
         else do
-          let aStage := if m1 == .zero then CheckStage.erased else stage
-          let aAllowCap := if m1 == .zero then false else allowCap
-          checkTerm fuel prog bound aStage aAllowCap ctx a fstTy
-          let aVal <- eval fuel prog ctx.env a
-          let sndTy <- applyClosure fuel prog sndCl aVal
-          let bStage := if m2 == .zero then CheckStage.erased else stage
-          let bAllowCap := if m2 == .zero then false else allowCap
-          checkTerm fuel prog bound bStage bAllowCap ctx b sndTy
-      | _ => .error (.typeError "expected Sigma type for pair")
+          let bExp <- baseOfVal expected
+          match bExp with
+          | .tupleTy _ env fields =>
+            if fields.length != es.length then
+              .error (.typeError "tuple literal arity mismatch")
+            else do
+              let elemVals <- checkTupleElems fuel prog bound stage allowCap
+                ctx env fields es
+              let predTarget <-
+                predOfVal fuel prog expected (.tupleLit elemVals)
+              let ok <- clauseSubset fuel prog ctx.tyEnv .propTrue predTarget
+              if ok then .ok ()
+              else
+                .error (.typeError "tuple literal fails refinement predicate")
+          | _ => .error (.typeError "expected tuple type for tuple literal")
+    | .refineMk val proof => do
+      let isS0 <- valSortIsSpace0 fuel prog ctx.tyEnv expected
+      if !isS0 then
+        .error (.typeError "expected Type 0 type for refineMk")
+      else do
+        let baseExp <- baseOfVal expected
+        checkTerm fuel prog bound stage allowCap ctx val baseExp
+        let vVal <- eval fuel prog ctx.env val
+        let predExp <- predOfVal fuel prog expected (unrefineVal vVal)
+        checkTerm fuel prog bound .erased false ctx proof predExp
+    | .propAndIntro l r =>
+      if stage != .erased then
+        .error (.typeError "propAndIntro not allowed at runtime")
+      else
+        match expected with
+        | .propAnd p qCl => do
+          checkTerm fuel prog bound .erased false ctx l p
+          let lVal <- eval fuel prog ctx.env l
+          let qTy <- applyClosure fuel prog qCl lVal
+          checkTerm fuel prog bound .erased false ctx r qTy
+        | _ => .error (.typeError "expected propAnd type for propAndIntro")
     | .lift v =>
       match expected with
       | .liftTy _ innerTy =>
@@ -451,7 +630,7 @@ mutual
   decreasing_by
     all_goals
       (try subst _hTerm)
-      (try dsimp [termSize] at *)
+      (try dsimp [termSize, termListSize] at *)
       first
         | exact Prod.Lex.right _ (by omega)
         | exact Prod.Lex.left _ _ (by omega)
@@ -491,16 +670,28 @@ end
     .error (.typeError "unfold definition cannot require capability")
   else do
     let ctx <- checkParams fuel prog idx d.piKind CheckCtx.empty d.params
-    let retSort <- inferTerm fuel prog idx .erased false ctx d.retTy
-    match retSort with
-    | .space 0 => do
-      let retVal <- eval fuel prog ctx.env d.retTy
-      if idx == prog.mainId then do
-        match retVal with
-        | .intTy _ => .ok ()
-        | _ => .error (.typeError "main return type must be an integer type")
-      checkTerm fuel prog idx .runtime (d.piKind == .cap) ctx d.body retVal
-    | _ => .error (.typeError "return type must be in Type 0")
+    if d.retTy == .space 0 then
+      if d.piKind != .pure then
+        .error (.typeError "type-level definition must be pure")
+      else if idx == prog.mainId then
+        .error (.typeError "main cannot be a type-level definition")
+      else if d.params.any (fun p => p.mult != .zero) then
+        let msg := "type-level definition parameters must have zero mult"
+        .error (.typeError msg)
+      else
+        checkTerm fuel prog idx .erased false ctx d.body (.space 0)
+    else do
+      let retSort <- inferTerm fuel prog idx .erased false ctx d.retTy
+      match retSort with
+      | .space 0 => do
+        let retVal <- eval fuel prog ctx.env d.retTy
+        if idx == prog.mainId then do
+          let baseRet <- baseOfVal retVal
+          match baseRet with
+          | .intTy _ => .ok ()
+          | _ => .error (.typeError "main return type must be an integer type")
+        checkTerm fuel prog idx .runtime (d.piKind == .cap) ctx d.body retVal
+      | _ => .error (.typeError "return type must be in Type 0")
 
 @[expose] public def checkDefsAux (fuel : Nat) (prog : CProgram)
     (idx : Nat) : Except CoreError Unit :=

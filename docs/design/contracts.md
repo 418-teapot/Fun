@@ -202,10 +202,10 @@ module Sort(comptime T: Type, ord: Ord(T)) {
 
 类型内核不包含通用子类型（subtyping）关系。精化类型的组合性与易用性由表层 Elaborator 的四条确定性规则提供：
 
-1. **结构精化默认展平**：嵌套的单值结构精化（如 `(n: (x: T, where P), where Q)`）在精化阶段展平为单层 `(n: T, where P[n/x], where Q)`，使同源嵌套精化与等价扁平精化在内核中定义相等（包括作为容器元素类型时直接互换）。展平仅作用于结构精化记录，**不穿透具名 `struct`**，以维持名义类型封装。
+1. **正交 `(Base, Pred)` 与子句集合等价**：内核将每个纯值类型分解为底层数据形状 `baseOf` 与擦除态命题 `predOf : Prop`，并在 `Prop` 上执行双向子句集合包含判等。嵌套叠加精化（如 `(n: NonZero, where n % 2 == 0)`）、分量精化与整体精化（如 `(NonZero, NonZero)` 与 `(x: u64, y: u64, where y != 0, where x != 0)`）以及泛型实例化 `(A, A)[A := NonZero]` 在内核中直接定义相等。名义 `struct` 的名义身份保留在 `Base` 中。
 2. **单值精化透传字段投影**：当单值精化的底层类型为结构体（如 `d: (m: Meter, where m.val > 0)`）时，允许直接通过 `d.val` 访问底层结构体字段；Elaborator 先按单值精化拆包并注入精化证明至上下文，再执行底层字段投影。
-3. **隐式拆包（消除）**：当表达式 `e` 具有单值精化类型 `(x: T, where P)` 而期望类型为 `T` 时，Elaborator 自动投影其值分量 `e.val`，并将 `e.proof : P[e.val/x]` 注入当前上下文供后续契约证明使用。
-4. **隐式打包（引入）与重打包兜底**：当表达式 `e` 具有类型 `T` 而期望类型为 `(x: T, where P)` 时，Elaborator 自动构造依赖对 `(e, ?goal)`，并生成 `0`-multiplicity 证明义务 `?goal : P[e/x]`。对于约束顺序不同（逻辑等价但内核非定义相等）或泛型精化别名延迟实例化产生的嵌套 `Sigma`，Elaborator 通过“沿精化链拆包收集全部事实 -> 按目标精化重新打包”统一桥接。
+3. **隐式拆包（消除）**：当表达式 `e` 具有精化类型而期望类型为底层类型 `T` 时，Elaborator 自动通过 `unrefine` 取值，并将 `proofOf` 保留在上下文中供后续契约证明使用。
+4. **隐式打包（引入）与强弱精化转换**：当表达式 `e` 具有底层类型或更强的精化类型而期望目标精化类型时，Elaborator 按底层类型校验并从上下文证明通过 `propWeaken` / `propAndIntro` 构造 `refineMk`。
 
 若 `f()` 的返回类型为 `(x: u64, y: u64, where x != y)`，则 `let p = f();` 中的 `p` 保留完整的返回类型，字段投影 `p.x` 和 `p.y` 的类型均为 `u64`，后续证明可使用约束 `p.x != p.y`。
 
@@ -232,7 +232,7 @@ Fun 的目标类型内核基于直谓笛卡尔立方类型论（Cubical HoTT / c
 | `Type` | 0-截断集合宇宙 `hSet`（位于同伦宇宙 `Space` 内；前端自动合成基础类型、容器、结构体、函数、商类型与 `Prop` 的 `isSet` 证据） | 完全擦除 |
 | `Prop` | `hProp`（至多只有一个路径等价证明的类型） | 完全擦除 |
 | 参数中的 `where P` | 隐式 `0`-multiplicity 证明参数 `(0 _ : P)`，要求 `P : hProp` | 完全擦除 |
-| 返回/精化中的 `(x: T, where P)` | 依赖对 `Sigma (x: T), 0 (P x)`，要求 `P : hProp` | 仅保留值分量 `x` |
+| 返回/精化中的 `(x: T, where P)` | 正交精化 `refineTy T P`（`baseOf` + `predOf : Prop` 子句集合） | 仅保留值分量 `x` |
 | 结构体中的 `where I` | 带 `0`-multiplicity 证明字段的依赖记录 | 仅保留运行时字段 |
 | `comptime fun` | `0`-multiplicity 纯总函数 | 完全擦除 |
 | 编译期引理调用与 `comptime { ... }` 块 | 零重数的局部证明项 | 完全擦除 |

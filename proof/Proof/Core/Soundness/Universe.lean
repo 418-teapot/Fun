@@ -69,15 +69,6 @@ public inductive TySort : Type 0 where
   | .s1, .s0 => .s1
   | .s1, .s1 => .s1
 
-@[expose] public def TySort.sigmaSort : TySort → TySort → TySort
-  | .s2, _ => .s2
-  | _, .s2 => .s2
-  | sA, .prop => sA
-  | .prop, sB => sB
-  | .s0, sB => sB
-  | .s1, .s0 => .s1
-  | .s1, .s1 => .s1
-
 public abbrev Layer1Code (prog : CProgram) : Type 2 :=
   NextCodeTy prog (layer0 prog) Atom1 (elAtom1 prog)
 
@@ -241,16 +232,16 @@ public theorem SemTyEquiv.transport_spec {prog : CProgram} {T1 T2 : SemTy prog}
 
 @[expose] public def SemTy.int {prog : CProgram} (ty : IntType) :
     SemTy prog :=
-  SemTy.ofSorted (.s0 ⟨SemType.int ty, .int ty⟩)
+  SemTy.ofSorted (.s0 ⟨SemType.int ty, .base (.int ty)⟩)
 
 @[expose] public def SemTy.bool {prog : CProgram} : SemTy prog :=
-  SemTy.ofSorted (.s0 ⟨SemType.bool, .bool⟩)
+  SemTy.ofSorted (.s0 ⟨SemType.bool, .base .bool⟩)
 
 @[expose] public def SemTy.unit {prog : CProgram} : SemTy prog :=
-  SemTy.ofSorted (.s0 ⟨SemType.unit, .unit⟩)
+  SemTy.ofSorted (.s0 ⟨SemType.unit, .base .unit⟩)
 
 @[expose] public def SemTy.never {prog : CProgram} : SemTy prog :=
-  SemTy.ofSorted (.s0 ⟨SemType.never, .never⟩)
+  SemTy.ofSorted (.s0 ⟨SemType.never, .base .never⟩)
 
 @[expose] public def SemTy.propTy {prog : CProgram} : SemTy prog :=
   SemTy.ofSorted (.s1 ⟨SemType.prop, .atom (ULift.up false)⟩)
@@ -298,7 +289,8 @@ public theorem SortedCode.unpack_pack {prog : CProgram} {s : TySort}
   | s0 t =>
     change Eq0P (.s0 (quotOut (Quotient.mk (space0Setoid prog) t)).1
       (quotOut (Quotient.mk (space0Setoid prog) t)).2) (.s0 t.1 t.2)
-    exact Quotient.exact (quotOut_eq (Quotient.mk (space0Setoid prog) t))
+    exact nonPropEq0_to_eq0 (Quotient.exact (quotOut_eq
+      (Quotient.mk (space0Setoid prog) t)))
   | s1 t =>
     change NextEq (.up (quotOut (Quotient.mk (space1Setoid prog) t)).2) (.up
       t.2)
@@ -322,17 +314,22 @@ public theorem SortedCode.pack_unpack {prog : CProgram} (s : TySort)
   | s2 => exact quotOut_eq q
 
 public theorem SortedCode.pack_eq_of_equiv {prog : CProgram} {s : TySort}
-    {t1 t2 : SortedCode prog s}
+    (hs : s ≠ .s0) {t1 t2 : SortedCode prog s}
     (h : SemTyEquiv (SemTy.ofSorted t1) (SemTy.ofSorted t2)) :
     t1.pack = t2.pack := by
   cases t1 <;> cases t2
   · dsimp only [SemTyEquiv, SemTy.ofSorted, SortedCode.toCode, layer2, layer1,
-      nextLayer, NextEq, NextEqLower, layer0, Eq0P, Eq0P_prop] at h
+      nextLayer, NextEq, NextEqLower, layer0, Eq0P] at h
     exact congrArg (fun x =>
       ULift.up (ULift.up (ULift.up x))) (SemProp.ext h.1 h.2)
-  · exact congrArg (fun x => ULift.up (ULift.up x)) (Quotient.sound h)
+  · exact absurd rfl hs
   · exact congrArg ULift.up (Quotient.sound h)
   · exact Quotient.sound h
+
+public theorem SortedCode.pack_eq_of_nonPropEq0 {prog : CProgram}
+    {t1 t2 : Space0Ty prog} (h : NonPropEq0 t1 t2) :
+    (SortedCode.s0 t1).pack = (SortedCode.s0 t2).pack :=
+  congrArg (fun x => ULift.up (ULift.up x)) (Quotient.sound h)
 
 public theorem SemTy.sortTy_valEq_iff {prog : CProgram} (s : TySort)
     (q1 q2 : SemVal (SemTy.sortTy (prog := prog) s)) :
@@ -349,10 +346,11 @@ public theorem SemTy.sortTy_valEq_iff {prog : CProgram} (s : TySort)
       match B a with | .prop p => p))
   | .s0, B =>
     match sA, A, B with
-    | .prop, .prop _, B =>
-      .s0 ⟨_, .piP0 (fun a => (match B ⟨⟨⟨a⟩⟩⟩ with | .s0 t => t).2)⟩
+    | .prop, .prop p, B =>
+      .s0 ⟨_, .base (.piP0 p (fun a => (match B ⟨⟨⟨a⟩⟩⟩ with | .s0 t => t).2))⟩
     | .s0, .s0 tA, B =>
-      .s0 ⟨_, .pi00 tA.2 (fun a => (match B ⟨⟨⟨a⟩⟩⟩ with | .s0 t => t).2)⟩
+      .s0 ⟨_, .base (.pi00 tA.2
+        (fun a => (match B ⟨⟨⟨a⟩⟩⟩ with | .s0 t => t).2))⟩
     | .s1, .s1 tA, B =>
       .s1 ⟨_, .pi (NextCode.up tA.2) (fun a =>
         NextCode.lower (Ty0OrP.s0 (match B ⟨⟨a⟩⟩ with | .s0 t => t).1
@@ -381,48 +379,6 @@ public theorem SemTy.sortTy_valEq_iff {prog : CProgram} (s : TySort)
     .s2 ⟨_, .pi A.toCode.2 (fun a =>
       NextCode.up (match B ⟨a⟩ with | .s2 t => t).2)⟩
 
-@[expose] public def SortedCode.mkSigma {prog : CProgram} (m1 m2 : Mult) {sA
-    sB : TySort}
-    (A : SortedCode prog sA) (hA : sA ≠ .prop)
-    (B : SemVal (SemTy.ofSorted A) → SortedCode prog sB) :
-    SortedCode prog (TySort.sigmaSort sA sB) :=
-  match sA, A, hA, B with
-  | .prop, _, hA, _ => False.elim (hA rfl)
-  | .s0, .s0 tA, _, B =>
-    match sB, B with
-    | .prop, B =>
-      .s0 ⟨_, .sigma0P m1 m2
-        (fun a => match B ⟨⟨⟨a⟩⟩⟩ with | .prop p => p) tA.2⟩
-    | .s0, B =>
-      .s0 ⟨_, .sigma00 m1 m2 tA.2
-        (fun a => (match B ⟨⟨⟨a⟩⟩⟩ with | .s0 t => t).2)⟩
-    | .s1, B =>
-      .s1 ⟨_, .sigma m1 m2 (NextCode.lower (Ty0OrP.s0 tA.1 tA.2)) (fun a =>
-        NextCode.up (match B ⟨⟨a⟩⟩ with | .s1 t => t).2)⟩
-    | .s2, B =>
-      .s2 ⟨_, .sigma m1 m2
-        (NextCode.lower (⟨_,
-          NextCode.lower (Ty0OrP.s0 tA.1 tA.2)⟩ : Layer1Code prog))
-        (fun a => NextCode.up (match B ⟨a⟩ with | .s2 t => t).2)⟩
-  | .s1, .s1 tA, _, B =>
-    match sB, B with
-    | .prop, B =>
-      .s1 ⟨_, .sigma m1 m2 (NextCode.up tA.2) (fun a =>
-        NextCode.lower (Ty0OrP.prop (match B ⟨⟨a⟩⟩ with | .prop p => p)))⟩
-    | .s0, B =>
-      .s1 ⟨_, .sigma m1 m2 (NextCode.up tA.2) (fun a =>
-        NextCode.lower (Ty0OrP.s0 (match B ⟨⟨a⟩⟩ with | .s0 t => t).1
-          (match B ⟨⟨a⟩⟩ with | .s0 t => t).2))⟩
-    | .s1, B =>
-      .s1 ⟨_, .sigma m1 m2 (NextCode.up tA.2) (fun a =>
-        NextCode.up (match B ⟨⟨a⟩⟩ with | .s1 t => t).2)⟩
-    | .s2, B =>
-      .s2 ⟨_, .sigma m1 m2
-        (NextCode.lower (⟨_, NextCode.up tA.2⟩ : Layer1Code prog))
-        (fun a => NextCode.up (match B ⟨a⟩ with | .s2 t => t).2)⟩
-  | .s2, .s2 tA, _, B =>
-    .s2 ⟨_, .sigma m1 m2 (NextCode.up tA.2) (fun a => (B ⟨a⟩).toCode.2)⟩
-
 @[expose] public def TySort.liftSort (delta : Nat) : TySort → Option TySort
   | .prop => none
   | .s0 =>
@@ -447,7 +403,7 @@ public theorem SemTy.sortTy_valEq_iff {prog : CProgram} (s : TySort)
     SortedCode prog sOut :=
   match sA, A, delta, h with
   | .prop, _, _, h => by cases h
-  | .s0, .s0 tA, 0, h => by cases h; exact .s0 ⟨_, .lift00 tA.2⟩
+  | .s0, .s0 tA, 0, h => by cases h; exact .s0 ⟨_, .base (.lift0 tA.2)⟩
   | .s0, .s0 tA, 1, h =>
       by cases h; exact .s1 ⟨_, .lift (NextCode.lower (Ty0OrP.s0 tA.1 tA.2))⟩
   | .s0, .s0 tA, 2, h => by
@@ -518,39 +474,6 @@ public theorem SortedCode.eq_prop {prog : CProgram} (b : SortedCode
     prog .prop) :
     b = .prop b.unProp := by
   cases b; rfl
-
-public theorem SemProp.pi_congr.{u, v} {prog : CProgram}
-    {A1 : SemType.{u}} {A2 : SemType.{v}} {R : A1.Carrier → A2.Carrier → Prop}
-    {p1 : A1.Carrier → SemProp} {p2 : A2.Carrier → SemProp}
-    (hA : IsSemBij A1 A2 R)
-    (hB : ∀ a1 a2, R a1 a2 →
-      ((p1 a1).holds ↔ (p2 a2).holds) ∧ ∀ c, (p1 a1).valRel c ↔
-        (p2 a2).valRel c) :
-    ((SemProp.pi prog A1 p1).holds ↔ (SemProp.pi prog A2 p2).holds) ∧
-    ∀ c, (SemProp.pi prog A1 p1).valRel c ↔ (SemProp.pi prog A2 p2).valRel c :=
-      by
-  constructor
-  · constructor
-    · intro h1 a2
-      obtain ⟨a1, hR⟩ := hA.surj a2
-      exact (hB a1 a2 hR).1.mp (h1 a1)
-    · intro h2 a1
-      obtain ⟨a2, hR⟩ := hA.total a1
-      exact (hB a1 a2 hR).1.mpr (h2 a2)
-  · intro c
-    constructor
-    · rintro ⟨cl, rfl, hCl⟩
-      refine ⟨cl, rfl, fun a2 cA hRel2 => ?_⟩
-      obtain ⟨a1, hR⟩ := hA.surj a2
-      obtain ⟨cRes, hEv, hRes1⟩ :=
-        hCl a1 cA ((hA.valRelIff a1 a2 hR cA).mpr hRel2)
-      exact ⟨cRes, hEv, (hB a1 a2 hR).2 cRes |>.mp hRes1⟩
-    · rintro ⟨cl, rfl, hCl⟩
-      refine ⟨cl, rfl, fun a1 cA hRel1 => ?_⟩
-      obtain ⟨a2, hR⟩ := hA.total a1
-      obtain ⟨cRes, hEv, hRes2⟩ :=
-        hCl a2 cA ((hA.valRelIff a1 a2 hR cA).mp hRel1)
-      exact ⟨cRes, hEv, (hB a1 a2 hR).2 cRes |>.mpr hRes2⟩
 
 public theorem SortedCode.asProp_toCode_s0 {prog : CProgram} (t : Space0Ty
     prog) :
@@ -713,7 +636,8 @@ public theorem SortedCode.mkPi_asProp {prog : CProgram} {sA sB : TySort}
         cases hB : B ⟨⟨⟨a⟩⟩⟩ with | s0 t =>
         rw [hB] at h; exact (SortedCode.asProp_isSome_s0 t).symm.trans h
       refine hFromMap ((SortedCode.asProp_toCode_s0 _).trans (by
-        unfold TyView0.propOf; exact dite_pos' hAll0)) ?_
+        dsimp only [TyView0.propOf, BaseView0.propOf]
+        exact dite_pos' hAll0)) ?_
       refine SemProp.pi_congr
         (IsSemBij.embedRight (IsSemBij.embedRight (IsSemBij.embedRight
           (IsSemBij.refl _))))
@@ -730,7 +654,8 @@ public theorem SortedCode.mkPi_asProp {prog : CProgram} {sA sB : TySort}
         cases hB : B ⟨⟨⟨a⟩⟩⟩ with | s0 t =>
         rw [hB] at h; exact (SortedCode.asProp_isSome_s0 t).symm.trans h
       refine hFromMap ((SortedCode.asProp_toCode_s0 _).trans (by
-        unfold TyView0.propOf; exact dite_pos' hAll0)) ?_
+        dsimp only [TyView0.propOf, BaseView0.propOf]
+        exact dite_pos' hAll0)) ?_
       refine SemProp.pi_congr
         (IsSemBij.embedRight (IsSemBij.embedRight (IsSemBij.embedRight
           (IsSemBij.refl _))))
@@ -918,19 +843,28 @@ public theorem SortedCode.mkPi_asPi {prog : CProgram} {sA sB : TySort}
         hNot fun ⟨⟨⟨a⟩⟩⟩ => by
           have ha := h0 a; cases hB : B ⟨⟨⟨a⟩⟩⟩ with | s0 t =>
           rw [hB] at ha; exact (SortedCode.asProp_isSome_s0 t).trans ha
-      have hPi0 : (Ty0OrP.s0 _ (.piP0 (p := pA)
-          (fun a => (match B ⟨⟨⟨a⟩⟩⟩ with | .s0 t => t).2))).asPi =
-          some ⟨.prop pA, fun a =>
-            ⟨_, (match B ⟨⟨⟨a⟩⟩⟩ with | .s0 t => t).2⟩⟩ := by
-        dsimp only [Ty0OrP.asPi]
+      have hPi0 : (Ty0OrP.s0 _ (.base (.piP0 pA
+          (fun a => (match B ⟨⟨⟨a⟩⟩⟩ with | .s0 t => t).2)))).asPi =
+          some
+            { dom := .prop pA
+              cod := fun a => match B ⟨⟨⟨a⟩⟩⟩ with | .s0 t => t
+              apply := fun f a => f.val a
+              bijPi := (IsSemBij.refl _).congr (fun _f _g =>
+                ⟨fun hEq _a => hEq ▸ rfl,
+                  fun hF => Subtype.ext (funext hF)⟩) } := by
+        dsimp only [Ty0OrP.asPi, BaseView0.asPi]
         split
-        · exact False.elim (hNot0 ‹_›)
+        · rename_i hProp
+          dsimp only [BaseView0.propOf] at hProp
+          split at hProp
+          · exact False.elim (hNot0 ‹_›)
+          · cases hProp
         · rfl
       have hPi : (layer2 prog).asPi (SortedCode.mkPi (.prop pA) B).toCode =
-          ((layer0AsPi (.s0 _ (.piP0 (p := pA) _))).map _).map _ := rfl
+          ((layer0AsPi (.s0 _ (.base (.piP0 pA _)))).map _).map _ := rfl
       dsimp only [layer0AsPi] at hPi
       split at hPi
-      · rename_i hN; rw [hPi0] at hN; cases hN
+      · rename_i hN; erw [hPi0] at hN; cases hN
       · rename_i p0 hS
         have hInj := Option.some.inj (hS.symm.trans hPi0); cases hInj
         refine ⟨_, hPi, rfl, fun a =>
@@ -942,19 +876,28 @@ public theorem SortedCode.mkPi_asPi {prog : CProgram} {sA sB : TySort}
         hNot fun ⟨⟨⟨a⟩⟩⟩ => by
           have ha := h0 a; cases hB : B ⟨⟨⟨a⟩⟩⟩ with | s0 t =>
           rw [hB] at ha; exact (SortedCode.asProp_isSome_s0 t).trans ha
-      have hPi0 : (Ty0OrP.s0 _ (.pi00 tA.2
-          (fun a => (match B ⟨⟨⟨a⟩⟩⟩ with | .s0 t => t).2))).asPi =
-          some ⟨.s0 tA.1 tA.2, fun a =>
-            ⟨_, (match B ⟨⟨⟨a⟩⟩⟩ with | .s0 t => t).2⟩⟩ := by
-        dsimp only [Ty0OrP.asPi]
+      have hPi0 : (Ty0OrP.s0 _ (.base (.pi00 tA.2
+          (fun a => (match B ⟨⟨⟨a⟩⟩⟩ with | .s0 t => t).2)))).asPi =
+          some
+            { dom := .s0 tA.1 tA.2
+              cod := fun a => match B ⟨⟨⟨a⟩⟩⟩ with | .s0 t => t
+              apply := fun f a => f.val a
+              bijPi := (IsSemBij.refl _).congr (fun _f _g =>
+                ⟨fun hEq _a => hEq ▸ rfl,
+                  fun hF => Subtype.ext (funext hF)⟩) } := by
+        dsimp only [Ty0OrP.asPi, BaseView0.asPi]
         split
-        · exact False.elim (hNot0 ‹_›)
+        · rename_i hProp
+          dsimp only [BaseView0.propOf] at hProp
+          split at hProp
+          · exact False.elim (hNot0 ‹_›)
+          · cases hProp
         · rfl
       have hPi : (layer2 prog).asPi (SortedCode.mkPi (.s0 tA) B).toCode =
-          ((layer0AsPi (.s0 _ (.pi00 tA.2 _))).map _).map _ := rfl
+          ((layer0AsPi (.s0 _ (.base (.pi00 tA.2 _)))).map _).map _ := rfl
       dsimp only [layer0AsPi] at hPi
       split at hPi
-      · rename_i hN; rw [hPi0] at hN; cases hN
+      · rename_i hN; erw [hPi0] at hN; cases hN
       · rename_i p0 hS
         have hInj := Option.some.inj (hS.symm.trans hPi0); cases hInj
         refine ⟨_, hPi, rfl, fun a =>
@@ -1264,7 +1207,7 @@ public theorem SortedCode.mkPi_app_view {prog : CProgram} {sA sB : TySort}
       ∃ cRes, CEval prog (cA :: cl.env) cl.body cRes ∧
         (SemTy.ofSorted (B a)).toSemType.valRel cRes (fn a)) :
     SemVal (SemTy.ofSorted (SortedCode.mkPi A B)) :=
-  Classical.choose ((SortedCode.mkPi_app_bij A B).surj ⟨fn, hReal⟩)
+  Classical.choose ((SortedCode.mkPi_app_bij A B).surj ⟨fn, Or.inr hReal⟩)
 
 public theorem SortedCode.mkPi_app_lam {prog : CProgram} {sA sB : TySort}
     {A : SortedCode prog sA}
@@ -1275,13 +1218,15 @@ public theorem SortedCode.mkPi_app_lam {prog : CProgram} {sA sB : TySort}
         (SemTy.ofSorted (B a)).toSemType.valRel cRes (fn a))
     (a : SemVal (SemTy.ofSorted A)) :
     SortedCode.mkPi_app (SortedCode.mkPi_lam fn hReal) a = fn a :=
-  Classical.choose_spec ((SortedCode.mkPi_app_bij A B).surj ⟨fn, hReal⟩) a
+  Classical.choose_spec
+    ((SortedCode.mkPi_app_bij A B).surj ⟨fn, Or.inr hReal⟩) a
 
 public theorem SortedCode.mkPi_valRel {prog : CProgram} {sA sB : TySort}
     {A : SortedCode prog sA}
     {B : SemVal (SemTy.ofSorted A) → SortedCode prog sB}
     (c : CVal) (f : SemVal (SemTy.ofSorted (SortedCode.mkPi A B))) :
     (SemTy.ofSorted (SortedCode.mkPi A B)).toSemType.valRel c f ↔
+      ((∀ a, (SemTy.ofSorted (B a)).toSemType.isProp) ∧ c = .trueIntro) ∨
       ∃ cl, c = .lam cl ∧
         ∀ a cA, (SemTy.ofSorted A).toSemType.valRel cA a →
           ∃ cRes, CEval prog (cA :: cl.env) cl.body cRes ∧
@@ -1291,208 +1236,32 @@ public theorem SortedCode.mkPi_valRel {prog : CProgram} {sA sB : TySort}
   obtain ⟨g, hg⟩ := hB.total f
   rw [hB.valRelIff f g hg c]
   constructor
-  · rintro ⟨cl, rfl, hCl⟩
-    refine ⟨cl, rfl, fun a cA hA => ?_⟩
-    rw [hg a]; exact hCl a cA hA
-  · rintro ⟨cl, rfl, hCl⟩
-    refine ⟨cl, rfl, fun a cA hA => ?_⟩
-    rw [← hg a]; exact hCl a cA hA
+  · rintro (⟨hP, rfl⟩ | ⟨cl, rfl, hCl⟩)
+    · exact Or.inl ⟨hP, rfl⟩
+    · refine Or.inr ⟨cl, rfl, fun a cA hA => ?_⟩
+      rw [hg a]; exact hCl a cA hA
+  · rintro (⟨hP, rfl⟩ | ⟨cl, rfl, hCl⟩)
+    · exact Or.inl ⟨hP, rfl⟩
+    · refine Or.inr ⟨cl, rfl, fun a cA hA => ?_⟩
+      rw [← hg a]; exact hCl a cA hA
 
-public theorem SortedCode.mkSigma_asSigma {prog : CProgram} (m1 m2 : Mult)
-    {sA sB : TySort} (A : SortedCode prog sA) (hA : sA ≠ .prop)
-    (B : SemVal (SemTy.ofSorted A) → SortedCode prog sB) :
-    ∃ (sv : SigmaView (layer2 prog).Code (layer2 prog).el
-        (SortedCode.mkSigma m1 m2 A hA B).toCode),
-      (layer2 prog).asSigma (SortedCode.mkSigma m1 m2 A hA B).toCode = some sv ∧
-      sv.m1 = m1 ∧ sv.m2 = m2 ∧
-      ∃ (hFst : sv.fstTy = A.toCode),
-        ∀ a, sv.sndTy a = (B (ULift.up (hFst ▸ a))).toCode := by
-  cases sA with
-  | prop => exact False.elim (hA rfl)
-  | s0 =>
-    cases A
-    cases sB with
-    | prop => exact ⟨_, rfl, rfl, rfl, rfl, fun a =>
-        by rcases a with ⟨⟨a⟩⟩; dsimp only; cases hB' : B ⟨⟨⟨a⟩⟩⟩; exact
-        congrArg SortedCode.toCode hB'.symm⟩
-    | s0 => exact ⟨_, rfl, rfl, rfl, rfl, fun a =>
-        by rcases a with ⟨⟨a⟩⟩; dsimp only; cases B ⟨⟨⟨a⟩⟩⟩; rfl⟩
-    | s1 => exact ⟨_, rfl, rfl, rfl, rfl, fun a =>
-        by rcases a with ⟨a⟩; dsimp only; cases B ⟨⟨a⟩⟩; rfl⟩
-    | s2 => exact ⟨_, rfl, rfl, rfl, rfl, fun a =>
-        by dsimp only; cases B ⟨a⟩; rfl⟩
-  | s1 =>
-    cases A
-    cases sB with
-    | prop => exact ⟨_, rfl, rfl, rfl, rfl, fun a =>
-        by rcases a with ⟨a⟩; dsimp only; cases B ⟨⟨a⟩⟩; rfl⟩
-    | s0 => exact ⟨_, rfl, rfl, rfl, rfl, fun a =>
-        by rcases a with ⟨a⟩; dsimp only; cases B ⟨⟨a⟩⟩; rfl⟩
-    | s1 => exact ⟨_, rfl, rfl, rfl, rfl, fun a =>
-        by rcases a with ⟨a⟩; dsimp only; cases B ⟨⟨a⟩⟩; rfl⟩
-    | s2 => exact ⟨_, rfl, rfl, rfl, rfl, fun a =>
-        by dsimp only; cases B ⟨a⟩; rfl⟩
-  | s2 =>
-    cases A
-    exact ⟨_, rfl, rfl, rfl, rfl, fun _ => rfl⟩
-
-public theorem SortedCode.mkSigma_bij {prog : CProgram} (m1 m2 : Mult)
-    {sA sB : TySort} (A : SortedCode prog sA) (hA : sA ≠ .prop)
-    (B : SemVal (SemTy.ofSorted A) → SortedCode prog sB) :
-    ∃ (toPair : SemVal (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A hA B)) →
-        (a : SemVal (SemTy.ofSorted A)) × SemVal (SemTy.ofSorted (B a))),
-      IsSemBij (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A hA B)).toSemType
-        (SemType.sigma m1 m2 (SemTy.ofSorted A).toSemType
-          (fun a => (SemTy.ofSorted (B a)).toSemType))
-        (fun x p => toPair x = p) ∧
-      (∀ sv,
-        (layer2 prog).asSigma (SortedCode.mkSigma m1 m2 A hA B).toCode = some sv
-        →
-        ∀ (hF : sv.fstTy = A.toCode) (_hS : ∀ a,
-          sv.sndTy a = (B ⟨hF ▸ a⟩).toCode) x,
-          (layer2 prog).ValEq A.toCode sv.fstTy (toPair x).1.down (sv.toPair
-            x.down).1 ∧
-          (layer2 prog).ValEq (B (toPair x).1).toCode (sv.sndTy (sv.toPair
-            x.down).1)
-            (toPair x).2.down (sv.toPair x.down).2) := by
-  obtain ⟨sv0, hS0, hm1, hm2, hFst, hSnd⟩ :=
-    SortedCode.mkSigma_asSigma m1 m2 A hA B
-  suffices ∀ (sv : SigmaView (layer2 prog).Code (layer2 prog).el
-        (SortedCode.mkSigma m1 m2 A hA B).toCode)
-      (hSig : (layer2 prog).asSigma (SortedCode.mkSigma m1 m2 A hA B).toCode =
-        some sv)
-      (m1' m2' : Mult) (D : Layer2Code prog) (C : D.1.Carrier → Layer2Code prog)
-      (toP : (SortedCode.mkSigma m1 m2 A hA B).toCode.1.Carrier →
-        (a : D.1.Carrier) × (C a).1.Carrier)
-      (_hBij : IsSemBij (SortedCode.mkSigma m1 m2 A hA B).toCode.1
-        (SemType.sigma m1' m2' D.1 (fun a => (C a).1)) (fun x p => toP x = p))
-      (h1 : m1' = m1) (h2 : m2' = m2) (hD : D = A.toCode)
-      (hC : ∀ a, C a = (B (ULift.up (hD ▸ a))).toCode)
-      (hPEq : ∀ (hF' : sv.fstTy = D) (hS' : ∀ a, sv.sndTy a = C (hF' ▸ a)) x,
-        (layer2 prog).ValEq D sv.fstTy (toP x).1 (sv.toPair x).1 ∧
-        (layer2 prog).ValEq (C (toP x).1) (sv.sndTy (sv.toPair x).1) (toP x).2
-          (sv.toPair x).2),
-      ∃ (toPair : SemVal (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A hA B)) →
-          (a : SemVal (SemTy.ofSorted A)) × SemVal (SemTy.ofSorted (B a))),
-        IsSemBij (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A hA B)).toSemType
-          (SemType.sigma m1 m2 (SemTy.ofSorted A).toSemType
-            (fun a => (SemTy.ofSorted (B a)).toSemType))
-          (fun x p => toPair x = p) ∧
-        (∀ sv',
-          (layer2 prog).asSigma (SortedCode.mkSigma m1 m2 A hA B).toCode = some
-          sv' →
-          ∀ (hF1 : sv'.fstTy = A.toCode) (hS1 : ∀ a,
-            sv'.sndTy a = (B ⟨hF1 ▸ a⟩).toCode) x,
-            (layer2 prog).ValEq A.toCode sv'.fstTy (toPair x).1.down (sv'.toPair
-              x.down).1 ∧
-            (layer2 prog).ValEq (B (toPair x).1).toCode (sv'.sndTy (sv'.toPair
-              x.down).1)
-              (toPair x).2.down (sv'.toPair x.down).2) from
-    this sv0 hS0 sv0.m1 sv0.m2 sv0.fstTy sv0.sndTy sv0.toPair sv0.bijSigma hm1
-      hm2 hFst hSnd
-      (fun hF' _ x => by cases hF'; exact ⟨(layer2 prog).reflV _ _,
-        (layer2 prog).reflV _ _⟩)
-  intro sv hSig m1' m2' D C toP hBij h1 h2 hD hC hPEq
-  subst h1; subst h2; subst hD
-  have hCFn : C = fun a => (B (ULift.up a)).toCode := funext hC
-  subst hCFn
-  have hBij1 := IsSemBij.embedLeft hBij
-  have hBij2 : IsSemBij
-      (SemType.sigma m1' m2' A.toCode.1 (fun a => (B (ULift.up a)).toCode.1))
-      (SemType.sigma m1' m2' (SemTy.ofSorted A).toSemType
-        (fun a => (SemTy.ofSorted (B a)).toSemType))
-      (fun p1 p2 => (⟨ULift.up p1.1, ULift.up p1.2⟩ :
-        (a : SemVal (SemTy.ofSorted A)) × SemVal (SemTy.ofSorted (B a))) =
-          p2) := by
-    have hRaw := IsSemBij.sigma (m1 := m1') (m2 := m2')
-      (A1 := A.toCode.1) (B1 := fun a => (B (ULift.up a)).toCode.1)
-      (A2 := (SemTy.ofSorted A).toSemType)
-      (B2 := fun a => (SemTy.ofSorted (B a)).toSemType)
-      (RA := fun a1 a2 => ULift.up a1 = a2)
-      (RB := fun a1 a2 x1 x2 => ∃ h : ULift.up a1 = a2, (h ▸ x1) = x2.down)
-      ((IsSemBij.embedRight (IsSemBij.refl A.toCode.1)).congr (fun a1 a2 => by
-        rcases a2 with ⟨a2⟩
-        exact ⟨fun h => congrArg ULift.up h, fun h => congrArg ULift.down h⟩))
-      (fun a1 a2 (h : ULift.up a1 = a2) => by
-        subst h
-        exact (IsSemBij.embedRight (IsSemBij.refl (B ⟨a1⟩).toCode.1)).congr
-          (fun _ _ => ⟨fun hx => ⟨rfl, hx⟩, fun ⟨_, hx⟩ => hx⟩))
-    refine hRaw.congr (fun p1 p2 => ?_)
-    rcases p1 with ⟨a1, b1⟩; rcases p2 with ⟨a2, ⟨b2⟩⟩
-    constructor
-    · rintro ⟨ha, _, hb⟩; subst ha; dsimp only at hb; subst hb; rfl
-    · intro hEq; cases hEq; exact ⟨rfl, rfl, rfl⟩
-  refine ⟨fun x => ⟨ULift.up (toP x.down).1, ULift.up (toP x.down).2⟩,
-    (hBij1.trans hBij2).congr (fun x p2 => ?_),
-    fun sv' hSig' hF1 hS1 x => ?_⟩
-  · constructor
-    · rintro ⟨p1, rfl, hEq⟩; exact hEq
-    · intro hEq; exact ⟨toP x.down, rfl, hEq⟩
-  · have hSvEq : sv' = sv := Option.some.inj (hSig'.symm.trans hSig)
-    subst hSvEq
-    exact hPEq hF1 hS1 x.down
-
-@[expose] public def SortedCode.mkSigma_toPair {prog : CProgram} {m1 m2 : Mult}
-    {sA sB : TySort} {A : SortedCode prog sA} {hA : sA ≠ .prop}
+public theorem SortedCode.mkPi_valRel_notProp {prog : CProgram} {sA sB : TySort}
+    {A : SortedCode prog sA}
     {B : SemVal (SemTy.ofSorted A) → SortedCode prog sB}
-    (x : SemVal (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A hA B))) :
-    (a : SemVal (SemTy.ofSorted A)) × SemVal (SemTy.ofSorted (B a)) :=
-  Classical.choose (SortedCode.mkSigma_bij m1 m2 A hA B) x
-
-public theorem SortedCode.mkSigma_toPair_bij {prog : CProgram} (m1 m2 : Mult)
-    {sA sB : TySort} (A : SortedCode prog sA) (hA : sA ≠ .prop)
-    (B : SemVal (SemTy.ofSorted A) → SortedCode prog sB) :
-    IsSemBij (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A hA B)).toSemType
-      (SemType.sigma m1 m2 (SemTy.ofSorted A).toSemType
-        (fun a => (SemTy.ofSorted (B a)).toSemType))
-      (fun x p => SortedCode.mkSigma_toPair x = p) :=
-  (Classical.choose_spec (SortedCode.mkSigma_bij m1 m2 A hA B)).1
-
-public theorem SortedCode.mkSigma_toPair_view {prog : CProgram} (m1 m2 : Mult)
-    {sA sB : TySort} (A : SortedCode prog sA) (hA : sA ≠ .prop)
-    (B : SemVal (SemTy.ofSorted A) → SortedCode prog sB)
-    (sv : SigmaView (layer2 prog).Code (layer2 prog).el
-      (SortedCode.mkSigma m1 m2 A hA B).toCode)
-    (hSig : (layer2 prog).asSigma (SortedCode.mkSigma m1 m2 A hA B).toCode =
-      some sv)
-    (hF : sv.fstTy = A.toCode) (hS : ∀ a, sv.sndTy a = (B ⟨hF ▸ a⟩).toCode)
-    (x : SemVal (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A hA B))) :
-    (layer2 prog).ValEq A.toCode sv.fstTy (SortedCode.mkSigma_toPair x).1.down
-      (sv.toPair x.down).1 ∧
-    (layer2 prog).ValEq (B (SortedCode.mkSigma_toPair x).1).toCode (sv.sndTy
-      (sv.toPair x.down).1)
-      (SortedCode.mkSigma_toPair x).2.down (sv.toPair x.down).2 :=
-  (Classical.choose_spec (SortedCode.mkSigma_bij m1 m2 A hA B)).2 sv hSig hF hS
-    x
-
-@[expose] public def SortedCode.mkSigma_pair {prog : CProgram} {m1 m2 : Mult}
-    {sA sB : TySort} {A : SortedCode prog sA} {hA : sA ≠ .prop}
-    {B : SemVal (SemTy.ofSorted A) → SortedCode prog sB}
-    (a : SemVal (SemTy.ofSorted A)) (b : SemVal (SemTy.ofSorted (B a))) :
-    SemVal (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A hA B)) :=
-  Classical.choose ((SortedCode.mkSigma_toPair_bij m1 m2 A hA B).surj ⟨a, b⟩)
-
-public theorem SortedCode.mkSigma_toPair_pair {prog : CProgram} {m1 m2 : Mult}
-    {sA sB : TySort} {A : SortedCode prog sA} {hA : sA ≠ .prop}
-    {B : SemVal (SemTy.ofSorted A) → SortedCode prog sB}
-    (a : SemVal (SemTy.ofSorted A)) (b : SemVal (SemTy.ofSorted (B a))) :
-    SortedCode.mkSigma_toPair (SortedCode.mkSigma_pair (m1 := m1) (m2 :=
-      m2) (hA := hA) a b) =
-      ⟨a, b⟩ :=
-  Classical.choose_spec ((SortedCode.mkSigma_toPair_bij m1 m2 A hA B).surj ⟨a,
-    b⟩)
-
-public theorem SortedCode.mkSigma_valRel {prog : CProgram} {m1 m2 : Mult}
-    {sA sB : TySort} {A : SortedCode prog sA} {hA : sA ≠ .prop}
-    {B : SemVal (SemTy.ofSorted A) → SortedCode prog sB}
-    (c : CVal) (x : SemVal (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A hA B))) :
-    (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A hA B)).toSemType.valRel c x ↔
-      ∃ ca cb, c = .pair m1 m2 ca cb ∧
-        (SemTy.ofSorted A).toSemType.valRel ca (SortedCode.mkSigma_toPair x).1 ∧
-        (SemTy.ofSorted (B (SortedCode.mkSigma_toPair x).1)).toSemType.valRel cb
-          (SortedCode.mkSigma_toPair x).2 :=
-  (SortedCode.mkSigma_toPair_bij m1 m2 A hA B).valRelIff x
-    (SortedCode.mkSigma_toPair x) rfl c
+    (hNotP : ∃ a, ¬ (SemTy.ofSorted (B a)).toSemType.isProp)
+    (c : CVal) (f : SemVal (SemTy.ofSorted (SortedCode.mkPi A B))) :
+    (SemTy.ofSorted (SortedCode.mkPi A B)).toSemType.valRel c f ↔
+      ∃ cl, c = .lam cl ∧
+        ∀ a cA, (SemTy.ofSorted A).toSemType.valRel cA a →
+          ∃ cRes, CEval prog (cA :: cl.env) cl.body cRes ∧
+            (SemTy.ofSorted (B a)).toSemType.valRel cRes (SortedCode.mkPi_app f
+              a) := by
+  rw [SortedCode.mkPi_valRel]
+  constructor
+  · rintro (⟨hAll, _⟩ | h)
+    · rcases hNotP with ⟨a, ha⟩; exact False.elim (ha (hAll a))
+    · exact h
+  · exact Or.inr
 
 public theorem SortedCode.mkLift_asLift {prog : CProgram} {sA sOut : TySort}
     (delta : Nat) (A : SortedCode prog sA) (h : TySort.liftSort delta sA = some
@@ -1504,7 +1273,8 @@ public theorem SortedCode.mkLift_asLift {prog : CProgram} {sA sOut : TySort}
   cases sA with
   | prop => cases h
   | s0 =>
-    cases A
+    cases A with | s0 tA =>
+    rcases tA with ⟨tA1, tA2⟩
     match delta, h with
     | 0, h => cases h; exact ⟨_, rfl, rfl⟩
     | 1, h => cases h; exact ⟨_, rfl, rfl⟩
@@ -1630,7 +1400,7 @@ public theorem SortedCode.mkLift_valRel {prog : CProgram} {sA sOut : TySort}
   (SortedCode.mkLift_down_bij delta A h).valRelIff x (ULift.up
     (SortedCode.mkLift_down x)) rfl c
 
--- Equivalence & inversion lemmas for `mkPi`, `mkSigma`, `mkLift`, and `prop`.
+-- Equivalence & inversion lemmas for `mkPi`, `mkLift`, and `prop`.
 public theorem SemTyEquiv.prop_iff {prog : CProgram} {p1 p2 : SemProp} :
     SemTyEquiv (SemTy.prop (prog := prog) p1) (SemTy.prop p2) ↔
       (p1.holds ↔ p2.holds) ∧ ∀ c, p1.valRel c ↔ p2.valRel c :=
@@ -1662,9 +1432,9 @@ public theorem SortedCode.mkPi_equiv {prog : CProgram} {sA1 sB1 sA2 sB2 :
     obtain ⟨pv2, hP2, hH2, hR2⟩ := SortedCode.mkPi_asProp A2 B2 hAll2
     refine ((layer2 prog).eq_prop_iff pv1 hP1).mpr ?_
     rw [hP2]; dsimp only
-    have hCongr := SemProp.pi_congr (prog := prog) hA.bij (p1 := fun a1 =>
+    have hCongr := SemProp.pi_congr (prog := prog) hA.bij (B1 := fun a1 =>
         (((layer2 prog).asProp (B1 a1).toCode).get (hAll1 a1)).prop)
-      (p2 := fun a2 =>
+      (B2 := fun a2 =>
         (((layer2 prog).asProp (B2 a2).toCode).get (hAll2 a2)).prop)
       (fun a1 a2 hV => by
         have hEq := hB a1 a2 hV
@@ -1672,7 +1442,7 @@ public theorem SortedCode.mkPi_equiv {prog : CProgram} {sA1 sB1 sA2 sB2 :
         obtain ⟨q2, h2⟩ := Option.isSome_iff_exists.mp (hAll2 a2)
         have hIff := ((layer2 prog).eq_prop_iff q1 h1).mp hEq
         rw [h2] at hIff
-        simp only [h1, h2, Option.get_some]
+        simp only [h1, h2, Option.get_some] at hIff ⊢
         exact hIff)
     exact ⟨hH1.trans (hCongr.1.trans hH2.symm),
       fun c => (hR1 c).trans ((hCongr.2 c).trans (hR2 c).symm)⟩
@@ -1769,81 +1539,6 @@ public theorem SortedCode.mkPi_valEq_iff {prog : CProgram} {sA sB : TySort}
     have hEq := hB.leftUnique f1 f2 g (fun a => (h a).trans (hg a)) hg
     rw [hEq]; exact SemValEquiv.refl _ _
 
-public theorem SortedCode.mkSigma_equiv {prog : CProgram} (m1 m2 : Mult)
-    {sA1 sB1 sA2 sB2 : TySort}
-    {A1 : SortedCode prog sA1} {hA1 : sA1 ≠ .prop}
-    {A2 : SortedCode prog sA2} {hA2 : sA2 ≠ .prop}
-    {B1 : SemVal (SemTy.ofSorted A1) → SortedCode prog sB1}
-    {B2 : SemVal (SemTy.ofSorted A2) → SortedCode prog sB2}
-    (hA : SemTyEquiv (SemTy.ofSorted A1) (SemTy.ofSorted A2))
-    (hB : ∀ a1 a2, SemValEquiv (SemTy.ofSorted A1) (SemTy.ofSorted A2) a1 a2 →
-      SemTyEquiv (SemTy.ofSorted (B1 a1)) (SemTy.ofSorted (B2 a2))) :
-    SemTyEquiv (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A1 hA1 B1))
-      (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A2 hA2 B2)) := by
-  obtain ⟨sv1, hS1, hm11, hm21, hF1, hSnd1⟩ :=
-    SortedCode.mkSigma_asSigma m1 m2 A1 hA1 B1
-  obtain ⟨sv2, hS2, hm12, hm22, hF2, hSnd2⟩ :=
-    SortedCode.mkSigma_asSigma m1 m2 A2 hA2 B2
-  refine ((layer2 prog).eq_sigma_iff sv1 hS1).mpr ?_
-  rw [hS2]; dsimp only
-  refine ⟨hm11.trans hm12.symm, hm21.trans hm22.symm, ?_⟩
-  suffices ∀ (F1 F2 : Layer2Code prog)
-      (S1 : F1.1.Carrier → Layer2Code prog) (S2 : F2.1.Carrier →
-        Layer2Code prog)
-      (hF1' : F1 = A1.toCode) (hF2' : F2 = A2.toCode)
-      (_hS1' : ∀ a, S1 a = (B1 ⟨hF1' ▸ a⟩).toCode)
-      (_hS2' : ∀ a, S2 a = (B2 ⟨hF2' ▸ a⟩).toCode),
-      (layer2 prog).EqT F1 F2 ∧
-        ∀ a1 a2, (layer2 prog).ValEq F1 F2 a1 a2 →
-          (layer2 prog).EqT (S1 a1) (S2 a2) from
-    this sv1.fstTy sv2.fstTy sv1.sndTy sv2.sndTy hF1 hF2 hSnd1 hSnd2
-  intro F1 F2 S1 S2 hF1' hF2' hS1' hS2'
-  subst hF1'; subst hF2'
-  refine ⟨hA, fun a1 a2 hV => ?_⟩
-  rw [hS1' a1, hS2' a2]
-  exact hB ⟨a1⟩ ⟨a2⟩ hV
-
-public theorem SortedCode.mkSigma_equiv_inv {prog : CProgram} {m1 m2 m1' m2' :
-    Mult}
-    {sA1 sB1 sA2 sB2 : TySort}
-    {A1 : SortedCode prog sA1} {hA1 : sA1 ≠ .prop}
-    {A2 : SortedCode prog sA2} {hA2 : sA2 ≠ .prop}
-    {B1 : SemVal (SemTy.ofSorted A1) → SortedCode prog sB1}
-    {B2 : SemVal (SemTy.ofSorted A2) → SortedCode prog sB2}
-    (hEq : SemTyEquiv (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A1 hA1 B1))
-      (SemTy.ofSorted (SortedCode.mkSigma m1' m2' A2 hA2 B2))) :
-    m1 = m1' ∧ m2 = m2' ∧ SemTyEquiv (SemTy.ofSorted A1) (SemTy.ofSorted A2) ∧
-      ∀ a1 a2, SemValEquiv (SemTy.ofSorted A1) (SemTy.ofSorted A2) a1 a2 →
-        SemTyEquiv (SemTy.ofSorted (B1 a1)) (SemTy.ofSorted (B2 a2)) := by
-  obtain ⟨sv1, hS1, hm11, hm21, hF1, hSnd1⟩ :=
-    SortedCode.mkSigma_asSigma m1 m2 A1 hA1 B1
-  obtain ⟨sv2, hS2, hm12, hm22, hF2, hSnd2⟩ :=
-    SortedCode.mkSigma_asSigma m1' m2' A2 hA2 B2
-  have hEq' := ((layer2 prog).eq_sigma_iff sv1 hS1).mp hEq
-  rw [hS2] at hEq'; dsimp only at hEq'
-  rcases hEq' with ⟨hm1, hm2, hFst, hSnd⟩
-  refine ⟨hm11.symm.trans (hm1.trans hm12), hm21.symm.trans (hm2.trans hm22),
-    ?_⟩
-  suffices ∀ (F1 F2 : Layer2Code prog)
-      (S1 : F1.1.Carrier → Layer2Code prog) (S2 : F2.1.Carrier →
-        Layer2Code prog)
-      (hF1' : F1 = A1.toCode) (hF2' : F2 = A2.toCode)
-      (_hS1' : ∀ a, S1 a = (B1 ⟨hF1' ▸ a⟩).toCode)
-      (_hS2' : ∀ a, S2 a = (B2 ⟨hF2' ▸ a⟩).toCode),
-      (layer2 prog).EqT F1 F2 →
-      (∀ a1 a2, (layer2 prog).ValEq F1 F2 a1 a2 →
-        (layer2 prog).EqT (S1 a1) (S2 a2)) →
-      SemTyEquiv (SemTy.ofSorted A1) (SemTy.ofSorted A2) ∧
-        ∀ a1 a2, SemValEquiv (SemTy.ofSorted A1) (SemTy.ofSorted A2) a1 a2 →
-          SemTyEquiv (SemTy.ofSorted (B1 a1)) (SemTy.ofSorted (B2 a2)) from
-    this sv1.fstTy sv2.fstTy sv1.sndTy sv2.sndTy hF1 hF2 hSnd1 hSnd2 hFst hSnd
-  intro F1 F2 S1 S2 hF1' hF2' hS1' hS2' hF hS
-  subst hF1'; subst hF2'
-  refine ⟨hF, fun a1 a2 hV => ?_⟩
-  have hRes := hS a1.down a2.down hV
-  rw [hS1', hS2'] at hRes
-  exact hRes
-
 public theorem SortedCode.mkLift_equiv {prog : CProgram} {sA1 sO1 sA2 sO2 :
     TySort}
     (d1 d2 : Nat) {A1 : SortedCode prog sA1} {A2 : SortedCode prog sA2}
@@ -1873,31 +1568,6 @@ public theorem SortedCode.mkLift_equiv_inv {prog : CProgram} {sA1 sO1 sA2 sO2 :
   rw [hL2] at hEq'; dsimp only at hEq'
   rw [hIn1, hIn2] at hEq'
   exact hEq'
-
-public theorem SortedCode.mkSigma_valEq_of_proj {prog : CProgram} {m1 m2 : Mult}
-    {sA sB : TySort} {A : SortedCode prog sA} {hA : sA ≠ .prop}
-    {B : SemVal (SemTy.ofSorted A) → SortedCode prog sB}
-    {p1 p2 : SemVal (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A hA B))}
-    (hFst : (SortedCode.mkSigma_toPair p1).1 = (SortedCode.mkSigma_toPair p2).1)
-    (hSnd : SemValEquiv (SemTy.ofSorted (B (SortedCode.mkSigma_toPair p1).1))
-      (SemTy.ofSorted (B (SortedCode.mkSigma_toPair p2).1))
-      (SortedCode.mkSigma_toPair p1).2 (SortedCode.mkSigma_toPair p2).2) :
-    SemValEquiv (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A hA B))
-      (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A hA B)) p1 p2 := by
-  have hB := SortedCode.mkSigma_toPair_bij m1 m2 A hA B
-  have hPairEq : SortedCode.mkSigma_toPair p1 = SortedCode.mkSigma_toPair p2 :=
-    by
-    cases hP1 : SortedCode.mkSigma_toPair p1 with
-    | mk a1 b1 =>
-      cases hP2 : SortedCode.mkSigma_toPair p2 with
-      | mk a2 b2 =>
-        rw [hP1, hP2] at hFst hSnd
-        dsimp only at hFst hSnd
-        subst hFst
-        have hb := SemValEquiv.eq_of_same hSnd
-        subst hb; rfl
-  have hEq := hB.leftUnique p1 p2 (SortedCode.mkSigma_toPair p2) hPairEq rfl
-  rw [hEq]; exact SemValEquiv.refl _ _
 
 public theorem SortedCode.mkLift_valEq_of_down {prog : CProgram} {sA sO :
     TySort}
@@ -2027,87 +1697,6 @@ public theorem SortedCode.mkPi_valEq_app_notAll {prog : CProgram} {sA1 sB1 sA2
     ((layer2 prog).transV _ _ _ hEq1 hEqMid _ _ _ hV1 hMid)
     (((layer2 prog).symmV _ _ hEq2 _ _).mp hV2)
 
-public theorem SortedCode.mkSigma_valEq_proj {prog : CProgram} {m1 m2 m1' m2' :
-    Mult}
-    {sA1 sB1 sA2 sB2 : TySort}
-    {A1 : SortedCode prog sA1} {hA1 : sA1 ≠ .prop}
-    {A2 : SortedCode prog sA2} {hA2 : sA2 ≠ .prop}
-    {B1 : SemVal (SemTy.ofSorted A1) → SortedCode prog sB1}
-    {B2 : SemVal (SemTy.ofSorted A2) → SortedCode prog sB2}
-    {x1 : SemVal (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A1 hA1 B1))}
-    {x2 : SemVal (SemTy.ofSorted (SortedCode.mkSigma m1' m2' A2 hA2 B2))}
-    (hEq : SemTyEquiv (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A1 hA1 B1))
-      (SemTy.ofSorted (SortedCode.mkSigma m1' m2' A2 hA2 B2)))
-    (hX : SemValEquiv (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A1 hA1 B1))
-      (SemTy.ofSorted (SortedCode.mkSigma m1' m2' A2 hA2 B2)) x1 x2) :
-    SemValEquiv (SemTy.ofSorted A1) (SemTy.ofSorted A2)
-      (SortedCode.mkSigma_toPair x1).1 (SortedCode.mkSigma_toPair x2).1 ∧
-    SemValEquiv (SemTy.ofSorted (B1 (SortedCode.mkSigma_toPair x1).1))
-      (SemTy.ofSorted (B2 (SortedCode.mkSigma_toPair x2).1))
-      (SortedCode.mkSigma_toPair x1).2 (SortedCode.mkSigma_toPair x2).2 := by
-  obtain ⟨sv1, hS1, _, _, hF1, hSnd1⟩ :=
-    SortedCode.mkSigma_asSigma m1 m2 A1 hA1 B1
-  obtain ⟨sv2, hS2, _, _, hF2, hSnd2⟩ :=
-    SortedCode.mkSigma_asSigma m1' m2' A2 hA2 B2
-  obtain ⟨_, _, hDomEq, hCodEq⟩ := SortedCode.mkSigma_equiv_inv hEq
-  obtain ⟨_, _, hMidFst, hMidSnd⟩ :=
-    ((layer2 prog).valEq_sigma_sigma sv1 sv2 hS1 hS2 x1.down x2.down).mp hX
-  obtain ⟨hV1Fst, hV1Snd⟩ :=
-    SortedCode.mkSigma_toPair_view m1 m2 A1 hA1 B1 sv1 hS1 hF1 hSnd1 x1
-  obtain ⟨hV2Fst, hV2Snd⟩ :=
-    SortedCode.mkSigma_toPair_view m1' m2' A2 hA2 B2 sv2 hS2 hF2 hSnd2 x2
-  have hFst1Eq : (layer2 prog).EqT A1.toCode sv1.fstTy := by
-    rw [hF1]; exact (layer2 prog).refl _
-  have hFst2Eq : (layer2 prog).EqT A2.toCode sv2.fstTy := by
-    rw [hF2]; exact (layer2 prog).refl _
-  have hFstMidEq : (layer2 prog).EqT sv1.fstTy sv2.fstTy := by
-    rw [hF1, hF2]; exact hDomEq
-  have hFstRes : SemValEquiv (SemTy.ofSorted A1) (SemTy.ofSorted A2)
-      (SortedCode.mkSigma_toPair x1).1 (SortedCode.mkSigma_toPair x2).1 :=
-    (layer2 prog).transV _ _ _
-      ((layer2 prog).trans _ _ _ hFst1Eq hFstMidEq) ((layer2 prog).symm _ _
-        hFst2Eq) _ _ _
-      ((layer2 prog).transV _ _ _ hFst1Eq hFstMidEq _ _ _ hV1Fst hMidFst)
-      (((layer2 prog).symmV _ _ hFst2Eq _ _).mp hV2Fst)
-  refine ⟨hFstRes, ?_⟩
-  have hSnd1Eq : (layer2 prog).EqT (B1 (SortedCode.mkSigma_toPair x1).1).toCode
-      (sv1.sndTy (sv1.toPair x1.down).1) := by
-    rw [hSnd1]
-    have hV1' : SemValEquiv (SemTy.ofSorted A1) (SemTy.ofSorted A1)
-        (SortedCode.mkSigma_toPair x1).1 ⟨hF1 ▸ (sv1.toPair x1.down).1⟩ := by
-      suffices ∀ (F : Layer2Code prog) (hF : F = A1.toCode) (v : F.1.Carrier),
-          (layer2 prog).ValEq A1.toCode F (SortedCode.mkSigma_toPair x1).1.down
-            v →
-          (layer2 prog).ValEq A1.toCode A1.toCode (SortedCode.mkSigma_toPair
-            x1).1.down (hF ▸ v) from
-        this sv1.fstTy hF1 (sv1.toPair x1.down).1 hV1Fst
-      intro F hF v hv; subst hF; exact hv
-    have hEqA := SemValEquiv.eq_of_same hV1'
-    rw [hEqA]; exact (layer2 prog).refl _
-  have hSnd2Eq : (layer2 prog).EqT (B2 (SortedCode.mkSigma_toPair x2).1).toCode
-      (sv2.sndTy (sv2.toPair x2.down).1) := by
-    rw [hSnd2]
-    have hV2' : SemValEquiv (SemTy.ofSorted A2) (SemTy.ofSorted A2)
-        (SortedCode.mkSigma_toPair x2).1 ⟨hF2 ▸ (sv2.toPair x2.down).1⟩ := by
-      suffices ∀ (F : Layer2Code prog) (hF : F = A2.toCode) (v : F.1.Carrier),
-          (layer2 prog).ValEq A2.toCode F (SortedCode.mkSigma_toPair x2).1.down
-            v →
-          (layer2 prog).ValEq A2.toCode A2.toCode (SortedCode.mkSigma_toPair
-            x2).1.down (hF ▸ v) from
-        this sv2.fstTy hF2 (sv2.toPair x2.down).1 hV2Fst
-      intro F hF v hv; subst hF; exact hv
-    have hEqA := SemValEquiv.eq_of_same hV2'
-    rw [hEqA]; exact (layer2 prog).refl _
-  have hSndMidEq : (layer2 prog).EqT (sv1.sndTy (sv1.toPair x1.down).1)
-      (sv2.sndTy (sv2.toPair x2.down).1) :=
-    (layer2 prog).trans _ _ _ ((layer2 prog).symm _ _ hSnd1Eq)
-      ((layer2 prog).trans _ _ _ (hCodEq _ _ hFstRes) hSnd2Eq)
-  exact (layer2 prog).transV _ _ _
-    ((layer2 prog).trans _ _ _ hSnd1Eq hSndMidEq) ((layer2 prog).symm _ _
-      hSnd2Eq) _ _ _
-    ((layer2 prog).transV _ _ _ hSnd1Eq hSndMidEq _ _ _ hV1Snd hMidSnd)
-    (((layer2 prog).symmV _ _ hSnd2Eq _ _).mp hV2Snd)
-
 public theorem SortedCode.mkLift_valEq_down {prog : CProgram} {sA1 sO1 sA2 sO2 :
     TySort}
     {d1 d2 : Nat} {A1 : SortedCode prog sA1} {A2 : SortedCode prog sA2}
@@ -2219,15 +1808,6 @@ public theorem not_isPropTy_sortTy {prog : CProgram} (s : TySort) :
   | s1 => exact SemTyEquiv.not_prop_of_ne_tag (by intro h; cases h)
   | s2 => rintro ⟨_, hEq⟩; exact hEq
 
-public theorem not_isPropTy_sigma {prog : CProgram} {m1 m2 : Mult} {sA sB :
-    TySort}
-    (A : SortedCode prog sA) (hA : sA ≠ .prop)
-    (B : SemVal (SemTy.ofSorted A) → SortedCode prog sB) :
-    ¬ IsPropTy (SemTy.ofSorted (SortedCode.mkSigma m1 m2 A hA B)) := by
-  obtain ⟨sv, hSig, _⟩ := SortedCode.mkSigma_asSigma m1 m2 A hA B
-  have hTag := (layer2 prog).tag_sigma sv hSig
-  exact SemTyEquiv.not_prop_of_ne_tag (by omega)
-
 public theorem not_isPropTy_lift {prog : CProgram} {sA sO : TySort}
     (d : Nat) (A : SortedCode prog sA) (h : TySort.liftSort d sA = some sO) :
     ¬ IsPropTy (SemTy.ofSorted (SortedCode.mkLift d A h)) := by
@@ -2301,6 +1881,570 @@ public theorem SemVal.eq_mkUnit {prog : CProgram}
     (x : SemVal (SemTy.unit (prog := prog))) : x = SemVal.mkUnit := by
   rcases x with ⟨⟨⟨⟨⟩⟩⟩⟩; rfl
 
+-- Prop & Space 0 refinement/tuple helpers for Stage 1/2.
+@[expose] public def SemVal.mkPropTrue {prog : CProgram} :
+    SemVal (SemTy.prop (prog := prog) SemProp.propTrue) :=
+  SemVal.mkProp trivial ⟨.trueIntro, trivial⟩
+
+public theorem SemVal.prop_holds {prog : CProgram} {p : SemProp}
+    (x : SemVal (SemTy.prop (prog := prog) p)) : p.holds :=
+  x.down.down.down.down.1
+
+public theorem SemTyEquiv.prop_iff_eqProp {prog : CProgram} {p1 p2 : SemProp} :
+    SemTyEquiv (SemTy.prop (prog := prog) p1) (SemTy.prop p2) ↔ EqProp p1 p2 :=
+  SemTyEquiv.prop_iff
+
+public theorem eqProp_refineProp_of_true {prog : CProgram} {A : SemType.{0}}
+    (v : BaseView0 prog A) {p : SemProp} (hV : v.propOf = some p)
+    {P : A.Carrier → SemProp} (hP : ∀ x, EqProp SemProp.propTrue (P x)) :
+    EqProp p (SemProp.refineProp A P) := by
+  have hBij := BaseView0.propOf_bij v hV
+  constructor
+  · constructor
+    · intro hp
+      obtain ⟨a, _⟩ := hBij.surj ⟨hp, .trueIntro, p.trueRel⟩
+      exact ⟨a, (hP a).1.mp trivial⟩
+    · rintro ⟨a, _⟩
+      obtain ⟨y, _⟩ := hBij.total a
+      exact y.down.1
+  · intro c
+    constructor
+    · intro hc
+      by_cases hEx : ∃ a : A.Carrier, (P a).holds
+      · rcases hEx with ⟨a, _⟩
+        obtain ⟨y, hy⟩ := hBij.total a
+        exact Or.inr (Or.inr ⟨a, (hBij.valRelIff a y hy c).mpr hc⟩)
+      · exact Or.inl hEx
+    · rintro (hNo | rfl | ⟨a, hA⟩)
+      · by_cases hp : p.holds
+        · obtain ⟨a, _⟩ := hBij.surj ⟨hp, .trueIntro, p.trueRel⟩
+          exact False.elim (hNo ⟨a, (hP a).1.mp trivial⟩)
+        · exact p.falseRel hp c
+      · exact p.trueRel
+      · obtain ⟨y, hy⟩ := hBij.total a
+        exact (hBij.valRelIff a y hy c).mp hA
+
+@[expose] public def SortedCode.mkBaseOf {prog : CProgram} :
+    SortedCode prog .s0 → SortedCode prog .s0
+  | .s0 t => .s0 t.baseOf
+
+public theorem SortedCode.mkBaseOf_idem {prog : CProgram}
+    (A : SortedCode prog .s0) :
+    A.mkBaseOf.mkBaseOf = A.mkBaseOf := by
+  cases A; rfl
+
+@[expose] public def SortedCode.unrefine {prog : CProgram} :
+    {A : SortedCode prog .s0} → SemVal (SemTy.ofSorted A) →
+    SemVal (SemTy.ofSorted A.mkBaseOf)
+  | .s0 t, x => ULift.up (ULift.up (ULift.up (t.unrefine x.down.down.down)))
+
+public theorem SortedCode.unrefine_valRel {prog : CProgram}
+    {A : SortedCode prog .s0} (c : CVal) (x : SemVal (SemTy.ofSorted A)) :
+    (SemTy.ofSorted A.mkBaseOf).toSemType.valRel c (SortedCode.unrefine x) ↔
+      (SemTy.ofSorted A).toSemType.valRel c x := by
+  cases A with | s0 t =>
+  cases t with | mk A v =>
+  cases v <;> rfl
+
+@[expose] public def SortedCode.predOf {prog : CProgram} :
+    (A : SortedCode prog .s0) →
+    SemVal (SemTy.ofSorted A.mkBaseOf) → SemProp
+  | .s0 t, y => t.predFn y.down.down.down
+
+public theorem SortedCode.predOf_holds_of_val {prog : CProgram}
+    {A : SortedCode prog .s0} (x : SemVal (SemTy.ofSorted A)) :
+    (A.predOf (SortedCode.unrefine x)).holds := by
+  cases A with | s0 t =>
+  cases t with | mk A v =>
+  cases v with
+  | base _ => trivial
+  | refine _ _ => exact x.down.down.down.2
+
+@[expose] public def SortedCode.mkRefineMk {prog : CProgram} :
+    (A : SortedCode prog .s0) →
+    (y : SemVal (SemTy.ofSorted A.mkBaseOf)) →
+    (A.predOf y).holds → SemVal (SemTy.ofSorted A)
+  | .s0 ⟨_, .base _⟩, y, _ => y
+  | .s0 ⟨_, .refine _ _⟩, y, h =>
+    ULift.up (ULift.up (ULift.up ⟨y.down.down.down, h⟩))
+
+public theorem SortedCode.unrefine_mkRefineMk {prog : CProgram}
+    (A : SortedCode prog .s0) (y : SemVal (SemTy.ofSorted A.mkBaseOf))
+    (h : (A.predOf y).holds) :
+    SortedCode.unrefine (SortedCode.mkRefineMk A y h) = y := by
+  cases A with | s0 t =>
+  cases t with | mk A v =>
+  cases v <;> rfl
+
+public theorem SortedCode.mkRefineMk_unrefine {prog : CProgram}
+    {A : SortedCode prog .s0} (x : SemVal (SemTy.ofSorted A))
+    (h : (A.predOf (SortedCode.unrefine x)).holds) :
+    SortedCode.mkRefineMk A (SortedCode.unrefine x) h = x := by
+  cases A with | s0 t =>
+  cases t with | mk A v =>
+  cases v with
+  | base _ => rfl
+  | refine _ _ =>
+    rcases x with ⟨⟨⟨⟨a, ha⟩⟩⟩⟩
+    rfl
+
+@[expose] public def SortedCode.mkFromBase {prog : CProgram}
+    (A : SortedCode prog .s0) (y : SemVal (SemTy.ofSorted A.mkBaseOf))
+    (h : (A.predOf y).holds) : SemVal (SemTy.ofSorted A) :=
+  SortedCode.mkRefineMk A y h
+
+@[expose] public def SortedCode.mkRefine {prog : CProgram} :
+    (A : SortedCode prog .s0) →
+    (SemVal (SemTy.ofSorted A) → SemProp) → SortedCode prog .s0
+  | .s0 ⟨_, .base b⟩, P =>
+    .s0 ⟨SemType.refine _ (fun a => P ⟨⟨⟨a⟩⟩⟩),
+      .refine b (fun a => P ⟨⟨⟨a⟩⟩⟩)⟩
+  | .s0 ⟨_, .refine b P0⟩, P =>
+    .s0 ⟨SemType.refine _ (fun a =>
+        SemProp.and (P0 a) (fun pf => P ⟨⟨⟨⟨a, pf.down.1⟩⟩⟩⟩)),
+      .refine b (fun a =>
+        SemProp.and (P0 a) (fun pf => P ⟨⟨⟨⟨a, pf.down.1⟩⟩⟩⟩))⟩
+
+public theorem SortedCode.mkBaseOf_mkRefine {prog : CProgram}
+    (A : SortedCode prog .s0) (P : SemVal (SemTy.ofSorted A) → SemProp) :
+    (SortedCode.mkRefine A P).mkBaseOf = A.mkBaseOf := by
+  cases A with | s0 t =>
+  cases t with | mk A v =>
+  cases v <;> rfl
+
+public theorem SortedCode.mkBaseOf_equiv_notProp {prog : CProgram}
+    {A1 A2 : SortedCode prog .s0}
+    (hNot : ¬ IsPropTy (SemTy.ofSorted A1))
+    (hEq : SemTyEquiv (SemTy.ofSorted A1) (SemTy.ofSorted A2)) :
+    SemTyEquiv (SemTy.ofSorted A1.mkBaseOf) (SemTy.ofSorted A2.mkBaseOf) := by
+  cases A1 with | s0 t1 =>
+  cases A2 with | s0 t2 =>
+  cases t1 with | mk _ v1 =>
+  cases t2 with | mk _ v2 =>
+  have hN1 : v1.propOf = none := by
+    cases h1 : v1.propOf with
+    | none => rfl
+    | some p =>
+      exact False.elim (hNot ((IsPropTy.code_iff _).mpr (by
+        have hS := SortedCode.asProp_isSome_s0 ⟨_, v1⟩
+        rw [h1] at hS; exact hS)))
+  have hN2 : v2.propOf = none := by
+    cases h2 : v2.propOf with
+    | none => rfl
+    | some p2 =>
+      have hSome :
+          ((layer2 prog).asProp (SortedCode.s0 ⟨_, v2⟩).toCode).isSome := by
+        rw [SortedCode.asProp_isSome_s0, h2]; rfl
+      have hProp2 := (IsPropTy.code_iff _).mpr hSome
+      exact False.elim (hNot (hProp2.of_equiv (SemTyEquiv.symm hEq)))
+  have hN1b : v1.baseView.propOf = none := by
+    cases v1 with
+    | base _ => exact hN1
+    | refine b1 _ =>
+      dsimp only [TyView0.baseView]
+      cases h1b : b1.propOf with
+      | none => exact h1b
+      | some _ => simp [TyView0.propOf, h1b] at hN1
+  have hN2b : v2.baseView.propOf = none := by
+    cases v2 with
+    | base _ => exact hN2
+    | refine b2 _ =>
+      dsimp only [TyView0.baseView]
+      cases h2b : b2.propOf with
+      | none => exact h2b
+      | some _ => simp [TyView0.propOf, h2b] at hN2
+  have hB : BaseEq0 v1.baseView v2.baseView := by
+    cases v1 with
+    | base b1 =>
+      cases v2 with
+      | base b2 =>
+        dsimp only [TyView0.baseView] at hN1b hN2b ⊢
+        simp only [SemTyEquiv, SemTy.ofSorted, SortedCode.toCode, layer2,
+          layer1, nextLayer, NextEq, NextEqLower, layer0, Eq0P, Eq0] at hEq
+        cases h1x : b1.propOf <;> erw [h1x] at hN1b <;> try cases hN1b
+        cases h2x : b2.propOf <;> erw [h2x] at hN2b <;> try cases hN2b
+        simp only [h1x, h2x] at hEq; exact hEq
+      | refine b2 _ =>
+        dsimp only [TyView0.baseView] at hN1b hN2b ⊢
+        simp only [SemTyEquiv, SemTy.ofSorted, SortedCode.toCode, layer2,
+          layer1, nextLayer, NextEq, NextEqLower, layer0, Eq0P, Eq0] at hEq
+        cases h1x : b1.propOf <;> erw [h1x] at hN1b <;> try cases hN1b
+        cases h2x : b2.propOf <;> erw [h2x] at hN2b <;> try cases hN2b
+        simp only [h1x, h2x] at hEq; exact hEq.1
+    | refine b1 _ =>
+      cases v2 with
+      | base b2 =>
+        dsimp only [TyView0.baseView] at hN1b hN2b ⊢
+        simp only [SemTyEquiv, SemTy.ofSorted, SortedCode.toCode, layer2,
+          layer1, nextLayer, NextEq, NextEqLower, layer0, Eq0P, Eq0] at hEq
+        cases h1x : b1.propOf <;> erw [h1x] at hN1b <;> try cases hN1b
+        cases h2x : b2.propOf <;> erw [h2x] at hN2b <;> try cases hN2b
+        simp only [h1x, h2x] at hEq; exact hEq.1
+      | refine b2 _ =>
+        dsimp only [TyView0.baseView] at hN1b hN2b ⊢
+        simp only [SemTyEquiv, SemTy.ofSorted, SortedCode.toCode, layer2,
+          layer1, nextLayer, NextEq, NextEqLower, layer0, Eq0P, Eq0] at hEq
+        cases h1x : b1.propOf <;> erw [h1x] at hN1b <;> try cases hN1b
+        cases h2x : b2.propOf <;> erw [h2x] at hN2b <;> try cases hN2b
+        simp only [h1x, h2x] at hEq; exact hEq.1
+  change Eq0P (.s0 _ (.base v1.baseView)) (.s0 _ (.base v2.baseView))
+  dsimp only [Eq0P, Eq0]
+  simp only [hN1b, hN2b]
+  exact hB
+
+@[expose] public def SortedCode.mkTuple {prog : CProgram} (n : Nat)
+    {T : TupleSem} (vT : TupleTail0 prog (n + 2) T) :
+    SortedCode prog .s0 :=
+  .s0 ⟨SemType.ofTuple T, .base (.tuple n vT)⟩
+
+public theorem SortedCode.not_isPropTy_tuple {prog : CProgram} (n : Nat)
+    {T : TupleSem} (vT : TupleTail0 prog (n + 2) T) :
+    ¬ IsPropTy (SemTy.ofSorted (SortedCode.mkTuple n vT)) := by
+  change ¬ IsPropTy (SemTy.code (SortedCode.mkTuple n vT).toCode)
+  rw [IsPropTy.code_iff]
+  dsimp only [SortedCode.mkTuple]
+  rw [SortedCode.asProp_isSome_s0]
+  intro h; cases h
+
+public theorem space0_valRel_intro {prog : CProgram}
+    {A : Space0Ty prog} {c : CVal}
+    (hBase : ∃ bc, baseOfCVal c = some bc)
+    (hPred : ∀ x cv, A.baseOf.1.valRel cv x →
+      ∃ cPred, PredOfCVal prog c cv cPred ∧
+        (cPred = .propTrue → (A.predFn x).holds)) :
+    (SemType.space0 prog).valRel c (Quotient.mk (space0Setoid prog) A) := by
+  refine ⟨hBase, ?_⟩
+  intro t hEq x cv hx
+  have hRel : NonPropEq0 A t := Quotient.exact (Eq.symm hEq)
+  have hBaseBij := (propsBase0 A.2.baseView).bij t.2.baseView hRel.1
+  obtain ⟨x0, hx0⟩ := hBaseBij.surj x
+  have hx0Rel : A.baseOf.1.valRel cv x0 :=
+    (hBaseBij.valRelIff x0 x hx0 cv).mpr hx
+  obtain ⟨cPred, hPC, hImpl⟩ := hPred x0 cv hx0Rel
+  exact ⟨cPred, hPC, fun hPT => (hRel.2.1 x0 x hx0).1.mp (hImpl hPT)⟩
+
+public theorem space0_valRel_elim {prog : CProgram}
+    {A : Space0Ty prog} {c : CVal}
+    (hVal : (SemType.space0 prog).valRel c (Quotient.mk (space0Setoid prog) A))
+    {x : A.baseOf.1.Carrier} {cv : CVal} (hx : A.baseOf.1.valRel cv x) :
+    ∃ cPred, PredOfCVal prog c cv cPred ∧
+      (cPred = .propTrue → (A.predFn x).holds) :=
+  hVal.2 A rfl x cv hx
+
+public theorem baseEq0_to_eq0 {prog : CProgram} {A1 A2 : SemType.{0}}
+    {b1 : BaseView0 prog A1} {b2 : BaseView0 prog A2} (h : BaseEq0 b1 b2) :
+    Eq0 (.base b1) (.base b2) := by
+  have hBij := (propsBase0 b1).bij b2 h
+  cases h1 : b1.propOf with
+  | none =>
+    have h2 : b2.propOf = none := by
+      cases h2' : b2.propOf with
+      | none => rfl
+      | some _ =>
+        have hIff := hBij.isPropIff
+        rw [BaseView0.isProp_iff_propOf, BaseView0.isProp_iff_propOf, h1, h2']
+          at hIff
+        exact absurd (hIff.mpr rfl) (by simp)
+    exact (eq0_nonProp_iff (.base b1) (.base b2) h1 h2).mpr
+      ⟨h, fun _ _ _ => ⟨Iff.rfl, fun _ => Iff.rfl⟩⟩
+  | some p1 =>
+    have h2s : b2.propOf.isSome = true := by
+      have hIff := hBij.isPropIff
+      rw [BaseView0.isProp_iff_propOf, BaseView0.isProp_iff_propOf, h1] at hIff
+      exact hIff.mp rfl
+    cases h2 : b2.propOf with
+    | none => simp [h2] at h2s
+    | some p2 =>
+      have hBij1 := BaseView0.propOf_bij b1 h1
+      have hBij2 := BaseView0.propOf_bij b2 h2
+      have hHolds : p1.holds ↔ p2.holds := by
+        constructor
+        · intro hp1
+          obtain ⟨x1, _⟩ := hBij1.surj (PLift.up ⟨hp1, .trueIntro, p1.trueRel⟩)
+          obtain ⟨x2, _⟩ := hBij.total x1
+          obtain ⟨y2, _⟩ := hBij2.total x2
+          exact y2.down.1
+        · intro hp2
+          obtain ⟨x2, _⟩ := hBij2.surj (PLift.up ⟨hp2, .trueIntro, p2.trueRel⟩)
+          obtain ⟨x1, _⟩ := hBij.surj x2
+          obtain ⟨y1, _⟩ := hBij1.total x1
+          exact y1.down.1
+      have hEqProp : EqProp p1 p2 := by
+        refine ⟨hHolds, fun c => ?_⟩
+        constructor
+        · intro hc1
+          by_cases hp2 : p2.holds
+          · have hp1 : p1.holds := hHolds.mpr hp2
+            let y1 : (SemType.ofProp p1).Carrier :=
+              PLift.up ⟨hp1, .trueIntro, p1.trueRel⟩
+            obtain ⟨x1, hx1⟩ := hBij1.surj y1
+            obtain ⟨x2, hx2⟩ := hBij.total x1
+            obtain ⟨y2, hy2⟩ := hBij2.total x2
+            exact (hBij2.valRelIff x2 y2 hy2 c).mp
+              ((hBij.valRelIff x1 x2 hx2 c).mp
+                ((hBij1.valRelIff x1 y1 hx1 c).mpr hc1))
+          · exact p2.falseRel hp2 c
+        · intro hc2
+          by_cases hp1 : p1.holds
+          · have hp2 : p2.holds := hHolds.mp hp1
+            let y2 : (SemType.ofProp p2).Carrier :=
+              PLift.up ⟨hp2, .trueIntro, p2.trueRel⟩
+            obtain ⟨x2, hx2⟩ := hBij2.surj y2
+            obtain ⟨x1, hx1⟩ := hBij.surj x2
+            obtain ⟨y1, hy1⟩ := hBij1.total x1
+            exact (hBij1.valRelIff x1 y1 hy1 c).mp
+              ((hBij.valRelIff x1 x2 hx1 c).mpr
+                ((hBij2.valRelIff x2 y2 hx2 c).mpr hc2))
+          · exact p1.falseRel hp1 c
+      simpa [Eq0, TyView0.propOf, h1, h2] using hEqProp
+
+public theorem baseView0_valEq {prog : CProgram} {A1 A2 : SemType.{0}}
+    {b1 : BaseView0 prog A1} {b2 : BaseView0 prog A2} (h : BaseEq0 b1 b2)
+    {x1 : A1.Carrier} {x2 : A2.Carrier} (hx : BaseValEq0 b1 b2 x1 x2) :
+    SemValEquiv (SemTy.ofSorted (.s0 ⟨A1, .base b1⟩))
+      (SemTy.ofSorted (.s0 ⟨A2, .base b2⟩)) ⟨⟨⟨x1⟩⟩⟩ ⟨⟨⟨x2⟩⟩⟩ := by
+  cases h1 : b1.propOf with
+  | none =>
+    have h2 : b2.propOf = none := by
+      cases h2' : b2.propOf with
+      | none => rfl
+      | some _ =>
+        have hIff := ((propsBase0 b1).bij b2 h).isPropIff
+        rw [BaseView0.isProp_iff_propOf, BaseView0.isProp_iff_propOf, h1, h2']
+          at hIff
+        exact absurd (hIff.mpr rfl) (by simp)
+    exact (valEq0_nonProp_iff (.base b1) (.base b2) x1 x2 h1 h2).mpr hx
+  | some _ =>
+    have h2s : b2.propOf.isSome = true := by
+      have hIff := ((propsBase0 b1).bij b2 h).isPropIff
+      rw [BaseView0.isProp_iff_propOf, BaseView0.isProp_iff_propOf, h1] at hIff
+      exact hIff.mp rfl
+    cases h2 : b2.propOf with
+    | none => simp [h2] at h2s
+    | some _ =>
+      change ValEq0 (.base b1) (.base b2) x1 x2
+      simp [ValEq0, h1, h2]
+
+private theorem valEq0_to_baseValEq0 {prog : CProgram} :
+    ∀ {A1 A2 : SemType.{0}} (v1 : TyView0 prog A1) (v2 : TyView0 prog A2)
+      (_ : v1.propOf = none) (_ : v2.propOf = none)
+      (x1 : A1.Carrier) (x2 : A2.Carrier),
+      ValEq0 v1 v2 x1 x2 →
+      BaseValEq0 v1.baseView v2.baseView
+        (Space0Ty.unrefine ⟨A1, v1⟩ x1) (Space0Ty.unrefine ⟨A2, v2⟩ x2)
+  | _, _, .base b1, .base b2, h1, h2, x1, x2, hv =>
+    (valEq0_nonProp_iff (.base b1) (.base b2) x1 x2 h1 h2).mp hv
+  | _, _, .base b1, .refine b2 P2, h1, h2, x1, x2, hv =>
+    (valEq0_nonProp_iff (.base b1) (.refine b2 P2) x1 x2 h1 h2).mp hv
+  | _, _, .refine b1 P1, .base b2, h1, h2, x1, x2, hv =>
+    (valEq0_nonProp_iff (.refine b1 P1) (.base b2) x1 x2 h1 h2).mp hv
+  | _, _, .refine b1 P1, .refine b2 P2, h1, h2, x1, x2, hv =>
+    (valEq0_nonProp_iff (.refine b1 P1) (.refine b2 P2) x1 x2 h1 h2).mp hv
+
+private theorem baseValEq0_to_valEq0 {prog : CProgram} :
+    ∀ {A1 A2 : SemType.{0}} (v1 : TyView0 prog A1) (v2 : TyView0 prog A2)
+      (_ : v1.propOf = none) (_ : v2.propOf = none)
+      (x1 : A1.Carrier) (x2 : A2.Carrier),
+      BaseValEq0 v1.baseView v2.baseView
+        (Space0Ty.unrefine ⟨A1, v1⟩ x1) (Space0Ty.unrefine ⟨A2, v2⟩ x2) →
+      ValEq0 v1 v2 x1 x2
+  | _, _, .base b1, .base b2, h1, h2, x1, x2, hBV =>
+    (valEq0_nonProp_iff (.base b1) (.base b2) x1 x2 h1 h2).mpr hBV
+  | _, _, .base b1, .refine b2 P2, h1, h2, x1, x2, hBV =>
+    (valEq0_nonProp_iff (.base b1) (.refine b2 P2) x1 x2 h1 h2).mpr hBV
+  | _, _, .refine b1 P1, .base b2, h1, h2, x1, x2, hBV =>
+    (valEq0_nonProp_iff (.refine b1 P1) (.base b2) x1 x2 h1 h2).mpr hBV
+  | _, _, .refine b1 P1, .refine b2 P2, h1, h2, x1, x2, hBV =>
+    (valEq0_nonProp_iff (.refine b1 P1) (.refine b2 P2) x1 x2 h1 h2).mpr hBV
+
+private theorem tyView0_propOf_none_base {prog : CProgram} :
+    ∀ {A : SemType.{0}} (v : TyView0 prog A),
+      v.propOf = none → v.baseView.propOf = none
+  | _, .base _, h => h
+  | _, .refine b _, h => by
+    cases hb : b.propOf with
+    | none => exact hb
+    | some _ => simp [TyView0.propOf, hb] at h
+
+private theorem tyView0_propOf_some_base {prog : CProgram} :
+    ∀ {A : SemType.{0}} (v : TyView0 prog A),
+      v.propOf.isSome = true → v.baseView.propOf.isSome = true
+  | _, .base _, h => h
+  | _, .refine b _, h => by
+    cases hb : b.propOf with
+    | none => simp [TyView0.propOf, hb] at h
+    | some _ => change b.propOf.isSome = true; rw [hb]; rfl
+
+public theorem SortedCode.mkBaseOf_nonPropEq0 {prog : CProgram}
+    {t1 t2 : Space0Ty prog} (h : NonPropEq0 t1 t2) :
+    NonPropEq0 t1.baseOf t2.baseOf :=
+  ⟨h.1, fun _ _ _ => ⟨Iff.rfl, fun _ => Iff.rfl⟩, baseEq0_to_eq0 h.1⟩
+
+public theorem SortedCode.mkBaseOf_equiv {prog : CProgram}
+    {t1 t2 : Space0Ty prog} (h : NonPropEq0 t1 t2) :
+    SemTyEquiv (SemTy.ofSorted (SortedCode.s0 t1).mkBaseOf)
+      (SemTy.ofSorted (SortedCode.s0 t2).mkBaseOf) :=
+  (SortedCode.mkBaseOf_nonPropEq0 h).2.2
+
+public theorem SortedCode.mkBaseOf_valEq {prog : CProgram}
+    {t1 t2 : Space0Ty prog} (h : NonPropEq0 t1 t2)
+    {v1 : SemVal (SemTy.ofSorted (SortedCode.s0 t1))}
+    {v2 : SemVal (SemTy.ofSorted (SortedCode.s0 t2))}
+    (hv : SemValEquiv (SemTy.ofSorted (.s0 t1)) (SemTy.ofSorted (.s0 t2))
+      v1 v2) :
+    SemValEquiv (SemTy.ofSorted (SortedCode.s0 t1).mkBaseOf)
+      (SemTy.ofSorted (SortedCode.s0 t2).mkBaseOf)
+      (SortedCode.unrefine v1) (SortedCode.unrefine v2) := by
+  cases h1 : t1.2.propOf with
+  | none =>
+    have h2 := eq0_propOf_none_right h1 h.2.2
+    have hBV := valEq0_to_baseValEq0 t1.2 t2.2 h1 h2
+      v1.down.down.down v2.down.down.down hv
+    exact baseView0_valEq h.1 hBV
+  | some _ =>
+    have h1b : t1.2.baseView.propOf.isSome = true :=
+      tyView0_propOf_some_base t1.2 (by simp [h1])
+    cases h1b' : t1.2.baseView.propOf with
+    | none => simp [h1b'] at h1b
+    | some p1b =>
+      have hBaseEq : Eq0 t1.baseOf.2 t2.baseOf.2 := baseEq0_to_eq0 h.1
+      exact (valEq0P_propOf_iff (.s0 t1.baseOf.1 t1.baseOf.2) p1b h1b'
+        (.s0 t2.baseOf.1 t2.baseOf.2) hBaseEq _ _).mpr trivial
+
+public theorem SortedCode.predOf_eqProp {prog : CProgram}
+    {t1 t2 : Space0Ty prog} (h : NonPropEq0 t1 t2)
+    {y1 : SemVal (SemTy.ofSorted (SortedCode.s0 t1).mkBaseOf)}
+    {y2 : SemVal (SemTy.ofSorted (SortedCode.s0 t2).mkBaseOf)}
+    (hy : SemValEquiv (SemTy.ofSorted (SortedCode.s0 t1).mkBaseOf)
+      (SemTy.ofSorted (SortedCode.s0 t2).mkBaseOf) y1 y2) :
+    EqProp ((SortedCode.s0 t1).predOf y1) ((SortedCode.s0 t2).predOf y2) := by
+  have hBaseEq : BaseValEq0 t1.2.baseView t2.2.baseView
+      y1.down.down.down y2.down.down.down := by
+    cases h1 : t1.2.baseView.propOf with
+    | none =>
+      have h2 : t2.2.baseView.propOf = none := by
+        cases h2' : t2.2.baseView.propOf with
+        | none => rfl
+        | some _ =>
+          have hIff :=
+            ((propsBase0 t1.2.baseView).bij t2.2.baseView h.1).isPropIff
+          rw [BaseView0.isProp_iff_propOf, BaseView0.isProp_iff_propOf, h1,
+            h2'] at hIff
+          exact absurd (hIff.mpr rfl) (by simp)
+      exact (valEq0_nonProp_iff (.base t1.2.baseView) (.base t2.2.baseView)
+        y1.down.down.down y2.down.down.down h1 h2).mp hy
+    | some _ =>
+      have hBij := (propsBase0 t1.2.baseView).bij t2.2.baseView h.1
+      obtain ⟨y2', hy2'⟩ := hBij.total y1.down.down.down
+      cases h2 : t2.2.baseView.propOf with
+      | none =>
+        have hIff := hBij.isPropIff
+        rw [BaseView0.isProp_iff_propOf, BaseView0.isProp_iff_propOf, h1, h2]
+          at hIff
+        exact absurd (hIff.mp rfl) (by simp)
+      | some p2 =>
+        have hBij2 := BaseView0.propOf_bij t2.2.baseView h2
+        obtain ⟨z, hz⟩ := hBij2.total y2.down.down.down
+        have hEq2 : y2.down.down.down = y2' :=
+          hBij2.leftUnique y2.down.down.down y2' z hz trivial
+        rw [hEq2]; exact hy2'
+  exact h.2.1 y1.down.down.down y2.down.down.down hBaseEq
+
+public theorem SortedCode.mkRefineMk_valEq {prog : CProgram}
+    {t1 t2 : Space0Ty prog} (h : NonPropEq0 t1 t2)
+    {y1 : SemVal (SemTy.ofSorted (SortedCode.s0 t1).mkBaseOf)}
+    {y2 : SemVal (SemTy.ofSorted (SortedCode.s0 t2).mkBaseOf)}
+    (hy : SemValEquiv (SemTy.ofSorted (SortedCode.s0 t1).mkBaseOf)
+      (SemTy.ofSorted (SortedCode.s0 t2).mkBaseOf) y1 y2)
+    (hp1 : ((SortedCode.s0 t1).predOf y1).holds)
+    (hp2 : ((SortedCode.s0 t2).predOf y2).holds) :
+    SemValEquiv (SemTy.ofSorted (.s0 t1)) (SemTy.ofSorted (.s0 t2))
+      (SortedCode.mkRefineMk (.s0 t1) y1 hp1)
+      (SortedCode.mkRefineMk (.s0 t2) y2 hp2) := by
+  cases h1 : t1.2.propOf with
+  | none =>
+    have h2 := eq0_propOf_none_right h1 h.2.2
+    have h1b := tyView0_propOf_none_base t1.2 h1
+    have h2b := tyView0_propOf_none_base t2.2 h2
+    have hBV := (valEq0_nonProp_iff (.base t1.2.baseView) (.base t2.2.baseView)
+      y1.down.down.down y2.down.down.down h1b h2b).mp hy
+    have hUn1 : Space0Ty.unrefine t1
+        (SortedCode.mkRefineMk (.s0 t1) y1 hp1).down.down.down =
+        y1.down.down.down :=
+      congrArg (fun z => z.down.down.down)
+        (SortedCode.unrefine_mkRefineMk (.s0 t1) y1 hp1)
+    have hUn2 : Space0Ty.unrefine t2
+        (SortedCode.mkRefineMk (.s0 t2) y2 hp2).down.down.down =
+        y2.down.down.down :=
+      congrArg (fun z => z.down.down.down)
+        (SortedCode.unrefine_mkRefineMk (.s0 t2) y2 hp2)
+    rw [← hUn1, ← hUn2] at hBV
+    exact baseValEq0_to_valEq0 t1.2 t2.2 h1 h2 _ _ hBV
+  | some p1 =>
+    have h2s : t2.2.propOf.isSome = true := by
+      cases h2 : t2.2.propOf with
+      | none =>
+        have := eq0_propOf_none_left h2 h.2.2
+        rw [h1] at this; cases this
+      | some _ => rfl
+    cases h2 : t2.2.propOf with
+    | none => simp [h2] at h2s
+    | some _ =>
+      exact (valEq0P_propOf_iff (.s0 t1.1 t1.2) p1 h1 (.s0 t2.1 t2.2)
+        h.2.2 _ _).mpr trivial
+
+@[expose] public def tupleTailProjTy {prog : CProgram} :
+    {n : Nat} → {T : TupleSem} → TupleTail0 prog n T →
+    (ix : Nat) → ix < n → T.Carrier → SortedCode prog .s0
+  | _, _, .last vA, 0, _, _ => .s0 ⟨_, .base vA⟩
+  | _, _, .cons vA _, 0, _, _ => .s0 ⟨_, .base vA⟩
+  | _, _, .cons _ vR, ix + 1, h, p =>
+    tupleTailProjTy (vR p.1) ix (Nat.lt_of_succ_lt_succ h) p.2
+
+@[expose] public def tupleTailProjVal {prog : CProgram} :
+    {n : Nat} → {T : TupleSem} → (vT : TupleTail0 prog n T) →
+    (ix : Nat) → (h : ix < n) → (x : T.Carrier) →
+    SemVal (SemTy.ofSorted (tupleTailProjTy vT ix h x))
+  | _, _, .last _, 0, _, x => ⟨⟨⟨x⟩⟩⟩
+  | _, _, .cons _ _, 0, _, p => ⟨⟨⟨p.1⟩⟩⟩
+  | _, _, .cons _ vR, ix + 1, h, p =>
+    tupleTailProjVal (vR p.1) ix (Nat.lt_of_succ_lt_succ h) p.2
+
+public theorem tupleTailProjVal_valRel {prog : CProgram} :
+    ∀ {n : Nat} {T : TupleSem} (vT : TupleTail0 prog n T)
+      {cs : List CVal} {x : T.Carrier} (_hList : T.listRel cs x)
+      (ix : Nat) (hIx : ix < n),
+      ∃ cv, cs[ix]? = some cv ∧
+        (SemTy.ofSorted (tupleTailProjTy vT ix hIx x)).toSemType.valRel cv
+          (tupleTailProjVal vT ix hIx x)
+  | _, _, .last _, _, x, hList, 0, _ => by
+    obtain ⟨ca, rfl, ha⟩ := hList
+    exact ⟨ca, rfl, ha⟩
+  | _, _, .cons _ _, _, p, hList, 0, _ => by
+    obtain ⟨ca, rest, rfl, _, ha, _⟩ := hList
+    exact ⟨ca, rfl, ha⟩
+  | _, _, .cons _ vR, _, p, hList, ix + 1, hIx => by
+    obtain ⟨ca, rest, rfl, _, _, hRest⟩ := hList
+    exact tupleTailProjVal_valRel (vR p.1) hRest ix
+      (Nat.lt_of_succ_lt_succ hIx)
+
+public theorem tupleTailProjVal_valEq {prog : CProgram} :
+    ∀ {n : Nat} {T1 T2 : TupleSem} (vT1 : TupleTail0 prog n T1)
+      (vT2 : TupleTail0 prog n T2) (_hEq : TailEq0 vT1 vT2)
+      {x1 : T1.Carrier} {x2 : T2.Carrier} (_hx : TailValEq0 vT1 vT2 x1 x2)
+      (ix : Nat) (hIx : ix < n),
+      SemTyEquiv (SemTy.ofSorted (tupleTailProjTy vT1 ix hIx x1))
+        (SemTy.ofSorted (tupleTailProjTy vT2 ix hIx x2)) ∧
+      SemValEquiv (SemTy.ofSorted (tupleTailProjTy vT1 ix hIx x1))
+        (SemTy.ofSorted (tupleTailProjTy vT2 ix hIx x2))
+        (tupleTailProjVal vT1 ix hIx x1) (tupleTailProjVal vT2 ix hIx x2)
+  | _, _, _, .last _, .last _, hEq, _, _, hx, 0, _ =>
+    ⟨baseEq0_to_eq0 hEq, baseView0_valEq hEq hx⟩
+  | _, _, _, .cons _ _, .cons _ _, hEq, _, _, hx, 0, _ =>
+    ⟨baseEq0_to_eq0 hEq.1, baseView0_valEq hEq.1 hx.1⟩
+  | _, _, _, .cons _ vR1, .cons _ vR2, hEq, p1, p2, hx, ix + 1, hIx =>
+    tupleTailProjVal_valEq (vR1 p1.1) (vR2 p2.1) (hEq.2 p1.1 p2.1 hx.1)
+      hx.2 ix (Nat.lt_of_succ_lt_succ hIx)
 
 end
 

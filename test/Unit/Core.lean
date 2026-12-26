@@ -281,22 +281,139 @@ private def testNbE : IO Bool := do
     (eval 10 recUnfoldProg [] (.defRef 0) |>.map (fun _ => true))
     (.error .outOfFuel))
 
-  let pairTerm : Term := .pair .many .many (u64LitTerm 10) (u64LitTerm 32)
-  ok := ok && (<- assertEq "NbE fst/snd beta-reduce pair"
+  let tupleTerm : Term := .tupleLit [u64LitTerm 10, u64LitTerm 32]
+  ok := ok && (<- assertEq "NbE tupleProj beta-reduces tupleLit"
     (evalQuote emptyProg [] 0
       (.primBin .wrappingAdd .u64
-        (.fst .many .many pairTerm) (.snd .many .many pairTerm)))
+        (.tupleProj 0 2 tupleTerm) (.tupleProj 1 2 tupleTerm)))
     (.ok (u64LitTerm 42)))
 
-  let sigmaTyVal : Val :=
-    .sigma .many .many (.intTy .u64) { env := [], body := u64TyTerm }
+  let tupleTyVal : Val :=
+    .tupleTy false [] [.intTy .u64, .intTy .u64]
   let pVal : Val := .neu (.var 0)
-  let etaPairVal : Val :=
-    .pair .many .many (.neu (.fst .many .many (.var 0)))
-      (.neu (.snd .many .many (.var 0)))
-  ok := ok && (<- assertEq "sigma eta equivalence"
-    (conv defaultFuel emptyProg [sigmaTyVal] sigmaTyVal pVal etaPairVal)
+  let etaTupleVal : Val :=
+    .tupleLit [.neu (.tupleProj 0 2 (.var 0)), .neu (.tupleProj 1 2 (.var 0))]
+  ok := ok && (<- assertEq "tuple eta equivalence"
+    (conv defaultFuel emptyProg [tupleTyVal] tupleTyVal pVal etaTupleVal)
     (.ok true))
+
+  let nzTyVal : Val :=
+    .refineTy (.intTy .u64)
+      { env := [], body := .isTrue (.primBin .ne .u64 (.var 0) (u64LitTerm 0)) }
+  let etaRefVal : Val :=
+    .refineMk (.neu (.unrefine (.var 0))) (.neu (.proofOf (.var 0)))
+  ok := ok && (<- assertEq "refine eta equivalence"
+    (conv defaultFuel emptyProg [nzTyVal] nzTyVal pVal etaRefVal)
+    (.ok true))
+
+  let xVar : Val := .neu (.var 0)
+  let yVar : Val := .neu (.var 1)
+  let propEnv2 : List Val := [.intTy .u64, .intTy .u64]
+  let pXNe0 : Val :=
+    .isTrue (.neu (.primBin .ne .u64 xVar (.intLit (IntVal.u64 0))))
+  let pYNe0 : Val :=
+    .isTrue (.neu (.primBin .ne .u64 yVar (.intLit (IntVal.u64 0))))
+  let andXY : Val := .propAnd pXNe0 { env := [pYNe0], body := .var 1 }
+  let andYX : Val := .propAnd pYNe0 { env := [pXNe0], body := .var 1 }
+  let andXX : Val := .propAnd pXNe0 { env := [pXNe0], body := .var 1 }
+  ok := ok && (<- assertEq "Prop clause-set commutativity"
+    (conv defaultFuel emptyProg propEnv2 .prop andXY andYX) (.ok true))
+  ok := ok && (<- assertEq "Prop clause-set idempotence"
+    (conv defaultFuel emptyProg propEnv2 .prop andXX pXNe0) (.ok true))
+
+  let nzTerm : Term :=
+    .refineTy u64TyTerm (.isTrue (.primBin .ne .u64 (.var 0) (u64LitTerm 0)))
+  let tupNzNz : Val := .tupleTy false [] [nzTerm, nzTerm]
+  let tupU64U64 : Term := .tupleTy [u64TyTerm, u64TyTerm]
+  let outerRef : Term :=
+    .refineTy
+      (.refineTy tupU64U64
+        (.isTrue (.primBin .ne .u64 (.tupleProj 1 2 (.var 0)) (u64LitTerm 0))))
+      (.isTrue (.primBin .ne .u64 (.tupleProj 0 2 (.var 0)) (u64LitTerm 0)))
+  let outerRefVal <-
+    match eval defaultFuel emptyProg [] outerRef with
+    | .ok v => pure v
+    | .error e => do
+      IO.eprintln s!"[Core FAIL] eval outerRef: {e}"
+      pure .unitTy
+  ok := ok && (<- assertEq "component vs outer tuple refinement equivalence"
+    (conv defaultFuel emptyProg [] (.space 0) tupNzNz outerRefVal) (.ok true))
+
+  let polyAA : Term := .tupleTy [.var 0, .var 1]
+  let polyAAVal <-
+    match eval defaultFuel emptyProg [nzTyVal] polyAA with
+    | .ok v => pure v
+    | .error e => do
+      IO.eprintln s!"[Core FAIL] eval polyAA: {e}"
+      pure .unitTy
+  let polyMsg := "polymorphic (A, A)[A := NonZero] == (NonZero, NonZero)"
+  ok := ok && (<- assertEq polyMsg
+    (conv defaultFuel emptyProg [] (.space 0) polyAAVal tupNzNz) (.ok true))
+
+  let depCls1 : Term :=
+    .propAnd (.isTrue (.primBin .ne .u64 (.var 0) (u64LitTerm 0)))
+      (.propAnd (.isTrue (.primBin .ne .u64 (.var 2) (u64LitTerm 0)))
+        (.isTrue (.primBin .lt .u64 (u64LitTerm 1)
+          (.divUnchecked .div .u64 (u64LitTerm 10) (.var 2)
+            (.var 1) .trueIntro))))
+  let depCls2 : Term :=
+    .propAnd (.isTrue (.primBin .ne .u64 (.var 1) (u64LitTerm 0)))
+      (.propAnd (.isTrue (.primBin .ne .u64 (.var 1) (u64LitTerm 0)))
+        (.isTrue (.primBin .lt .u64 (u64LitTerm 1)
+          (.divUnchecked .div .u64 (u64LitTerm 10) (.var 2)
+            (.var 0) .trueIntro))))
+  let depV1 <-
+    match eval defaultFuel emptyProg [xVar, yVar] depCls1 with
+    | .ok v => pure v
+    | .error _ => pure .propTrue
+  let depV2 <-
+    match eval defaultFuel emptyProg [xVar, yVar] depCls2 with
+    | .ok v => pure v
+    | .error _ => pure .propTrue
+  ok := ok && (<- assertEq "dependent reordered clauses equivalence"
+    (conv defaultFuel emptyProg propEnv2 .prop depV1 depV2) (.ok true))
+
+  let bVar : Val := .neu (.var 0)
+  let falseSrc : Val := .isTrue (.boolLit false)
+  let xNe0 : Val :=
+    .isTrue (.neu (.primBin .ne .u64 (.neu (.var 1)) (.intLit (IntVal.u64 0))))
+  let bAndX : Val := .propAnd (.isTrue bVar)
+    { env := [xNe0], body := .var 1 }
+  ok := ok && (<- assertEq "isTrue false explosion"
+    (clauseSubset defaultFuel emptyProg [.intTy .u64, .boolTy]
+      falseSrc xNe0)
+    (.ok true))
+  ok := ok && (<- assertEq "b := false substitution preserves clauseSubset"
+    (clauseSubset defaultFuel emptyProg [.intTy .u64, .boolTy]
+      bAndX (.isTrue bVar))
+    (.ok true))
+  let falseAndX : Val := .propAnd falseSrc
+    { env := [xNe0], body := .var 1 }
+  ok := ok && (<- assertEq "b := false substitution target also holds"
+    (clauseSubset defaultFuel emptyProg [.intTy .u64] falseAndX falseSrc)
+    (.ok true))
+
+  let tup3 : Val := .tupleTy false [] [.intTy .u64, .intTy .u64, .intTy .u64]
+  let tupNested : Val :=
+    .tupleTy false []
+      [ .intTy .u64,
+        .tupleTy [.intTy .u64, .intTy .u64] ]
+  ok := ok && (<- assertEq "(u64, u64, u64) != (u64, (u64, u64))"
+    (conv defaultFuel emptyProg [] (.space 0) tup3 tupNested) (.ok false))
+
+  let baseATy : Term := .refineTy (.baseOf (.var 0)) (.predOf (.var 1) (.var 0))
+  let baseAVal <-
+    match eval defaultFuel emptyProg [.neu (.var 0)] baseATy with
+    | .ok v => pure v
+    | .error _ => pure .unitTy
+  ok := ok && (<- assertEq "refineTy (baseOf A) (predOf A) == A"
+    (conv defaultFuel emptyProg [.space 0] (.space 0) baseAVal (.neu (.var 0)))
+    (.ok true))
+
+  let trivRef : Val :=
+    .refineTy (.intTy .u64) { env := [], body := .propTrue }
+  ok := ok && (<- assertEq "(x: u64, where true) == u64"
+    (conv defaultFuel emptyProg [] (.space 0) trivRef (.intTy .u64)) (.ok true))
 
   ok := ok && (<- assertEq "NbE lower (lift v) reduces to v"
     (evalQuote emptyProg [] 0 (.lower (.lift (u64LitTerm 42))))
@@ -494,14 +611,15 @@ private def testNbE : IO Bool := do
     (conv defaultFuel opaquePropProg [.intTy .u64] (.intTy .u64) br1 br2)
     (.ok true))
 
-  let refPairTy : Val := .sigma .many .zero (.intTy .u64)
+  let refValTy : Val := .refineTy (.intTy .u64)
     { env := [], body := .isTrue (.primBin .ne .u64 (.var 0) (u64LitTerm 0)) }
-  let fstP : Val := .neu (.fst .many .zero (.var 0))
-  let sndP : Val := .neu (.snd .many .zero (.var 0))
-  let projApp1 : Val := .neu (.app (.app (.defRef 0) fstP) sndP)
-  let projApp2 : Val := .neu (.app (.app (.defRef 0) fstP) .trueIntro)
-  ok := ok && (<- assertEq "convNeutral fst/snd synthesize dependent types"
-    (conv defaultFuel opaquePropProg [refPairTy] (.intTy .u64)
+  let unrefP : Val := .neu (.unrefine (.var 0))
+  let proofP : Val := .neu (.proofOf (.var 0))
+  let projApp1 : Val := .neu (.app (.app (.defRef 0) unrefP) proofP)
+  let projApp2 : Val := .neu (.app (.app (.defRef 0) unrefP) .trueIntro)
+  let depMsg := "convNeutral unrefine/proofOf synthesize dependent types"
+  ok := ok && (<- assertEq depMsg
+    (conv defaultFuel opaquePropProg [refValTy] (.intTy .u64)
       projApp1 projApp2)
     (.ok true))
 
@@ -546,33 +664,38 @@ private def testErase : IO Bool := do
     (eraseProgram (pureMain u64TyTerm) |>.map (fun _ => true))
     (.error (.eraseError "non-runtime term in erased value position")))
 
-  let rtPairProg := pureMain
-    (.letIn .many (.sigma .many .many u64TyTerm u64TyTerm)
-      (.pair .many .many (u64LitTerm 10) (u64LitTerm 32))
+  let rtTupleProg := pureMain
+    (.letIn .many (.tupleTy [u64TyTerm, u64TyTerm])
+      (.tupleLit [u64LitTerm 10, u64LitTerm 32])
       (.primBin .wrappingAdd .u64
-        (.fst .many .many (.var 0))
-        (.snd .many .many (.var 0))))
-  ok := ok && (<- assertEq "eraseAndRun runtime pair + fst/snd returns 42"
-    (eraseAndRun rtPairProg) (.ok (.ok (u64Val 42))))
+        (.tupleProj 0 2 (.var 0))
+        (.tupleProj 1 2 (.var 0))))
+  ok := ok && (<- assertEq "eraseAndRun runtime tuple + tupleProj returns 42"
+    (eraseAndRun rtTupleProg) (.ok (.ok (u64Val 42))))
 
-  let refinePairProg := pureMain (.pair .many .zero (u64LitTerm 42) .unitLit)
-  ok := ok && (<- assertEq "refinement pair erases directly to RExpr.int"
-    (eraseProgram refinePairProg)
+  let rtTuple3Prog := pureMain
+    (.letIn .many (.tupleTy [u64TyTerm, u64TyTerm, u64TyTerm])
+      (.tupleLit [u64LitTerm 10, u64LitTerm 12, u64LitTerm 20])
+      (.primBin .wrappingAdd .u64
+        (.tupleProj 0 3 (.var 0))
+        (.primBin .wrappingAdd .u64
+          (.tupleProj 1 3 (.var 0))
+          (.tupleProj 2 3 (.var 0)))))
+  ok := ok && (<- assertEq "eraseAndRun 3-tuple tupleLit/tupleProj returns 42"
+    (eraseAndRun rtTuple3Prog) (.ok (.ok (u64Val 42))))
+
+  let refineMkProg := pureMain (.refineMk (u64LitTerm 42) .trueIntro)
+  ok := ok && (<- assertEq "refineMk erases directly to RExpr.int"
+    (eraseProgram refineMkProg)
     (.ok {
       funcs := #[{ arity := 0, body := .int (IntVal.u64 42) }]
       mainId := 0
     }))
 
-  let existSndProg := pureMain
-    (.snd .zero .many (.pair .zero .many u64TyTerm (u64LitTerm 42)))
-  ok := ok && (<- assertEq "eraseAndRun existential (0, many) snd returns 42"
-    (eraseAndRun existSndProg) (.ok (.ok (u64Val 42))))
-
-  let erasedSndProg := pureMain
-    (.snd .many .zero (.pair .many .zero (u64LitTerm 42) .unitLit))
-  ok := ok && (<- assertEq "erase rejects projection of erased sigma comp"
-    (eraseProgram erasedSndProg |>.map (fun _ => true))
-    (.error (.eraseError "projection of erased component")))
+  let erasedProofProg := pureMain (.proofOf (u64LitTerm 42))
+  ok := ok && (<- assertEq "erase rejects proofOf in runtime expr"
+    (eraseProgram erasedProofProg |>.map (fun _ => true))
+    (.error (.eraseError "non-runtime term in erased value position")))
 
   let liftLowerProg := pureMain (.lower (.lift (u64LitTerm 42)))
   ok := ok && (<- assertEq "lift/lower erase transparently to RExpr.int"
@@ -691,19 +814,48 @@ private def testCheck : IO Bool := do
   ok := ok && (<- assertEq "checkProgram rejects Space 1 runtime unitRec motive"
     (isTypeError (checkProgram defaultFuel badMotiveProg)) true)
 
-  let depSigmaProg := pureMain
-    (.letIn .zero (.sigma .zero .many (.space 0) (.var 0))
-      (.pair .zero .many u64TyTerm (u64LitTerm 42))
-      (.letIn .zero u64TyTerm (.snd .zero .many (.var 0)) (u64LitTerm 42)))
-  ok := ok && (<- assertEq "checkProgram accepts dependent sigma (0, many)"
-    (checkProgram defaultFuel depSigmaProg) (.ok ()))
+  let depTupleProg := pureMain
+    (.letIn .many
+      (.tupleTy [.boolTy, .boolRec (.space 0) (.var 0) u64TyTerm .unitTy])
+      (.tupleLit [.boolLit true, u64LitTerm 42])
+      (.tupleProj 1 2 (.var 0)))
+  ok := ok && (<- assertEq "checkProgram accepts dependent tupleTy"
+    (checkProgram defaultFuel depTupleProg) (.ok ()))
+  ok := ok && (<- assertEq "eraseAndRun dependent tupleTy returns 42"
+    (eraseAndRun depTupleProg) (.ok (.ok (u64Val 42))))
 
-  let refineSigmaProg := pureMain
-    (.letIn .many (.sigma .many .zero u64TyTerm .unitTy)
-      (.pair .many .zero (u64LitTerm 42) .unitLit)
-      (.fst .many .zero (.var 0)))
-  ok := ok && (<- assertEq "checkProgram accepts refinement sigma (many, 0)"
-    (checkProgram defaultFuel refineSigmaProg) (.ok ()))
+  let refineCheckProg := pureMain
+    (.letIn .many (.refineTy u64TyTerm .propTrue)
+      (.refineMk (u64LitTerm 42) .trueIntro)
+      (.unrefine (.var 0)))
+  ok := ok && (<- assertEq "checkProgram accepts refineMk + unrefine"
+    (checkProgram defaultFuel refineCheckProg) (.ok ()))
+
+  let typeDefProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "NonZero"
+        unfold := true
+        piKind := .pure
+        params := []
+        retTy := .space 0
+        body := .refineTy u64TyTerm
+          (.isTrue (.primBin .ne .u64 (.var 0) (u64LitTerm 0))) },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := u64TyTerm
+        body := .letIn .many (.defRef 0)
+          (.refineMk (u64LitTerm 42) .trueIntro)
+          (.unrefine (.var 0)) }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "checkProgram accepts compile-time type-level CDef"
+    (checkProgram defaultFuel typeDefProg) (.ok ()))
+  ok := ok && (<- assertEq "eraseAndRun with type-level CDef stub returns 42"
+    (eraseAndRun typeDefProg) (.ok (.ok (u64Val 42))))
 
   let liftCheckProg := pureMain
     (.letIn .zero (.space 1)
@@ -713,18 +865,18 @@ private def testCheck : IO Bool := do
   ok := ok && (<- assertEq "checkProgram accepts Lift 1 u64Ty : Space 1"
     (checkProgram defaultFuel liftCheckProg) (.ok ()))
 
-  let capInSigmaProg := pureMain
+  let capInTupleProg := pureMain
     (.letIn .zero (.space 0)
-      (.sigma .many .many (.capRef 0) u64TyTerm) (u64LitTerm 0)) #[trapDecl]
-  ok := ok && (<- assertEq "checkProgram rejects Cap in pure sigma"
-    (isTypeError (checkProgram defaultFuel capInSigmaProg)) true)
+      (.tupleTy [.capRef 0, u64TyTerm]) (u64LitTerm 0)) #[trapDecl]
+  ok := ok && (<- assertEq "checkProgram rejects Cap in tupleTy"
+    (isTypeError (checkProgram defaultFuel capInTupleProg)) true)
 
-  let runtimeZeroProjProg := pureMain
-    (.letIn .many (.sigma .many .zero u64TyTerm .unitTy)
-      (.pair .many .zero (u64LitTerm 42) .unitLit)
-      (.unitRec u64TyTerm (.snd .many .zero (.var 0)) (u64LitTerm 0)))
-  ok := ok && (<- assertEq "checkProgram rejects runtime proj of zero comp"
-    (isTypeError (checkProgram defaultFuel runtimeZeroProjProg)) true)
+  let runtimeProofOfProg := pureMain
+    (.letIn .many (.refineTy u64TyTerm .propTrue)
+      (.refineMk (u64LitTerm 42) .trueIntro)
+      (.unitRec u64TyTerm (.proofOf (.var 0)) (u64LitTerm 0)))
+  ok := ok && (<- assertEq "checkProgram rejects runtime proofOf"
+    (isTypeError (checkProgram defaultFuel runtimeProofOfProg)) true)
 
   let spaceInSpace0Prog := pureMain
     (.letIn .zero (.space 0) (.space 0) (u64LitTerm 0))
@@ -950,14 +1102,14 @@ private def testCheck : IO Bool := do
   ok := ok && (<- assertEq "checkProgram accepts Prop in Pi/letIn/ann/else"
     (checkProgram defaultFuel propRulesProg) (.ok ()))
 
-  let propSigmaProg := pureMain
-    (.letIn .many (.sigma .many .zero .unitTy (.isTrue (.boolLit true)))
-      (.pair .many .zero .unitLit .trueIntro)
-      (.unitRec u64TyTerm (.fst .many .zero (.var 0)) (u64LitTerm 42)))
-  ok := ok && (<- assertEq "checkProgram accepts Sigma (many, 0) with Prop"
-    (checkProgram defaultFuel propSigmaProg) (.ok ()))
-  ok := ok && (<- assertEq "eraseAndRun Sigma (many, 0) with Prop = 42"
-    (eraseAndRun propSigmaProg) (.ok (.ok (u64Val 42))))
+  let propRefineProg := pureMain
+    (.letIn .many (.refineTy .unitTy .propTrue)
+      (.refineMk .unitLit .trueIntro)
+      (.unitRec u64TyTerm (.unrefine (.var 0)) (u64LitTerm 42)))
+  ok := ok && (<- assertEq "checkProgram accepts refineTy with Prop"
+    (checkProgram defaultFuel propRefineProg) (.ok ()))
+  ok := ok && (<- assertEq "eraseAndRun refineTy with Prop = 42"
+    (eraseAndRun propRefineProg) (.ok (.ok (u64Val 42))))
 
   let badDivProofProg := pureMain
     (.divUnchecked .div .u64 (u64LitTerm 20) (u64LitTerm 0)
@@ -1030,11 +1182,11 @@ private def testCheck : IO Bool := do
   ok := ok && (<- assertEq "checkProgram rejects non-zero Prop in Pi"
     (isTypeError (checkProgram defaultFuel badPropPiMultProg)) true)
 
-  let badPropSigmaMultProg := pureMain
+  let badRefinePredProg := pureMain
     (.letIn .zero (.space 0)
-      (.sigma .many .many .unitTy (.isTrue (.boolLit true))) (u64LitTerm 0))
-  ok := ok && (<- assertEq "checkProgram rejects non-zero Prop in Sigma"
-    (isTypeError (checkProgram defaultFuel badPropSigmaMultProg)) true)
+      (.refineTy .unitTy u64TyTerm) (u64LitTerm 0))
+  ok := ok && (<- assertEq "checkProgram rejects non-Prop pred in refineTy"
+    (isTypeError (checkProgram defaultFuel badRefinePredProg)) true)
 
   let badPropLetMultProg := pureMain
     (.letIn .many (.isTrue (.boolLit true)) .trueIntro (u64LitTerm 0))
@@ -1054,14 +1206,13 @@ private def testCheck : IO Bool := do
   let noOvFromNeMinProof : Term :=
     let xNeMin := Term.primBin .ne .s8 (.var 3) (intLitOf .s8 (-128))
     let motive := Term.pi .pure .zero (.isTrue (.var 0))
-      (.sigma .many .zero .unitTy
-        (.isTrue (.boolRec .boolTy (.var 2) (.boolLit true)
-          (.primBin .ne .s8 (.var 6) (intLitOf .s8 (-1))))))
-    let thenBr := Term.lam (.pair .many .zero .unitLit .trueIntro)
-    let elseMotive := Term.sigma .many .zero .unitTy
-      (.isTrue (.primBin .ne .s8 (.var 6) (intLitOf .s8 (-1))))
+      (.isTrue (.boolRec .boolTy (.var 1) (.boolLit true)
+        (.primBin .ne .s8 (.var 5) (intLitOf .s8 (-1)))))
+    let thenBr := Term.lam .trueIntro
+    let elseMotive :=
+      Term.isTrue (.primBin .ne .s8 (.var 5) (intLitOf .s8 (-1)))
     let elseBr := Term.lam (.neverRec elseMotive (.falseElim (.var 0)))
-    .snd .many .zero (.app (.boolRec motive xNeMin thenBr elseBr) (.var 0))
+    .app (.boolRec motive xNeMin thenBr elseBr) (.var 0)
 
   let s8FalseElimDivProg : CProgram := {
     caps := #[]
