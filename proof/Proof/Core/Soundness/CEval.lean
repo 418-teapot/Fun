@@ -38,6 +38,11 @@ mutual
     | .refineMk a b => Nat.max 1 (Nat.max (termMaxSort a) (termMaxSort b))
     | .propWeaken p tgt | .liaProof _ p tgt _ =>
       Nat.max 1 (Nat.max (termMaxSort p) (termMaxSort tgt))
+    | .intEqSubst _ m l r p b =>
+      Nat.max 1 (Nat.max (termMaxSort m)
+        (Nat.max (termMaxSort l)
+          (Nat.max (termMaxSort r)
+            (Nat.max (termMaxSort p) (termMaxSort b)))))
     | .app a b => Nat.max 1 (Nat.max (termMaxSort a) (termMaxSort b))
     | .lam b | .lift b | .isTrue b | .falseElim b | .baseOf b =>
       termMaxSort b
@@ -410,6 +415,10 @@ mutual
     | liaProof (env : List CVal) (ty : IntType) (p tgt : Term)
         (cert : LiaCert) :
       CEval prog env (.liaProof ty p tgt cert) .trueIntro
+    | intEqSubst (env : List CVal) (ty : IntType)
+        (motive lhs rhs eqProof body : Term) :
+      CEval prog env (.intEqSubst ty motive lhs rhs eqProof body)
+        .trueIntro
     | isTrue {env : List CVal} {cond : Term} {c : CVal} :
       CEval prog env cond c → CEval prog env (.isTrue cond) (.isTrue c)
 
@@ -505,7 +514,8 @@ mutual
     | .lam _ _ => by cases h2; rfl
     | .tupleTy _ _ => by cases h2; rfl
     | .propAndIntro _ _ _ => by cases h2; rfl
-    | .propWeaken _ _ _ | .liaProof _ _ _ _ _ => by cases h2; rfl
+    | .propWeaken _ _ _ | .liaProof _ _ _ _ _
+    | .intEqSubst _ _ _ _ _ _ _ => by cases h2; rfl
     | .var hGet => by
       cases h2 with
       | var hGet2 => exact Option.some.inj (hGet.symm.trans hGet2)
@@ -2372,7 +2382,7 @@ mutual
     | .pi _ _ _ _ | .lam _ | .tupleTy _ | .refineTy _ _ | .baseOf _
     | .proofOf _ | .liftTy _ _ | .prop | .propTrue | .propAnd _ _
     | .predOf _ _ | .propAndIntro _ _ | .propWeaken _ _ | .liaProof _ _ _ _
-    | .isTrue _
+    | .intEqSubst _ _ _ _ _ _ | .isTrue _
     | .trueIntro =>
       subst hT; unfold eraseExpr at hEr; cases hEr
   termination_by (bound, 2 * termSize t)
@@ -3405,7 +3415,7 @@ mutual
         simp only [Fun.Core.eval, Except.ok.injEq] at hEval
         subst hEval
         exact .trueIntro
-      | propWeaken | liaProof =>
+      | propWeaken | liaProof | intEqSubst =>
         simp only [Fun.Core.eval, Except.ok.injEq] at hEval
         subst hEval
         exact .trueIntro

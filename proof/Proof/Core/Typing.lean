@@ -471,6 +471,22 @@ mutual
       liaCheck fuel prog ctx.tyEnv ty pTy tVal cert = .ok true →
       HasType fuel prog bound .erased allowCap ctx
         (.liaProof ty proof target cert) tVal
+    | intEqSubst {allowCap : Bool} {ctx : CheckCtx} (ty : IntType)
+        {motive lhs rhs eqProof body : Term}
+        {lhsVal rhsVal motiveLhs resTy : Val} :
+      HasType fuel prog bound .erased false
+        (ctx.pushFresh .many (.intTy ty) false) motive .prop →
+      HasType fuel prog bound .erased false ctx lhs (.intTy ty) →
+      eval fuel prog ctx.env lhs = .ok lhsVal →
+      HasType fuel prog bound .erased false ctx rhs (.intTy ty) →
+      eval fuel prog ctx.env rhs = .ok rhsVal →
+      HasType fuel prog bound .erased false ctx eqProof
+        (.isTrue (evalPrimBin .eq ty lhsVal rhsVal)) →
+      eval fuel prog (lhsVal :: ctx.env) motive = .ok motiveLhs →
+      HasType fuel prog bound .erased false ctx body motiveLhs →
+      eval fuel prog (rhsVal :: ctx.env) motive = .ok resTy →
+      HasType fuel prog bound .erased allowCap ctx
+        (.intEqSubst ty motive lhs rhs eqProof body) resTy
     | isTrue {allowCap : Bool} {ctx : CheckCtx} {c : Term} :
       HasType fuel prog bound .erased false ctx c .boolTy →
       HasType fuel prog bound .erased allowCap ctx (.isTrue c) .prop
@@ -789,6 +805,39 @@ private theorem checkTerm_other_eq {fuel : Nat} {prog : CProgram}
     | exact absurd rfl (hNotAnd _ _)
     | exact absurd rfl (hNotLift _)
     | simp [checkTerm]
+
+private theorem inferTerm_intEqSubst_inv {fuel : Nat} {prog : CProgram}
+    {bound : Nat} {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
+    {ty : IntType} {motive lhs rhs eqProof body : Term} {resTy : Val}
+    (h : inferTerm fuel prog bound stage allowCap ctx
+      (.intEqSubst ty motive lhs rhs eqProof body) = .ok resTy) :
+    ∃ lhsVal rhsVal motiveLhs,
+      stage = .erased ∧
+      inferTerm fuel prog bound .erased false
+        (ctx.pushFresh .many (.intTy ty) false) motive = .ok .prop ∧
+      checkTerm fuel prog bound .erased false ctx lhs (.intTy ty) = .ok () ∧
+      eval fuel prog ctx.env lhs = .ok lhsVal ∧
+      checkTerm fuel prog bound .erased false ctx rhs (.intTy ty) = .ok () ∧
+      eval fuel prog ctx.env rhs = .ok rhsVal ∧
+      checkTerm fuel prog bound .erased false ctx eqProof
+        (.isTrue (evalPrimBin .eq ty lhsVal rhsVal)) = .ok () ∧
+      eval fuel prog (lhsVal :: ctx.env) motive = .ok motiveLhs ∧
+      checkTerm fuel prog bound .erased false ctx body motiveLhs = .ok () ∧
+      eval fuel prog (rhsVal :: ctx.env) motive = .ok resTy := by
+  erased_only h
+  unpack_bind h => mSort, hM
+  cases mSort with
+  | prop =>
+    unpack_unit h => hL
+    unpack_bind h => lhsVal, hLEv
+    unpack_unit h => hR
+    unpack_bind h => rhsVal, hREv
+    unpack_unit h => hEq
+    unpack_bind h => motiveLhs, hMLhs
+    unpack_unit h => hBody
+    exact ⟨lhsVal, rhsVal, motiveLhs, rfl, hM, hL, hLEv, hR, hREv, hEq,
+      hMLhs, hBody, h⟩
+  | _ => cases h
 
 mutual
   /-- Soundness of bidirectional type inference against `HasType`. -/
@@ -1140,6 +1189,13 @@ mutual
           | true =>
             finish_ok hOk (.liaProof ty cert (inferTerm_sound hP) hIsProp
               (inferTerm_sound hT) hTEv hLia))
+    | .intEqSubst ty motive lhs rhs eqProof body =>
+      subst hTerm
+      obtain ⟨lhsVal, rhsVal, motiveLhs, rfl, hM, hL, hLEv, hR, hREv, hEq,
+        hMLhs, hBody, hRes⟩ := inferTerm_intEqSubst_inv hOk
+      exact .intEqSubst ty (inferTerm_sound hM) (checkTerm_sound hL) hLEv
+        (checkTerm_sound hR) hREv (checkTerm_sound hEq) hMLhs
+        (checkTerm_sound hBody) hRes
     | .isTrue c =>
       subst hTerm; erased_only hOk
       unpack_unit hOk => hC
@@ -1407,7 +1463,7 @@ mutual
   decreasing_by
     all_goals
       (try clear hOk)
-      (try dsimp [termSize, termListSize] at *)
+      (try dsimp only [termSize, termListSize])
       first
         | exact Prod.Lex.right _ (by omega)
         | exact Prod.Lex.left _ _ (by omega)
@@ -1636,6 +1692,9 @@ private theorem hasType_pure_aux {fuel : Nat} {prog : CProgram} {bound : Nat}
     intro _; exact .propWeaken (ihP rfl) (ihT rfl)
   | liaProof ty cert _ _ _ _ _ ihP ihT =>
     intro _; exact .liaProof ty cert (ihP rfl) (ihT rfl)
+  | intEqSubst ty _ _ _ _ _ _ _ _ _ ihM ihL ihR ihEq ihB =>
+    intro _
+    exact .intEqSubst ty (ihM rfl) (ihL rfl) (ihR rfl) (ihEq rfl) (ihB rfl)
   | isTrue _ ihC => intro _; exact .isTrue (ihC rfl)
   | falseElim _ ihP => intro _; exact .falseElim (ihP rfl)
   | divUnchecked op ty _ _ _ _ _ _ ihL ihR ihNz ihNoOv =>
@@ -1839,6 +1898,10 @@ public theorem hasType_fuel_mono {f1 f2 : Nat} {prog : CProgram}
   | liaProof ty cert _ hIsP _ hTEv hLia ihP ihT =>
     exact .liaProof ty cert ihP (isPropVal_fuel_mono hle hIsP) ihT
       (eval_fuel_mono hle hTEv) (liaCheck_fuel_mono hle hLia)
+  | intEqSubst ty _ _ hLE _ hRE _ hML _ hMR ihM ihL ihR ihEq ihB =>
+    exact .intEqSubst ty ihM ihL (eval_fuel_mono hle hLE) ihR
+      (eval_fuel_mono hle hRE) ihEq (eval_fuel_mono hle hML) ihB
+      (eval_fuel_mono hle hMR)
   | isTrue _ ihC => exact .isTrue ihC
   | trueIntro => exact .trueIntro
   | falseElim _ ihP => exact .falseElim ihP

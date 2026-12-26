@@ -166,6 +166,7 @@ public inductive Term where
   | propAndIntro (left right : Term)
   | propWeaken   (proof target : Term)
   | liaProof     (ty : IntType) (proof target : Term) (cert : LiaCert)
+  | intEqSubst   (ty : IntType) (motive lhs rhs eqProof body : Term)
   | isTrue       (cond : Term)
   | trueIntro
   | falseElim    (proof : Term)
@@ -223,6 +224,9 @@ mutual
     | .propWeaken p1 t1, .propWeaken p2 t2 => Term.beq p1 p2 && Term.beq t1 t2
     | .liaProof ty1 p1 t1 c1, .liaProof ty2 p2 t2 c2 =>
       ty1 == ty2 && Term.beq p1 p2 && Term.beq t1 t2 && c1 == c2
+    | .intEqSubst ty1 m1 l1 r1 p1 b1, .intEqSubst ty2 m2 l2 r2 p2 b2 =>
+      ty1 == ty2 && Term.beq m1 m2 && Term.beq l1 l2 && Term.beq r1 r2 &&
+        Term.beq p1 p2 && Term.beq b1 b2
     | .isTrue c1, .isTrue c2 => Term.beq c1 c2
     | .trueIntro, .trueIntro => true
     | .falseElim p1, .falseElim p2 => Term.beq p1 p2
@@ -381,6 +385,9 @@ mutual
     | .propAndIntro l r => 1 + termSize l + termSize r
     | .propWeaken p tgt => 1 + termSize p + termSize tgt
     | .liaProof _ p tgt _ => 1 + termSize p + termSize tgt
+    | .intEqSubst _ motive lhs rhs eqProof body =>
+      1 + termSize motive + termSize lhs + termSize rhs + termSize eqProof +
+        termSize body
     | .isTrue c => 1 + termSize c
     | .falseElim p => 1 + termSize p
     | .divUnchecked _ _ l r nz noOv =>
@@ -444,6 +451,10 @@ mutual
     | .refineMk a b | .predOf a b | .propAndIntro a b | .propWeaken a b
     | .liaProof _ a b _ =>
       isNoCapTerm prog capMask a && isNoCapTerm prog capMask b
+    | .intEqSubst _ motive lhs rhs eqProof body =>
+      isNoCapTerm prog (false :: capMask) motive &&
+        isNoCapTerm prog capMask lhs && isNoCapTerm prog capMask rhs &&
+        isNoCapTerm prog capMask eqProof && isNoCapTerm prog capMask body
     | .tupleProj _ _ p | .baseOf p | .unrefine p | .proofOf p
     | .liftTy _ p | .lift p | .lower p | .isTrue p | .falseElim p =>
       isNoCapTerm prog capMask p
@@ -485,6 +496,10 @@ mutual
     | .predOf t ty | .propAndIntro t ty | .propWeaken t ty
     | .liaProof _ t ty _ =>
       termHasFreeVar depth t || termHasFreeVar depth ty
+    | .intEqSubst _ motive lhs rhs eqProof body =>
+      termHasFreeVar (depth + 1) motive || termHasFreeVar depth lhs ||
+        termHasFreeVar depth rhs || termHasFreeVar depth eqProof ||
+        termHasFreeVar depth body
     | .pi _ _ a b | .refineTy a b | .propAnd a b =>
       termHasFreeVar depth a || termHasFreeVar (depth + 1) b
     | .tupleTy fs => fieldsHaveFreeVar depth fs
@@ -565,6 +580,10 @@ mutual
       .propWeaken (shiftTerm delta cutoff p) (shiftTerm delta cutoff tgt)
     | .liaProof ty p tgt c =>
       .liaProof ty (shiftTerm delta cutoff p) (shiftTerm delta cutoff tgt) c
+    | .intEqSubst ty motive lhs rhs eqProof body =>
+      .intEqSubst ty (shiftTerm delta (cutoff + 1) motive)
+        (shiftTerm delta cutoff lhs) (shiftTerm delta cutoff rhs)
+        (shiftTerm delta cutoff eqProof) (shiftTerm delta cutoff body)
     | .isTrue c => .isTrue (shiftTerm delta cutoff c)
     | .trueIntro => .trueIntro
     | .falseElim p => .falseElim (shiftTerm delta cutoff p)

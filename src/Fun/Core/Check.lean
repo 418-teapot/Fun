@@ -433,6 +433,24 @@ mutual
             if ok then .ok tVal
             else .error (.typeError "liaProof target not proved by certificate")
           | _ => .error (.typeError "liaProof target must be a Prop")
+    | .intEqSubst ty motive lhs rhs eqProof body =>
+      if stage != .erased then
+        .error (.typeError "intEqSubst not allowed at runtime")
+      else do
+        let mSort <- inferTerm fuel prog bound .erased false
+          (ctx.pushFresh .many (.intTy ty) false) motive
+        match mSort with
+        | .prop => do
+          checkTerm fuel prog bound .erased false ctx lhs (.intTy ty)
+          let lhsVal <- eval fuel prog ctx.env lhs
+          checkTerm fuel prog bound .erased false ctx rhs (.intTy ty)
+          let rhsVal <- eval fuel prog ctx.env rhs
+          let eqCond := evalPrimBin .eq ty lhsVal rhsVal
+          checkTerm fuel prog bound .erased false ctx eqProof (.isTrue eqCond)
+          let motiveLhs <- eval fuel prog (lhsVal :: ctx.env) motive
+          checkTerm fuel prog bound .erased false ctx body motiveLhs
+          eval fuel prog (rhsVal :: ctx.env) motive
+        | _ => .error (.typeError "intEqSubst motive must be a Prop")
     | .isTrue c =>
       if stage != .erased then
         .error (.typeError "isTrue not allowed at runtime")

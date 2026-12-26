@@ -29,6 +29,9 @@ mutual
     | .predOf a b | .propAndIntro a b | .propWeaken a b
     | .liaProof _ a b _ =>
       termSpaceLe k a ∧ termSpaceLe k b
+    | .intEqSubst _ m l r p b =>
+      termSpaceLe k m ∧ termSpaceLe k l ∧ termSpaceLe k r ∧
+        termSpaceLe k p ∧ termSpaceLe k b
     | .lam b | .tupleProj _ _ b | .baseOf b | .unrefine b | .proofOf b
     | .liftTy _ b | .lift b | .lower b | .isTrue b | .falseElim b =>
       termSpaceLe k b
@@ -77,6 +80,11 @@ mutual
     | .app a b | .refineMk a b | .propWeaken a b | .liaProof _ a b _ =>
       simp only [termMaxSort, Nat.max_le] at h
       exact ⟨termSpaceLe_of_maxSort h.2.1, termSpaceLe_of_maxSort h.2.2⟩
+    | .intEqSubst _ m l r p b =>
+      simp only [termMaxSort, Nat.max_le] at h
+      exact ⟨termSpaceLe_of_maxSort h.2.1, termSpaceLe_of_maxSort h.2.2.1,
+        termSpaceLe_of_maxSort h.2.2.2.1, termSpaceLe_of_maxSort h.2.2.2.2.1,
+        termSpaceLe_of_maxSort h.2.2.2.2.2⟩
     | .lam b | .lift b | .isTrue b | .falseElim b
     | .baseOf b =>
       dsimp only [termSpaceLe]; simp only [termMaxSort] at h
@@ -139,6 +147,10 @@ mutual
     | .refineMk _ _ | .propAnd _ _ | .predOf _ _ | .propAndIntro _ _
     | .propWeaken _ _ | .liaProof _ _ _ _ =>
       exact ⟨termSpaceLe_shiftTerm h.1, termSpaceLe_shiftTerm h.2⟩
+    | .intEqSubst _ _ _ _ _ _ =>
+      exact ⟨termSpaceLe_shiftTerm h.1, termSpaceLe_shiftTerm h.2.1,
+        termSpaceLe_shiftTerm h.2.2.1, termSpaceLe_shiftTerm h.2.2.2.1,
+        termSpaceLe_shiftTerm h.2.2.2.2⟩
     | .lam b | .tupleProj _ _ b | .baseOf b | .unrefine b | .proofOf b
     | .liftTy _ b | .lift b | .lower b | .isTrue b | .falseElim b =>
       dsimp only [termSpaceLe] at h; exact termSpaceLe_shiftTerm (t := b) h
@@ -924,7 +936,7 @@ public theorem ValSpaceLe.boolPathPremise {k lvl : Nat} {prog : CProgram}
     · exact .isTrue h.boolNotVal
   · exact .isTrue .boolLit
 
-private theorem ValSpaceLe.evalPrimBin {k lvl : Nat} {op : CoreBinOp}
+public theorem ValSpaceLe.evalPrimBin {k lvl : Nat} {op : CoreBinOp}
     {ty : IntType} {lv rv : Val}
     (hl : ValSpaceLe k lvl lv) (hr : ValSpaceLe k lvl rv) :
     ValSpaceLe k lvl (Fun.Core.evalPrimBin op ty lv rv) := by
@@ -988,7 +1000,8 @@ mutual
           Except.ok.injEq] at hEv; subst hEv; exact .propTrue
       | trueIntro => simp only [Fun.Core.eval,
           Except.ok.injEq] at hEv; subst hEv; exact .trueIntro
-      | propAndIntro _ _ | propWeaken _ _ | liaProof _ _ _ _ =>
+      | propAndIntro _ _ | propWeaken _ _ | liaProof _ _ _ _
+      | intEqSubst _ _ _ _ _ _ =>
         simp only [Fun.Core.eval, Except.ok.injEq] at hEv; subst hEv
         exact .trueIntro
       | var ix =>
@@ -1476,6 +1489,30 @@ mutual
                 (by simp only [termMaxSort]; exact Nat.le_max_left _ _)
             · cases h5
           | _ => cases h3
+    | .intEqSubst ty motive lhs rhs eqProof body =>
+      subst hTerm; unfold inferTerm at hInf
+      split at hInf
+      · cases hInf
+      · obtain ⟨mSort, _, h1⟩ := except_bind_ok hInf
+        cases mSort with
+        | prop =>
+          obtain ⟨_, _, h2⟩ := except_bind_ok h1
+          obtain ⟨_, _, h3⟩ := except_bind_ok h2
+          obtain ⟨_, _, h4⟩ := except_bind_ok h3
+          obtain ⟨rhsVal, hREv, h5⟩ := except_bind_ok h4
+          obtain ⟨_, _, h6⟩ := except_bind_ok h5
+          obtain ⟨_, _, h7⟩ := except_bind_ok h6
+          obtain ⟨_, _, hResEv⟩ := except_bind_ok h7
+          have hMaxM : termMaxSort motive ≤ 2 := by
+            simp [termMaxSort, Nat.max_le] at hMax; exact hMax.1
+          have hMaxR : termMaxSort rhs ≤ 2 := by
+            simp [termMaxSort, Nat.max_le] at hMax; exact hMax.2.2.1
+          have hRV :=
+            eval_valSpaceLe hProg hCtx.1 (termSpaceLe_of_maxSort hMaxR) hREv
+          exact ofVal1 (eval_valSpaceLe hProg (.cons hRV hCtx.1)
+            (termSpaceLe_of_maxSort hMaxM) hResEv)
+            (by simp only [termMaxSort]; exact Nat.le_max_left _ _)
+        | _ => cases h1
     | .trueIntro =>
       subst hTerm; unfold inferTerm at hInf
       split at hInf

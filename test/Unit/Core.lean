@@ -1475,12 +1475,241 @@ private def testLia : IO Bool := do
     (.ok .trueIntro))
   return ok
 
+private def testIntEqSubst : IO Bool := do
+  let mut ok := true
+  let u8Ty := Term.intTy .u8
+  -- Congruence on opaque function: x == y, f(x) != 0 |- f(y) != 0
+  let congProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "f"
+        unfold := false
+        piKind := .pure
+        params := [{ mult := .many, ty := u8Ty }]
+        retTy := u8Ty
+        body := .primBin .wrappingAdd .u8 (.var 0) (intLitOf .u8 1) },
+      { name := "use_cong"
+        unfold := false
+        piKind := .pure
+        params := [
+          { mult := .many, ty := u8Ty },
+          { mult := .many, ty := u8Ty },
+          { mult := .zero,
+            ty := .isTrue (.primBin .eq .u8 (.var 1) (.var 0)) },
+          { mult := .zero,
+            ty := .isTrue
+              (.primBin .ne .u8 (.app (.defRef 0) (.var 2))
+                (intLitOf .u8 0)) }
+        ]
+        retTy := .refineTy u8Ty
+          (.isTrue (.primBin .ne .u8 (.var 0) (intLitOf .u8 0)))
+        body := .refineMk (.app (.defRef 0) (.var 2))
+          (.intEqSubst .u8
+            (.isTrue
+              (.primBin .ne .u8 (.app (.defRef 0) (.var 0))
+                (intLitOf .u8 0)))
+            (.var 3) (.var 2) (.var 1) (.var 0)) },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := u8Ty
+        body := .boolRec u8Ty
+          (.primBin .ne .u8 (.app (.defRef 0) (intLitOf .u8 4))
+            (intLitOf .u8 0))
+          (.unrefine
+            (.app (.app (.app (.app (.defRef 1)
+              (intLitOf .u8 4)) (intLitOf .u8 4)) .trueIntro) (.var 0)))
+          (intLitOf .u8 0) }
+    ]
+    mainId := 2
+  }
+  ok := ok && (<- assertEq "checkProgram accepts intEqSubst congruence"
+    (checkProgram defaultFuel congProg) (.ok ()))
+  ok := ok && (<- assertEq "eraseAndRun intEqSubst congruence = 5"
+    (eraseAndRun congProg) (.ok (.ok (intValOf .u8 5))))
+
+  -- Positive: nonlinear substitution x == y, x * z <= 10 |- y * z <= 10
+  let mulSubstProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "mul_subst"
+        unfold := false
+        piKind := .pure
+        params := [
+          { mult := .many, ty := u8Ty },
+          { mult := .many, ty := u8Ty },
+          { mult := .many, ty := u8Ty },
+          { mult := .zero,
+            ty := .isTrue (.primBin .eq .u8 (.var 2) (.var 1)) },
+          { mult := .zero,
+            ty := .isTrue
+              (.primBin .le .u8
+                (.primBin .wrappingMul .u8 (.var 3) (.var 1))
+                (intLitOf .u8 10)) }
+        ]
+        retTy := .refineTy u8Ty
+          (.isTrue (.primBin .le .u8 (.var 0) (intLitOf .u8 10)))
+        body := .refineMk (.primBin .wrappingMul .u8 (.var 3) (.var 2))
+          (.intEqSubst .u8
+            (.isTrue
+              (.primBin .le .u8
+                (.primBin .wrappingMul .u8 (.var 0) (.var 3))
+                (intLitOf .u8 10)))
+            (.var 4) (.var 3) (.var 1) (.var 0)) },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := u8Ty
+        body := intLitOf .u8 0 }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "checkProgram accepts intEqSubst nonlinear mul"
+    (checkProgram defaultFuel mulSubstProg) (.ok ()))
+
+  -- Positive: symmetry x == y |- y == x via intEqSubst + liaProof reflexivity
+  let reflCert : LiaCert :=
+    .splitNe 0 (.farkas [(2, 1)]) (.farkas [(2, 1)])
+  let symmProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "eq_symm"
+        unfold := false
+        piKind := .pure
+        params := [
+          { mult := .many, ty := u8Ty },
+          { mult := .many, ty := u8Ty },
+          { mult := .zero,
+            ty := .isTrue (.primBin .eq .u8 (.var 1) (.var 0)) }
+        ]
+        retTy := .refineTy u8Ty
+          (.isTrue (.primBin .eq .u8 (.var 0) (.var 3)))
+        body := .refineMk (.var 1)
+          (.intEqSubst .u8
+            (.isTrue (.primBin .eq .u8 (.var 0) (.var 3)))
+            (.var 2) (.var 1) (.var 0)
+            (.liaProof .u8 .trueIntro
+              (.isTrue (.primBin .eq .u8 (.var 2) (.var 2)))
+              reflCert)) },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := u8Ty
+        body := intLitOf .u8 0 }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "checkProgram accepts intEqSubst symmetry"
+    (checkProgram defaultFuel symmProg) (.ok ()))
+
+  -- Negative: eqProof has wrong equality (x == z instead of x == y)
+  let wrongEqProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "wrong_eq"
+        unfold := false
+        piKind := .pure
+        params := [
+          { mult := .many, ty := u8Ty },
+          { mult := .many, ty := u8Ty },
+          { mult := .many, ty := u8Ty },
+          { mult := .zero,
+            ty := .isTrue (.primBin .eq .u8 (.var 2) (.var 0)) },
+          { mult := .zero,
+            ty := .isTrue
+              (.primBin .le .u8 (.var 3) (intLitOf .u8 10)) }
+        ]
+        retTy := .refineTy u8Ty
+          (.isTrue (.primBin .le .u8 (.var 0) (intLitOf .u8 10)))
+        body := .refineMk (.var 3)
+          (.intEqSubst .u8
+            (.isTrue (.primBin .le .u8 (.var 0) (intLitOf .u8 10)))
+            (.var 4) (.var 3) (.var 1) (.var 0)) },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := u8Ty
+        body := intLitOf .u8 0 }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "checkProgram rejects wrong eqProof in intEqSubst"
+    (isTypeError (checkProgram defaultFuel wrongEqProg)) true)
+
+  -- Negative: body has wrong type
+  let wrongBodyProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "wrong_body"
+        unfold := false
+        piKind := .pure
+        params := [
+          { mult := .many, ty := u8Ty },
+          { mult := .many, ty := u8Ty },
+          { mult := .zero,
+            ty := .isTrue (.primBin .eq .u8 (.var 1) (.var 0)) },
+          { mult := .zero,
+            ty := .isTrue
+              (.primBin .le .u8 (.var 2) (intLitOf .u8 10)) }
+        ]
+        retTy := .refineTy u8Ty
+          (.isTrue (.primBin .le .u8 (.var 0) (intLitOf .u8 5)))
+        body := .refineMk (.var 2)
+          (.intEqSubst .u8
+            (.isTrue (.primBin .le .u8 (.var 0) (intLitOf .u8 5)))
+            (.var 3) (.var 2) (.var 1) (.var 0)) },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := u8Ty
+        body := intLitOf .u8 0 }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "checkProgram rejects wrong body in intEqSubst"
+    (isTypeError (checkProgram defaultFuel wrongBodyProg)) true)
+
+  -- Negative: motive is not a Prop
+  let nonPropMotiveProg := pureMain
+    (.unrefine (.refineMk (intLitOf .u8 1)
+      (.intEqSubst .u8 u8Ty (intLitOf .u8 1) (intLitOf .u8 1)
+        .trueIntro .trueIntro)))
+    #[] u8Ty
+  ok := ok &&
+    (<- assertEq "checkProgram rejects non-Prop motive in intEqSubst"
+      (isTypeError (checkProgram defaultFuel nonPropMotiveProg)) true)
+
+  -- Negative: runtime position rejected by checkProgram and eraseProgram
+  let runtimeSubstProg := pureMain
+    (.intEqSubst .u8 (.isTrue (.boolLit true))
+      (intLitOf .u8 1) (intLitOf .u8 1) .trueIntro .trueIntro)
+    #[] u8Ty
+  ok := ok && (<- assertEq "checkProgram rejects intEqSubst at runtime"
+    (isTypeError (checkProgram defaultFuel runtimeSubstProg)) true)
+  ok := ok && (<- assertEq "eraseProgram rejects intEqSubst in runtime expr"
+    (eraseProgram runtimeSubstProg |>.map (fun _ => true))
+    (.error (.eraseError "non-runtime term in erased value position")))
+
+  -- NbE: intEqSubst reduces to trueIntro
+  ok := ok && (<- assertEq "NbE intEqSubst reduces to trueIntro"
+    (evalQuote emptyProg [] 0
+      (.intEqSubst .u8 (.isTrue (.boolLit true))
+        (intLitOf .u8 1) (intLitOf .u8 1) .trueIntro .trueIntro))
+    (.ok .trueIntro))
+  return ok
+
 public def runTests : IO Bool := do
   let ok1 <- testNbE
   let ok2 <- testErase
   let ok3 <- testCheck
   let ok4 <- testLia
-  let ok := ok1 && ok2 && ok3 && ok4
+  let ok5 <- testIntEqSubst
+  let ok := ok1 && ok2 && ok3 && ok4 && ok5
   if ok then
     IO.println "[Core] tests passed."
   return ok

@@ -663,6 +663,46 @@ mutual
           (SemTy.prop pTgt)
           (SemVal.mkProp (hImp sp'.prop_holds) ⟨.trueIntro, pTgt.trueRel⟩)
           .trueIntro
+    | intEqSubst {sEnv : List (SemEntry prog)} (ty : IntType)
+        {motive lhs rhs eqProof body : Term}
+        {M : SemVal (SemTy.int ty) → SemProp}
+        {lv rv : BitVec ty.width.bits}
+        {Tl Tr Teq Tb : SemTy prog}
+        {sl : SemVal Tl} {sr : SemVal Tr}
+        {seq : SemVal Teq} {sb : SemVal Tb}
+        {eqSv : SemVal (SemTy.prop (SemProp.isTrue (lv == rv)))}
+        {bSv : SemVal (SemTy.prop (M (SemVal.mkInt lv)))}
+        {cEq cB : CVal}
+        {Tm : (a : SemVal (SemTy.int ty)) → (cA : CVal) →
+          (SemTy.int ty).toSemType.valRel cA a → SemTy prog}
+        {svm : (a : SemVal (SemTy.int ty)) → (cA : CVal) →
+          (hRel : (SemTy.int ty).toSemType.valRel cA a) →
+            SemVal (Tm a cA hRel)}
+        {cM : (a : SemVal (SemTy.int ty)) → (cA : CVal) →
+          (SemTy.int ty).toSemType.valRel cA a → CVal} :
+        (∀ a cA (hRel : (SemTy.int ty).toSemType.valRel cA a),
+          SEvalRaw prog Δ (⟨SemTy.int ty, a, cA, hRel⟩ :: sEnv)
+            motive (Tm a cA hRel) (svm a cA hRel) (cM a cA hRel)) →
+        (∀ a cA (hRel : (SemTy.int ty).toSemType.valRel cA a),
+          SemTyEquiv (Tm a cA hRel) (SemTy.sortTy .prop)) →
+        (∀ a cA (hRel : (SemTy.int ty).toSemType.valRel cA a),
+          SemValEquiv (Tm a cA hRel) (SemTy.sortTy .prop)
+            (svm a cA hRel) (SortedCode.prop (M a)).pack) →
+        SEvalRaw prog Δ sEnv lhs Tl sl (.intLit ⟨ty, lv⟩) →
+        BaseValEquiv prog Tl (SemTy.int ty) sl (SemVal.mkInt lv) →
+        SEvalRaw prog Δ sEnv rhs Tr sr (.intLit ⟨ty, rv⟩) →
+        BaseValEquiv prog Tr (SemTy.int ty) sr (SemVal.mkInt rv) →
+        SEvalRaw prog Δ sEnv eqProof Teq seq cEq →
+        SemTyEquiv Teq (SemTy.prop (SemProp.isTrue (lv == rv))) →
+        SemValEquiv Teq (SemTy.prop (SemProp.isTrue (lv == rv))) seq eqSv →
+        SEvalRaw prog Δ sEnv body Tb sb cB →
+        SemTyEquiv Tb (SemTy.prop (M (SemVal.mkInt lv))) →
+        SemValEquiv Tb (SemTy.prop (M (SemVal.mkInt lv))) sb bSv →
+        SEvalRaw prog Δ sEnv (.intEqSubst ty motive lhs rhs eqProof body)
+          (SemTy.prop (M (SemVal.mkInt rv)))
+          (SemVal.mkProp ((beq_iff_eq.mp eqSv.prop_holds) ▸ bSv.prop_holds)
+            ⟨.trueIntro, (M (SemVal.mkInt rv)).trueRel⟩)
+          .trueIntro
     | var {sEnv : List (SemEntry prog)} {ix : Nat} {e : SemEntry prog} :
         sEnv[ix]? = some e →
         SEvalRaw prog Δ sEnv (.var ix) e.ty e.sv e.cval
@@ -1152,6 +1192,7 @@ mutual
     | .propAndIntro _ _ _ _ _ _ => exact .propAndIntro _ _ _
     | .propWeaken _ _ _ _ _ _ _ => exact .propWeaken _ _ _
     | .liaProof _ _ _ _ _ _ _ _ _ => exact .liaProof _ _ _ _ _
+    | .intEqSubst .. => exact .intEqSubst _ _ _ _ _ _ _
     | .var hGet => exact .var (by simp [semEnvCvals, hGet])
     | .defRef hDef hPure _ hBody => exact .defRef hDef hPure hBody
     | .pi hDom _ _ _ _ _ => exact .pi hDom.toCEval
@@ -1300,6 +1341,9 @@ mutual
     | .propWeaken p tgt => .propWeaken (renameTerm ρ p) (renameTerm ρ tgt)
     | .liaProof ty p tgt c =>
       .liaProof ty (renameTerm ρ p) (renameTerm ρ tgt) c
+    | .intEqSubst ty m l r p b =>
+      .intEqSubst ty (renameTerm (liftRen ρ) m) (renameTerm ρ l)
+        (renameTerm ρ r) (renameTerm ρ p) (renameTerm ρ b)
     | .isTrue c => .isTrue (renameTerm ρ c)
     | .trueIntro => .trueIntro
     | .falseElim p => .falseElim (renameTerm ρ p)
@@ -1373,6 +1417,8 @@ mutual
     | .propWeaken p tgt => by simp [renameTerm, shiftTerm, renameTerm_shiftRen]
     | .liaProof _ p tgt _ => by
       simp [renameTerm, shiftTerm, renameTerm_shiftRen]
+    | .intEqSubst _ m l r p b => by
+      simp [renameTerm, shiftTerm, liftRen_shiftRen, renameTerm_shiftRen]
     | .isTrue c => by simp [renameTerm, shiftTerm, renameTerm_shiftRen]
     | .falseElim p => by simp [renameTerm, shiftTerm, renameTerm_shiftRen]
     | .divUnchecked _ _ l r nz noOv => by
@@ -1407,7 +1453,8 @@ mutual
     | .primBin _ _ _ _ | .tupleProj _ _ _ | .refineTy _ _ | .baseOf _
     | .refineMk _ _ | .unrefine _ | .proofOf _ | .liftTy _ _ | .lift _
     | .lower _ | .propAnd _ _ | .predOf _ _ | .propAndIntro _ _
-    | .propWeaken _ _ | .liaProof _ _ _ _ | .isTrue _ | .falseElim _
+    | .propWeaken _ _ | .liaProof _ _ _ _ | .intEqSubst _ _ _ _ _ _
+    | .isTrue _ | .falseElim _
     | .divUnchecked _ _ _ _ _ _ => by
       simp [renameTerm, liftRen_comp, renameTerm_comp]
     | .tupleTy _ => by simp [renameTerm, renameFields_comp]
@@ -1915,7 +1962,8 @@ mutual
         obtain ⟨cPred, hPC, hImpl⟩ := space0_valRel_elim hRelTy hRelV
         exact hImpl ((PredOfCVal_det hP hPC).symm.trans hEq)
       | .propAndIntro _ _ _ _ _ _ => exact (SemProp.and _ _).trueRel
-      | .propWeaken _ _ _ _ _ _ _ | .liaProof _ _ _ _ _ _ _ _ _ =>
+      | .propWeaken _ _ _ _ _ _ _ | .liaProof _ _ _ _ _ _ _ _ _
+      | .intEqSubst .. =>
         exact SemProp.trueRel _
       | @SEvalRaw.var _ _ _ _ e _ => exact e.rel
       | @SEvalRaw.defRef _ _ _ _ _ e _ _ _ _ => exact e.rel
@@ -2442,6 +2490,48 @@ mutual
           (SemTyEquiv.trans hTp' hTp) (SemValEquiv.trans hTp' hTp hVp' hVp)
           hRT' (SemTyEquiv.trans hTt' hTt)
           (SemValEquiv.trans hTt' hTt hVt' hVt) hImp), SemProp.trueRel _⟩
+      | @SEvalRaw.intEqSubst _ _ _ ty motive lhs rhs eqProof body M lv rv
+          Tl Tr Teq Tb sl sr seq sb eqSv bSv cEq cB Tm svm cM
+          hM hTm hVm hL hBl hR hBr hEq hTeq hVeq hB hTb hVb =>
+        have hM' : ∀ a cA (hRel : (SemTy.int ty).toSemType.valRel cA a),
+            ∃ Tm' svm' cM',
+              SEvalRaw prog Δ (⟨SemTy.int ty, a, cA, hRel⟩ :: sEnv')
+                (renameTerm (liftRen ρ) motive) Tm' svm' cM' ∧
+              SemTyEquiv Tm' (SemTy.sortTy .prop) ∧
+              SemValEquiv Tm' (SemTy.sortTy .prop) svm'
+                (SortedCode.prop (M a)).pack := fun a cA hRel => by
+          obtain ⟨cM', ⟨Tm', svm', hRM', hTm', hVm'⟩, _⟩ :=
+            (SEvalRaw.toRel_and_rename (hM a cA hRel)).2
+              (liftRen ρ) _ (hEnv.lift _)
+          exact ⟨Tm', svm', cM', hRM',
+            SemTyEquiv.trans hTm' (hTm a cA hRel),
+            SemValEquiv.trans hTm' (hTm a cA hRel) hVm' (hVm a cA hRel)⟩
+        obtain ⟨cL', ⟨Tl', sl', hRL', hTl', hVl'⟩, hRelL'⟩ :=
+          (SEvalRaw.toRel_and_rename hL).2 ρ sEnv' hEnv
+        obtain ⟨cR', ⟨Tr', sr', hRR', hTr', hVr'⟩, hRelR'⟩ :=
+          (SEvalRaw.toRel_and_rename hR).2 ρ sEnv' hEnv
+        obtain ⟨cEq', ⟨Teq', seq', hREq', hTeq', hVeq'⟩, _⟩ :=
+          (SEvalRaw.toRel_and_rename hEq).2 ρ sEnv' hEnv
+        obtain ⟨cB', ⟨Tb', sb', hRB', hTb', hVb'⟩, _⟩ :=
+          (SEvalRaw.toRel_and_rename hB).2 ρ sEnv' hEnv
+        have hBl' := hBl.transLeft hTl' hVl'
+        have hBr' := hBr.transLeft hTr' hVr'
+        have hEqL : cL' = .intLit ⟨ty, lv⟩ := hBl.valRel hRelL'
+        have hEqR : cR' = .intLit ⟨ty, rv⟩ := hBr.valRel hRelR'
+        subst hEqL; subst hEqR
+        exact ⟨.trueIntro, SEval.ofRaw (.intEqSubst ty
+            (fun a cA hRel =>
+              (hM' a cA hRel).choose_spec.choose_spec.choose_spec.1)
+            (fun a cA hRel =>
+              (hM' a cA hRel).choose_spec.choose_spec.choose_spec.2.1)
+            (fun a cA hRel =>
+              (hM' a cA hRel).choose_spec.choose_spec.choose_spec.2.2)
+            hRL' hBl' hRR' hBr' hREq'
+            (SemTyEquiv.trans hTeq' hTeq)
+            (SemValEquiv.trans hTeq' hTeq hVeq' hVeq)
+            hRB' (SemTyEquiv.trans hTb' hTb)
+            (SemValEquiv.trans hTb' hTb hVb' hVb)),
+          SemProp.trueRel _⟩
       | @SEvalRaw.var _ _ _ _ e hGet =>
         obtain ⟨⟨ty', sv', cval', rel'⟩, hGet', hTyEq, hSv⟩ := hEnv hGet
         dsimp only at hTyEq hSv
@@ -3038,6 +3128,10 @@ mutual
     | .liaProof ty cert hP hTp hVp hT hTt hVt hImp =>
       exact .liaProof ty cert (hP.mono hExt) hTp hVp (hT.mono hExt)
         hTt hVt hImp
+    | .intEqSubst ty hM hTm hVm hL hBl hR hBr hEq hTeq hVeq hB hTb hVb =>
+      exact .intEqSubst ty (fun a cA hRel => (hM a cA hRel).mono hExt)
+        hTm hVm (hL.mono hExt) hBl (hR.mono hExt) hBr (hEq.mono hExt)
+        hTeq hVeq (hB.mono hExt) hTb hVb
     | .var hGet => exact .var hGet
     | .defRef hDef hPure hDelta hBody =>
       exact .defRef hDef hPure (hExt _ _ hDelta) hBody
@@ -7278,7 +7372,8 @@ mutual
       | propAndIntro hL hTl hVl hR hTr hVr =>
         simp only [eval, Except.ok.injEq] at hEval; subst hEval
         exact EvalValSem.ofProp (fun _ => .trueIntro) (SemProp.and _ _).trueRel
-      | propWeaken _ _ _ _ _ _ _ | liaProof _ _ _ _ _ _ _ _ _ =>
+      | propWeaken _ _ _ _ _ _ _ | liaProof _ _ _ _ _ _ _ _ _
+      | intEqSubst _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
         simp only [eval, Except.ok.injEq] at hEval; subst hEval
         exact EvalValSem.ofProp (fun _ => .trueIntro) (SemProp.trueRel _)
       | @var _ ix e hGet =>
@@ -8420,6 +8515,70 @@ mutual
       simp_wf
       try omega
 end
+
+public theorem evalValSem_evalPrimBin_eq {prog : CProgram} {Δ : DefTable prog}
+    {lvl : Nat} {ρ : Nat → SemEntry prog} {ty : IntType}
+    {lVal rVal : Val} {lv rv : BitVec ty.width.bits}
+    (hl : EvalValSem prog Δ lvl ρ lVal (SemTy.int ty) (SemVal.mkInt lv)
+      (.intLit ⟨ty, lv⟩))
+    (hr : EvalValSem prog Δ lvl ρ rVal (SemTy.int ty) (SemVal.mkInt rv)
+      (.intLit ⟨ty, rv⟩)) :
+    EvalValSem prog Δ lvl ρ (evalPrimBin .eq ty lVal rVal) SemTy.bool
+      (SemVal.mkBool (lv == rv)) (.bool (lv == rv)) := by
+  have hLU := evalValSem_unrefineForConv_base hl
+    (BaseValEquiv.ofEquiv (SemTyEquiv.refl _) (SemValEquiv.refl _ _))
+    (IsBaseTarget.baseView (not_isPropTy_int ty))
+  have hRU := evalValSem_unrefineForConv_base hr
+    (BaseValEquiv.ofEquiv (SemTyEquiv.refl _) (SemValEquiv.refl _ _))
+    (IsBaseTarget.baseView (not_isPropTy_int ty))
+  have hOp : evalPureCVal .eq ⟨ty, lv⟩ ⟨ty, rv⟩ = .bool (lv == rv) := by
+    simp [evalPureCVal, IntVal.eq?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl,
+      IntVal.castBits]
+  rcases evalValSem_intLit_of_unrefineForConv hLU with
+    ⟨lw, hLUn, _, _, hLTy', hLBits⟩ | ⟨ln, Tl', sl', hLN, hLNp, hLB⟩ <;>
+  rcases evalValSem_intLit_of_unrefineForConv hRU with
+    ⟨rw_, hRUn, _, _, hRTy', hRBits⟩ | ⟨rn, Tr', sr', hRN, hRNp, hRB⟩
+  · have hLwEq : lw = ⟨ty, lv⟩ := by
+      cases lw; subst hLTy'; subst hLBits; rfl
+    have hRwEq : rw_ = ⟨ty, rv⟩ := by
+      cases rw_; subst hRTy'; subst hRBits; rfl
+    subst hLwEq; subst hRwEq
+    rw [unrefineForConv_idemp] at hLUn hRUn
+    unfold evalPrimBin; dsimp only; rw [hLUn, hRUn]
+    have hTyCond : (ty == ty && ty == ty) = true := by simp
+    simp only [hTyCond, ↓reduceIte,
+      IntVal.eq?_eq_some (a := ⟨ty, lv⟩) (b := ⟨ty, rv⟩) rfl, IntVal.castBits]
+    exact EvalValSem.ofRaw (.boolLit (lv == rv))
+  · rw [unrefineForConv_idemp] at hLUn hRN
+    obtain ⟨_, _, hRawL, hTL, hVL⟩ := hLU
+    obtain ⟨_, _, hRawR, hTR, hVR⟩ := hRU
+    have hEqP : evalPrimBin .eq ty lVal rVal =
+        .neu (.primBin .eq ty (unrefineForConv lVal)
+          (unrefineForConv rVal)) := by
+      unfold evalPrimBin; dsimp only; rw [hLUn, hRN]
+    rw [hEqP]
+    exact EvalValSem.ofRaw (.neu (.primBinCmp hOp hRawL
+      (BaseValEquiv.ofEquiv hTL hVL) hRawR (BaseValEquiv.ofEquiv hTR hVR)))
+  · rw [unrefineForConv_idemp] at hLN hRUn
+    obtain ⟨_, _, hRawL, hTL, hVL⟩ := hLU
+    obtain ⟨_, _, hRawR, hTR, hVR⟩ := hRU
+    have hEqP : evalPrimBin .eq ty lVal rVal =
+        .neu (.primBin .eq ty (unrefineForConv lVal)
+          (unrefineForConv rVal)) := by
+      unfold evalPrimBin; dsimp only; rw [hLN, hRUn]
+    rw [hEqP]
+    exact EvalValSem.ofRaw (.neu (.primBinCmp hOp hRawL
+      (BaseValEquiv.ofEquiv hTL hVL) hRawR (BaseValEquiv.ofEquiv hTR hVR)))
+  · rw [unrefineForConv_idemp] at hLN hRN
+    obtain ⟨_, _, hRawL, hTL, hVL⟩ := hLU
+    obtain ⟨_, _, hRawR, hTR, hVR⟩ := hRU
+    have hEqP : evalPrimBin .eq ty lVal rVal =
+        .neu (.primBin .eq ty (unrefineForConv lVal)
+          (unrefineForConv rVal)) := by
+      unfold evalPrimBin; dsimp only; rw [hLN, hRN]
+    rw [hEqP]
+    exact EvalValSem.ofRaw (.neu (.primBinCmp hOp hRawL
+      (BaseValEquiv.ofEquiv hTL hVL) hRawR (BaseValEquiv.ofEquiv hTR hVR)))
 
 end
 

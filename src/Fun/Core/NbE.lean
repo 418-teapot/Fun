@@ -428,6 +428,7 @@ mutual
       | .propAndIntro _ _ => .ok .trueIntro
       | .propWeaken _ _ => .ok .trueIntro
       | .liaProof _ _ _ _ => .ok .trueIntro
+      | .intEqSubst _ _ _ _ _ _ => .ok .trueIntro
       | .isTrue c => do
         let cv <- eval fuel prog env c
         .ok (.isTrue cv)

@@ -10,6 +10,7 @@ public import Fun.Elab.Builtin
 public import Fun.Elab.Context
 public import Fun.Elab.Format
 public import Fun.Elab.Lia
+public import Fun.Elab.EqCongr
 public import Fun.Elab.Elaborator
 public import Fun.Runtime.IR
 public import Fun.Runtime.Eval

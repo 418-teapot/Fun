@@ -535,6 +535,64 @@ private theorem seval_unitRec_mk {prog : CProgram} {Δ : DefTable prog}
       u cU hRel)))).2.2)
     hRawS (BaseValEquiv.ofEquiv hTs hVs) hRawB hTb hVb)
 
+private theorem seval_intEqSubst_mk {prog : CProgram} {Δ : DefTable prog}
+    {sEnv : List (SemEntry prog)} (ty : IntType)
+    {motive lhs rhs eqProof body : Term}
+    {M : SemVal (SemTy.int ty) → SemProp}
+    {lv rv : BitVec ty.width.bits}
+    {eqSv : SemVal (SemTy.prop (SemProp.isTrue (lv == rv)))}
+    {bSv : SemVal (SemTy.prop (M (SemVal.mkInt lv)))}
+    {cL cR cEq cB : CVal}
+    (hM : ∀ a cA (hRel : (SemTy.int ty).toSemType.valRel cA a),
+      ∃ cM, SEval prog Δ (⟨SemTy.int ty, a, cA, hRel⟩ :: sEnv)
+        motive (SemTy.sortTy .prop) (SortedCode.prop (M a)).pack cM)
+    (hL : SEval prog Δ sEnv lhs (SemTy.int ty) (SemVal.mkInt lv) cL)
+    (hR : SEval prog Δ sEnv rhs (SemTy.int ty) (SemVal.mkInt rv) cR)
+    (hEq : SEval prog Δ sEnv eqProof
+      (SemTy.prop (SemProp.isTrue (lv == rv))) eqSv cEq)
+    (hB : SEval prog Δ sEnv body (SemTy.prop (M (SemVal.mkInt lv))) bSv cB) :
+    SEval prog Δ sEnv (.intEqSubst ty motive lhs rhs eqProof body)
+      (SemTy.prop (M (SemVal.mkInt rv)))
+      (SemVal.mkProp ((beq_iff_eq.mp eqSv.prop_holds) ▸ bSv.prop_holds)
+        ⟨.trueIntro, (M (SemVal.mkInt rv)).trueRel⟩)
+      .trueIntro := by
+  have hCL : cL = .intLit ⟨ty, lv⟩ := hL.toRel
+  have hCR : cR = .intLit ⟨ty, rv⟩ := hR.toRel
+  subst hCL; subst hCR
+  obtain ⟨Tl, sl, hRawL, hTl, hVl⟩ := hL
+  obtain ⟨Tr, sr, hRawR, hTr, hVr⟩ := hR
+  obtain ⟨Teq, seq, hRawEq, hTeq, hVeq⟩ := hEq
+  obtain ⟨Tb, sb, hRawB, hTb, hVb⟩ := hB
+  have hEx : ∀ a cA (hRel : (SemTy.int ty).toSemType.valRel cA a),
+      ∃ (Tm : SemTy prog) (svm : SemVal Tm) (cM : CVal),
+        SEvalRaw prog Δ (⟨SemTy.int ty, a, cA, hRel⟩ :: sEnv) motive
+          Tm svm cM ∧
+        SemTyEquiv Tm (SemTy.sortTy .prop) ∧
+        SemValEquiv Tm (SemTy.sortTy .prop) svm
+          (SortedCode.prop (M a)).pack := by
+    intro a cA hRel
+    obtain ⟨cM, Tm, svm, hRawM, hTm, hVm⟩ := hM a cA hRel
+    exact ⟨Tm, svm, cM, hRawM, hTm, hVm⟩
+  exact SEval.ofRaw (.intEqSubst ty
+    (Tm := fun a cA hRel => Classical.choose (hEx a cA hRel))
+    (svm := fun a cA hRel =>
+      Classical.choose (Classical.choose_spec (hEx a cA hRel)))
+    (cM := fun a cA hRel =>
+      Classical.choose (Classical.choose_spec (Classical.choose_spec
+        (hEx a cA hRel))))
+    (fun a cA hRel =>
+      (Classical.choose_spec (Classical.choose_spec (Classical.choose_spec
+        (hEx a cA hRel)))).1)
+    (fun a cA hRel =>
+      (Classical.choose_spec (Classical.choose_spec (Classical.choose_spec
+        (hEx a cA hRel)))).2.1)
+    (fun a cA hRel =>
+      (Classical.choose_spec (Classical.choose_spec (Classical.choose_spec
+        (hEx a cA hRel)))).2.2)
+    hRawL (BaseValEquiv.ofEquiv hTl hVl)
+    hRawR (BaseValEquiv.ofEquiv hTr hVr)
+    hRawEq hTeq hVeq hRawB hTb hVb)
+
 private theorem seval_boolRecTrue_mk {prog : CProgram} {Δ : DefTable prog}
     {sEnv : List (SemEntry prog)} {motive scrut tBr eBr : Term}
     {sM : TySort} {M : SemVal (SemTy.bool (prog := prog)) → SortedCode prog sM}
@@ -3899,6 +3957,146 @@ mutual
                         SEval.ofRaw (.liaProof ty cert hRawP hTp hVp hRawT
                           hTt hVt hImp)⟩
           | _ => cases h3
+    | .intEqSubst ty motive lhs rhs eqProof body =>
+      subst hTerm; unfold inferTerm at hInfer
+      split at hInfer
+      · cases hInfer
+      · obtain ⟨mSort, hMInf, h1⟩ := except_bind_ok hInfer
+        cases mSort with
+        | prop =>
+          obtain ⟨_, hChkL, h2⟩ := except_bind_ok h1
+          obtain ⟨lhsVal, hLEv, h3⟩ := except_bind_ok h2
+          obtain ⟨_, hChkR, h4⟩ := except_bind_ok h3
+          obtain ⟨rhsVal, hREv, h5⟩ := except_bind_ok h4
+          obtain ⟨_, hChkEq, h6⟩ := except_bind_ok h5
+          obtain ⟨motiveLhs, hMLhsEv, h7⟩ := except_bind_ok h6
+          obtain ⟨_, hChkBody, hResEv⟩ := except_bind_ok h7
+          have hMaxM : termMaxSort motive ≤ 2 := by
+            simp [termMaxSort, Nat.max_le] at hMax; exact hMax.1
+          have hMaxL : termMaxSort lhs ≤ 2 := by
+            simp [termMaxSort, Nat.max_le] at hMax; exact hMax.2.1
+          have hMaxR : termMaxSort rhs ≤ 2 := by
+            simp [termMaxSort, Nat.max_le] at hMax; exact hMax.2.2.1
+          have hMaxEq : termMaxSort eqProof ≤ 2 := by
+            simp [termMaxSort, Nat.max_le] at hMax; exact hMax.2.2.2.1
+          have hMaxB : termMaxSort body ≤ 2 := by
+            simp [termMaxSort, Nat.max_le] at hMax; exact hMax.2.2.2.2
+          have hIntTy : ∀ sEnv ρ, S sEnv ρ →
+              EvalTySem prog Δ lvl ρ (.intTy ty) (SemTy.int ty) :=
+            fun _ _ _ => .sort (EvalValSem.ofRaw (.intTy ty))
+              (SortedCode.unpack_pack _)
+          have hMAll : ∀ a : SemVal (SemTy.int ty),
+              ∃ M : SemProp,
+                ∀ sEnv ρ cA (hRel : (SemTy.int ty).toSemType.valRel cA a),
+                  S sEnv ρ →
+                  ∃ cM, SEval prog Δ (⟨SemTy.int ty, a, cA, hRel⟩ :: sEnv)
+                    motive (SemTy.sortTy .prop) (SortedCode.prop M).pack cM :=
+            fun a => by
+              have hB' := hBundle.pushFresh (mult := .many) hIntTy a
+              rcases inferTerm_sem_sound hProg hDefValid hDefCov
+                (hCtxSp.pushFresh hBundle.lvl_eq .intTy) hB' hMaxM hMInf with
+                hCap | hP | ⟨TM, svM, hTMSem, _, hMSEv⟩
+              · cases hCap
+              · obtain ⟨sEnv', ρ', hS'⟩ := hB'.1
+                obtain ⟨_, _, _, hProp0, hTy0, _⟩ := hP sEnv' ρ' hS'
+                exact False.elim (not_isPropTy_of_evalTySem_prop hTy0 hProp0)
+              · obtain ⟨sEnv', ρ', hS'⟩ := hB'.1
+                have hMEq : SemTyEquiv TM (SemTy.sortTy .prop) :=
+                  SemTyEquiv.symm (evalTySem_inv_base.2.2.2.2
+                    (hTMSem sEnv' ρ' hS'))
+                let qM := hMEq.transport svM
+                have hQM : SemValEquiv TM (SemTy.sortTy .prop) svM qM :=
+                  hMEq.transport_spec svM
+                cases hUnM : SortedCode.unpack .prop qM with
+                | prop M =>
+                  have hPackM : (SortedCode.prop M).pack = qM := by
+                    rw [← hUnM, SortedCode.pack_unpack]
+                  refine ⟨M, fun sEnv ρ cA hRel hS => ?_⟩
+                  obtain ⟨cM, hEvM⟩ :=
+                    hMSEv _ _ ⟨sEnv, ρ, cA, hRel, rfl, rfl, hS⟩
+                  rw [hPackM]
+                  exact ⟨cM, SEval.cast hEvM hMEq hQM⟩
+          let M : SemVal (SemTy.int ty) → SemProp :=
+            fun a => Classical.choose (hMAll a)
+          have hMSpec := fun a => Classical.choose_spec (hMAll a)
+          obtain ⟨svL, hSEvL⟩ :=
+            checkTerm_sem_sound hProg hDefValid hDefCov hCtxSp hBundle hMaxL
+            hChkL .intTy hIntTy ⟨.s0, _, SemTyEquiv.refl _⟩
+          obtain ⟨svR, hSEvR⟩ :=
+            checkTerm_sem_sound hProg hDefValid hDefCov hCtxSp hBundle hMaxR
+            hChkR .intTy hIntTy ⟨.s0, _, SemTyEquiv.refl _⟩
+          let lv := svL.unInt; let rv := svR.unInt
+          have hLvEq : svL = SemVal.mkInt lv := by
+            rcases svL with ⟨⟨⟨w⟩⟩⟩; rfl
+          have hRvEq : svR = SemVal.mkInt rv := by
+            rcases svR with ⟨⟨⟨w⟩⟩⟩; rfl
+          rw [hLvEq] at hSEvL; rw [hRvEq] at hSEvR
+          have hLValSp : ValSpaceLe 1 lvl lhsVal :=
+            eval_valSpaceLe hProg hCtxSp.1 (termSpaceLe_of_maxSort hMaxL) hLEv
+          have hRValSp : ValSpaceLe 1 lvl rhsVal :=
+            eval_valSpaceLe hProg hCtxSp.1 (termSpaceLe_of_maxSort hMaxR) hREv
+          have hEqTy : ∀ sEnv ρ, S sEnv ρ →
+              EvalTySem prog Δ lvl ρ
+                (.isTrue (evalPrimBin .eq ty lhsVal rhsVal))
+                (SemTy.prop (SemProp.isTrue (lv == rv))) := by
+            intro sEnv ρ hS
+            obtain ⟨_, hCtx⟩ := hBundle.2 sEnv ρ hS
+            obtain ⟨cL, hEvL⟩ := hSEvL sEnv ρ hS
+            obtain ⟨cR, hEvR⟩ := hSEvR sEnv ρ hS
+            have hCL : cL = .intLit ⟨ty, lv⟩ := hEvL.toRel; subst hCL
+            have hCR : cR = .intLit ⟨ty, rv⟩ := hEvR.toRel; subst hCR
+            have hLVal := eval_sound_sem hDefValid hLEv hCtx.2.2.1 hEvL
+            have hRVal := eval_sound_sem hDefValid hREv hCtx.2.2.1 hEvR
+            obtain ⟨_, _, hRawEq, hTEq, hVEq⟩ :=
+              evalValSem_evalPrimBin_eq hLVal hRVal
+            exact .sort (EvalValSem.ofRaw (.isTrue hRawEq hTEq hVEq))
+              (SortedCode.unpack_pack _)
+          obtain ⟨svEq, hSEvEq⟩ :=
+            checkTerm_sem_sound hProg hDefValid hDefCov hCtxSp hBundle hMaxEq
+            hChkEq (.isTrue (hLValSp.evalPrimBin hRValSp)) hEqTy
+            ⟨.prop, _, SemTyEquiv.refl _⟩
+          have hMLhsSp : ValSpaceLe 1 lvl motiveLhs :=
+            eval_valSpaceLe hProg (.cons hLValSp hCtxSp.1)
+              (termSpaceLe_of_maxSort hMaxM) hMLhsEv
+          have hMLhsSem : ∀ sEnv ρ, S sEnv ρ →
+              EvalTySem prog Δ lvl ρ motiveLhs
+                (SemTy.prop (M (SemVal.mkInt lv))) := by
+            intro sEnv ρ hS
+            obtain ⟨_, hCtx⟩ := hBundle.2 sEnv ρ hS
+            obtain ⟨cL, hEvL⟩ := hSEvL sEnv ρ hS
+            have hCL : cL = .intLit ⟨ty, lv⟩ := hEvL.toRel; subst hCL
+            have hLV := eval_sound_sem hDefValid hLEv hCtx.2.2.1 hEvL
+            obtain ⟨cM, hEvM⟩ := hMSpec (SemVal.mkInt lv) sEnv ρ
+              (.intLit ⟨ty, lv⟩) rfl hS
+            have hEv := eval_sound_sem hDefValid hMLhsEv
+              (EvalValListSem.consSem hLV hLV.toEvalVal.2 hCtx.2.2.1) hEvM
+            exact .sort hEv (SortedCode.unpack_pack _)
+          obtain ⟨svB, hSEvB⟩ :=
+            checkTerm_sem_sound hProg hDefValid hDefCov hCtxSp hBundle hMaxB
+            hChkBody hMLhsSp hMLhsSem ⟨.prop, _, SemTyEquiv.refl _⟩
+          refine Or.inr (Or.inl fun sEnv ρ hS => ?_)
+          obtain ⟨_, hCtx⟩ := hBundle.2 sEnv ρ hS
+          obtain ⟨cL, hEvL⟩ := hSEvL sEnv ρ hS
+          obtain ⟨cR, hEvR⟩ := hSEvR sEnv ρ hS
+          obtain ⟨cEq, hEvEq⟩ := hSEvEq sEnv ρ hS
+          obtain ⟨cB, hEvB⟩ := hSEvB sEnv ρ hS
+          have hCL : cL = .intLit ⟨ty, lv⟩ := hEvL.toRel; subst hCL
+          have hCR : cR = .intLit ⟨ty, rv⟩ := hEvR.toRel; subst hCR
+          have hRV := eval_sound_sem hDefValid hREv hCtx.2.2.1 hEvR
+          obtain ⟨cM, hEvM⟩ := hMSpec (SemVal.mkInt rv) sEnv ρ
+            (.intLit ⟨ty, rv⟩) rfl hS
+          have hResTy : EvalTySem prog Δ lvl ρ tyVal
+              (SemTy.prop (M (SemVal.mkInt rv))) :=
+            .sort (eval_sound_sem hDefValid hResEv
+              (EvalValListSem.consSem hRV hRV.toEvalVal.2 hCtx.2.2.1) hEvM)
+              (SortedCode.unpack_pack _)
+          exact ⟨SemTy.prop (M (SemVal.mkInt rv)),
+            SemVal.mkProp ((beq_iff_eq.mp svEq.prop_holds) ▸ svB.prop_holds)
+              ⟨.trueIntro, (M (SemVal.mkInt rv)).trueRel⟩,
+            .trueIntro, ⟨M (SemVal.mkInt rv), SemTyEquiv.refl _⟩, hResTy,
+            seval_intEqSubst_mk ty (fun a cA hRel => hMSpec a sEnv ρ cA hRel hS)
+              hEvL hEvR hEvEq hEvB⟩
+        | _ => cases h1
     | .liftTy delta tyTerm =>
       subst hTerm; unfold inferTerm at hInfer
       split at hInfer

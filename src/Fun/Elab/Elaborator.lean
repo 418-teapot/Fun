@@ -3,10 +3,10 @@ module
 public import Fun.Common.Error
 public import Fun.Syntax.Surface
 public import Fun.Core.Syntax
-import Fun.Core.Check
 import Fun.Elab.Builtin
 import Fun.Elab.Format
 import Fun.Elab.Lia
+import Fun.Elab.EqCongr
 
 namespace Fun.Elab
 
@@ -169,84 +169,6 @@ private def pushBoolPath (ctx : ElabCtx) (cCond : Term) (condVal : Val)
 private def falseElimProp (targetProp hFalse : Term) : Term :=
   Term.neverRec (shiftTerm 1 0 targetProp) (.falseElim hFalse)
 
-mutual
-  private def substTerm (depth : Nat) (rep : Term) : Term -> Term
-    | .space l => .space l
-    | .cap => .cap
-    | .intTy ty => .intTy ty
-    | .unitTy => .unitTy
-    | .unitLit => .unitLit
-    | .unitRec m s b =>
-      .unitRec (substTerm (depth + 1) rep m) (substTerm depth rep s)
-        (substTerm depth rep b)
-    | .boolTy => .boolTy
-    | .boolLit b => .boolLit b
-    | .boolRec m s t e =>
-      .boolRec (substTerm (depth + 1) rep m) (substTerm depth rep s)
-        (substTerm (depth + 1) rep t) (substTerm (depth + 1) rep e)
-    | .neverTy => .neverTy
-    | .neverRec m s =>
-      .neverRec (substTerm (depth + 1) rep m) (substTerm depth rep s)
-    | .trapAbort r c => .trapAbort r (substTerm depth rep c)
-    | .ann t ty => .ann (substTerm depth rep t) (substTerm depth rep ty)
-    | .capRef id => .capRef id
-    | .pi k m d c =>
-      .pi k m (substTerm depth rep d) (substTerm (depth + 1) rep c)
-    | .lam b => .lam (substTerm (depth + 1) rep b)
-    | .app f a => .app (substTerm depth rep f) (substTerm depth rep a)
-    | .var ix =>
-      if ix < depth then .var ix
-      else if ix == depth then shiftTerm depth 0 rep
-      else .var (ix - 1)
-    | .defRef id => .defRef id
-    | .letIn m ty v b =>
-      .letIn m (substTerm depth rep ty) (substTerm depth rep v)
-        (substTerm (depth + 1) rep b)
-    | .intLit v => .intLit v
-    | .primBin op ty l r =>
-      .primBin op ty (substTerm depth rep l) (substTerm depth rep r)
-    | .tupleTy fs => .tupleTy (substFields depth rep fs)
-    | .tupleLit es => .tupleLit (substList depth rep es)
-    | .tupleProj ix ar t => .tupleProj ix ar (substTerm depth rep t)
-    | .refineTy ty pred =>
-      .refineTy (substTerm depth rep ty) (substTerm (depth + 1) rep pred)
-    | .baseOf ty => .baseOf (substTerm depth rep ty)
-    | .refineMk v p =>
-      .refineMk (substTerm depth rep v) (substTerm depth rep p)
-    | .unrefine t => .unrefine (substTerm depth rep t)
-    | .proofOf t => .proofOf (substTerm depth rep t)
-    | .liftTy d ty => .liftTy d (substTerm depth rep ty)
-    | .lift v => .lift (substTerm depth rep v)
-    | .lower v => .lower (substTerm depth rep v)
-    | .prop => .prop
-    | .propTrue => .propTrue
-    | .propAnd l r =>
-      .propAnd (substTerm depth rep l) (substTerm (depth + 1) rep r)
-    | .predOf ty v =>
-      .predOf (substTerm depth rep ty) (substTerm depth rep v)
-    | .propAndIntro l r =>
-      .propAndIntro (substTerm depth rep l) (substTerm depth rep r)
-    | .propWeaken p tgt =>
-      .propWeaken (substTerm depth rep p) (substTerm depth rep tgt)
-    | .liaProof ty p tgt c =>
-      .liaProof ty (substTerm depth rep p) (substTerm depth rep tgt) c
-    | .isTrue c => .isTrue (substTerm depth rep c)
-    | .trueIntro => .trueIntro
-    | .falseElim p => .falseElim (substTerm depth rep p)
-    | .divUnchecked op ty l r nz noOv =>
-      .divUnchecked op ty (substTerm depth rep l) (substTerm depth rep r)
-        (substTerm depth rep nz) (substTerm depth rep noOv)
-
-  private def substFields (depth : Nat) (rep : Term) :
-      List Term -> List Term
-    | [] => []
-    | f :: fs => substTerm depth rep f :: substFields (depth + 1) rep fs
-
-  private def substList (depth : Nat) (rep : Term) : List Term -> List Term
-    | [] => []
-    | e :: es => substTerm depth rep e :: substList depth rep es
-end
-
 -- From `hP : isTrue cP`, prove `isTrue (if cP then true else cQ)`.
 private def mkOrIntroL (cP cQ hP : Term) : Term :=
   let orTerm := Term.boolRec .boolTy (.var 1) (.boolLit true) (shiftTerm 3 0 cQ)
@@ -332,6 +254,9 @@ mutual
       termHasDiv l || termHasDiv r
     | .unitRec m s b | .letIn _ m s b =>
       termHasDiv m || termHasDiv s || termHasDiv b
+    | .intEqSubst _ motive lhs rhs eqProof body =>
+      termHasDiv motive || termHasDiv lhs || termHasDiv rhs ||
+        termHasDiv eqProof || termHasDiv body
     | .boolRec m s t e =>
       termHasDiv m || termHasDiv s || termHasDiv t || termHasDiv e
     | .tupleTy fs | .tupleLit fs => termListHasDiv fs
@@ -397,108 +322,6 @@ private def collectLocalProps (ctx : ElabCtx) (loc : Loc)
       if skipDivHyps && valHasDiv 32 hyp.2 then .ok tail
       else .ok (hyp :: tail)
 
-private def elabCtxToCheckCtx (ctx : ElabCtx) : CheckCtx :=
-  { entries := ctx.locals.map fun b =>
-      { mult := b.mult, ty := b.ty, isCap := b.isCap }
-    env := ctx.locals.map fun b => b.val
-    lvl := ctx.lvl }
-
-private def ensureBaseTerm (prog : CProgram) (cctx : CheckCtx) (t : Term)
-    (expectedBase : Val) : Term :=
-  match inferTerm defaultFuel prog prog.defs.size .erased false cctx t with
-  | .ok actualTy =>
-    match conv defaultFuel prog cctx.tyEnv (.space 0) expectedBase actualTy with
-    | .ok true => t
-    | _ => .unrefine t
-  | .error _ => t
-
-mutual
-  private def fixQuotedTerm (prog : CProgram) (cctx : CheckCtx) :
-      Term -> Term
-    | .isTrue c => .isTrue (fixQuotedTerm prog cctx c)
-    | .propAnd l r =>
-      let l' := fixQuotedTerm prog cctx l
-      let r' := match eval defaultFuel prog cctx.env l' with
-        | .ok lVal => fixQuotedTerm prog (cctx.pushFresh .zero lVal false) r
-        | .error _ => r
-      .propAnd l' r'
-    | .primBin op ty l r =>
-      let l' := ensureBaseTerm prog cctx (fixQuotedTerm prog cctx l) (.intTy ty)
-      let r' := ensureBaseTerm prog cctx (fixQuotedTerm prog cctx r) (.intTy ty)
-      .primBin op ty l' r'
-    | .divUnchecked op ty l r nz noOv =>
-      let l' := ensureBaseTerm prog cctx (fixQuotedTerm prog cctx l) (.intTy ty)
-      let r' := ensureBaseTerm prog cctx (fixQuotedTerm prog cctx r) (.intTy ty)
-      .divUnchecked op ty l' r' nz noOv
-    | .predOf ty val =>
-      let ty' := fixQuotedTerm prog cctx ty
-      let val0 := fixQuotedTerm prog cctx val
-      let val' :=
-        match eval defaultFuel prog cctx.env ty' with
-        | .ok tyVal =>
-          match baseOfVal tyVal with
-          | .ok bTy => ensureBaseTerm prog cctx val0 bTy
-          | .error _ => val0
-        | .error _ => val0
-      .predOf ty' val'
-    | .boolRec m s t e =>
-      let s' := ensureBaseTerm prog cctx (fixQuotedTerm prog cctx s) .boolTy
-      let m' := fixQuotedTerm prog (cctx.pushFresh .many .boolTy false) m
-      let t' := fixQuotedTerm prog (cctx.pushFresh .zero .propTrue false) t
-      let e' := fixQuotedTerm prog (cctx.pushFresh .zero .propTrue false) e
-      .boolRec m' s' t' e'
-    | .app f a =>
-      .app (fixQuotedTerm prog cctx f) (fixQuotedTerm prog cctx a)
-    | .tupleProj ix ar t =>
-      .tupleProj ix ar (fixQuotedTerm prog cctx t)
-    | .unrefine t => .unrefine (fixQuotedTerm prog cctx t)
-    | .letIn m ty v b =>
-      let ty' := fixQuotedTerm prog cctx ty
-      let v' := fixQuotedTerm prog cctx v
-      let b' := match eval defaultFuel prog cctx.env ty',
-          eval defaultFuel prog cctx.env v' with
-        | .ok tyVal, .ok vVal =>
-          fixQuotedTerm prog (cctx.push m tyVal false vVal) b
-        | _, _ => b
-      .letIn m ty' v' b'
-    | .refineTy ty pred =>
-      let ty' := fixQuotedTerm prog cctx ty
-      let pred' := match eval defaultFuel prog cctx.env ty' with
-        | .ok tyVal =>
-          fixQuotedTerm prog (cctx.pushFresh .many tyVal false) pred
-        | .error _ => pred
-      .refineTy ty' pred'
-    | .tupleLit es => .tupleLit (fixQuotedList prog cctx es)
-    | .refineMk v p => .refineMk (fixQuotedTerm prog cctx v) p
-    | .liaProof ty p tgt c =>
-      .liaProof ty (fixQuotedTerm prog cctx p)
-        (fixQuotedTerm prog cctx tgt) c
-    | .propWeaken p tgt =>
-      .propWeaken (fixQuotedTerm prog cctx p) (fixQuotedTerm prog cctx tgt)
-    | .propAndIntro l r =>
-      .propAndIntro (fixQuotedTerm prog cctx l) (fixQuotedTerm prog cctx r)
-    | .ann t ty =>
-      .ann (fixQuotedTerm prog cctx t) (fixQuotedTerm prog cctx ty)
-    | t => t
-  termination_by t => (termSize t, (0 : Nat))
-  decreasing_by
-    all_goals
-      (try dsimp [termSize, termListSize] at *)
-      omega
-
-  private def fixQuotedList (prog : CProgram) (cctx : CheckCtx) :
-      List Term -> List Term
-    | [] => []
-    | e :: es =>
-      have _hPos : 0 < termSize e := termSize_pos e
-      fixQuotedTerm prog cctx e :: fixQuotedList prog cctx es
-  termination_by es => (termListSize es, (1 : Nat))
-  decreasing_by
-    all_goals
-      (try dsimp [termSize, termListSize] at *)
-      omega
-end
-
 private def quoteFixedPropRaw (ctx : ElabCtx) (loc : Loc) (v : Val) :
     Except FunError Term := do
   let t <- ctx.quoteVal loc ctx.lvl v
@@ -551,8 +374,8 @@ mutual
               let pred := neZeroVal ty rVal
               if pred matches .boolLit true then .trueIntro
               else
-                match findProofPropAux subDepth true ctx loc (.isTrue pred)
-                    pred with
+                match findProofPropAux subDepth true false ctx loc
+                    (.isTrue pred) pred with
                 | .ok p => p
                 | .error _ => nz
             | .error _ => nz
@@ -564,8 +387,8 @@ mutual
               let pred := divNoOvVal ty lVal rVal
               if pred matches .boolLit true then .trueIntro
               else
-                match findProofPropAux subDepth true ctx loc (.isTrue pred)
-                    pred with
+                match findProofPropAux subDepth true false ctx loc
+                    (.isTrue pred) pred with
                 | .ok p => p
                 | .error _ => noOv
             | _, _ => noOv
@@ -615,6 +438,14 @@ mutual
     | .liaProof ty p tgt c =>
       .liaProof ty (repairQuotedTerm depth ctx loc p)
         (repairQuotedTerm depth ctx loc tgt) c
+    | .intEqSubst ty motive lhs rhs eqProof body =>
+      .intEqSubst ty
+        (repairQuotedTerm depth (ctx.pushParam "" .many (.intTy ty) false)
+          loc motive)
+        (repairQuotedTerm depth ctx loc lhs)
+        (repairQuotedTerm depth ctx loc rhs)
+        (repairQuotedTerm depth ctx loc eqProof)
+        (repairQuotedTerm depth ctx loc body)
     | .propWeaken p tgt =>
       .propWeaken (repairQuotedTerm depth ctx loc p)
         (repairQuotedTerm depth ctx loc tgt)
@@ -625,7 +456,7 @@ mutual
       .ann (repairQuotedTerm depth ctx loc u)
         (repairQuotedTerm depth ctx loc ty)
     | u => u
-  termination_by (depth, (0 : Nat), 2 * termSize t)
+  termination_by (depth, (0 : Nat), (0 : Nat), 2 * termSize t)
   decreasing_by
     all_goals
       (try subst _hT)
@@ -640,7 +471,7 @@ mutual
       have _hPos : 0 < termSize e := termSize_pos e
       repairQuotedTerm depth ctx loc e ::
         repairQuotedList depth ctx loc rest
-  termination_by (depth, (0 : Nat), 2 * termListSize es + 1)
+  termination_by (depth, (0 : Nat), (0 : Nat), 2 * termListSize es + 1)
   decreasing_by
     all_goals
       (try subst _hL)
@@ -661,11 +492,11 @@ mutual
         let rawCombTy <- quoteFixedPropRaw ctx loc combTy
         let combTyTerm := repairQuotedTerm depth ctx loc rawCombTy
         .ok (some (.ann (.propAndIntro p rp) combTyTerm, combTy))
-  termination_by (depth, (1 : Nat), hyps.length)
+  termination_by (depth, (1 : Nat), (0 : Nat), hyps.length)
 
   private def findProofPropAux (depth : Nat) (skipDivHyps : Bool)
-      (ctx : ElabCtx) (loc : Loc) (targetProp errLabel : Val) :
-      Except FunError Term := do
+      (skipEqCongr : Bool) (ctx : ElabCtx) (loc : Loc)
+      (targetProp errLabel : Val) : Except FunError Term := do
     let rawTargetTerm <- quoteFixedPropRaw ctx loc targetProp
     let targetTerm :=
       if skipDivHyps then rawTargetTerm
@@ -685,6 +516,32 @@ mutual
       | none =>
         let hyps <- collectLocalProps ctx loc skipDivHyps ctx.locals 0
         let combOpt <- combinePropHypsAux depth ctx loc hyps
+        let tryFallback := fun () => do
+          match <- tryLiaProof ctx loc combOpt targetProp targetTerm with
+          | some t => .ok t
+          | none =>
+            match skipEqCongr with
+            | true => failErr ()
+            | false =>
+              let repairCb : ElabCtx -> Loc -> Term -> Term :=
+                if skipDivHyps then fun _ _ t => t
+                else repairQuotedTerm depth
+              if depth <= 3 then
+                match <- tryEqCongrProof ctx loc hyps combOpt targetTerm
+                    repairCb
+                    (fun ctx' loc' tProp eLbl =>
+                      findProofPropAux depth skipDivHyps true ctx' loc'
+                        tProp eLbl) with
+                | some t => .ok t
+                | none => failErr ()
+              else
+                match <- tryEqCongrProof ctx loc hyps combOpt targetTerm
+                    repairCb
+                    (fun ctx' loc' tProp eLbl =>
+                      findProofPropAux 3 skipDivHyps true ctx' loc'
+                        tProp eLbl) with
+                | some t => .ok t
+                | none => failErr ()
         let subsetOk <- match combOpt with
           | some (_, combTy) =>
             match clauseSubset defaultFuel ctx.prog ctx.tyEnv combTy
@@ -698,20 +555,19 @@ mutual
           | none => failErr ()
         else
           match depth with
-          | 0 =>
-            match <- tryLiaProof ctx loc combOpt targetProp targetTerm with
-            | some t => .ok t
-            | none => failErr ()
+          | 0 => tryFallback ()
           | depth' + 1 =>
             match targetProp with
             | .propAnd p qCl =>
-              match findProofPropAux depth' skipDivHyps ctx loc p p with
+              match findProofPropAux depth' skipDivHyps skipEqCongr ctx loc
+                  p p with
               | .ok hL =>
                 let lVal <- ctx.evalTerm loc hL
                 let qTy <- match applyClosure defaultFuel ctx.prog qCl lVal with
                   | .ok v => .ok v
                   | .error e => .error (FunError.elabError loc (toString e))
-                match findProofPropAux depth' skipDivHyps ctx loc qTy qTy with
+                match findProofPropAux depth' skipDivHyps skipEqCongr ctx loc
+                    qTy qTy with
                 | .ok hR => .ok (.ann (.propAndIntro hL hR) targetTerm)
                 | .error _ => failErr ()
               | .error _ => failErr ()
@@ -739,8 +595,8 @@ mutual
                     let orRes <-
                       if !termHasFreeVar 0 qElse then do
                         let cQ := substTerm 0 .trueIntro qElse
-                        match findProofPropAux depth' skipDivHyps ctx loc
-                            (.isTrue (.neu s)) (.neu s) with
+                        match findProofPropAux depth' skipDivHyps skipEqCongr
+                            ctx loc (.isTrue (.neu s)) (.neu s) with
                         | .ok hS => .ok (some (mkOrIntroL qScrut cQ hS))
                         | .error _ =>
                           let eVal <-
@@ -753,8 +609,8 @@ mutual
                           let motive := Term.isTrue (Term.boolRec .boolTy
                             (.var 0) (.boolLit true) qElseM)
                           let elseCtx := pushBoolPath ctx qScrut (.neu s) true
-                          match findProofPropAux depth' skipDivHyps elseCtx loc
-                              (.isTrue eVal) eVal with
+                          match findProofPropAux depth' skipDivHyps skipEqCongr
+                              elseCtx loc (.isTrue eVal) eVal with
                           | .ok hE =>
                             .ok (some (.boolRec motive qScrut .trueIntro hE))
                           | .error _ => .ok none
@@ -762,15 +618,11 @@ mutual
                         .ok none
                     match orRes with
                     | some t => .ok t
-                    | none =>
-                      match <- tryLiaProof ctx loc combOpt targetProp
-                          targetTerm with
-                      | some t => .ok t
-                      | none => failErr ()
+                    | none => tryFallback ()
                   else if isElseFalse then
                     let andRes <-
-                      match findProofPropAux depth' skipDivHyps ctx loc
-                          (.isTrue (.neu s)) (.neu s) with
+                      match findProofPropAux depth' skipDivHyps skipEqCongr
+                          ctx loc (.isTrue (.neu s)) (.neu s) with
                       | .ok hS =>
                         let qThenInCtx := substTerm 0 hS qThen
                         let thenCtx := pushBoolPath ctx qScrut (.neu s) false
@@ -779,8 +631,8 @@ mutual
                           | .ok v => .ok v
                           | .error e =>
                             .error (FunError.elabError loc (toString e))
-                        match findProofPropAux depth' skipDivHyps thenCtx loc
-                            (.isTrue tVal) tVal with
+                        match findProofPropAux depth' skipDivHyps skipEqCongr
+                            thenCtx loc (.isTrue tVal) tVal with
                         | .ok hT =>
                           let andTerm := Term.boolRec .boolTy (.var 1)
                             (shiftTerm 3 0 qThenInCtx) (.boolLit false)
@@ -795,11 +647,7 @@ mutual
                       | .error _ => .ok none
                     match andRes with
                     | some t => .ok t
-                    | none =>
-                      match <- tryLiaProof ctx loc combOpt targetProp
-                          targetTerm with
-                      | some t => .ok t
-                      | none => failErr ()
+                    | none => tryFallback ()
                   else
                     let ifRes <-
                       if !termHasFreeVar 0 qThen &&
@@ -818,11 +666,11 @@ mutual
                           | .ok v => .ok v
                           | .error e =>
                             .error (FunError.elabError loc (toString e))
-                        match findProofPropAux depth' skipDivHyps thenCtx loc
-                            (.isTrue tVal) tVal with
+                        match findProofPropAux depth' skipDivHyps skipEqCongr
+                            thenCtx loc (.isTrue tVal) tVal with
                         | .ok hT =>
-                          match findProofPropAux depth' skipDivHyps elseCtx loc
-                              (.isTrue eVal) eVal with
+                          match findProofPropAux depth' skipDivHyps skipEqCongr
+                              elseCtx loc (.isTrue eVal) eVal with
                           | .ok hE =>
                             .ok (some (.boolRec motive qScrut hT hE))
                           | .error _ => .ok none
@@ -831,25 +679,13 @@ mutual
                         .ok none
                     match ifRes with
                     | some t => .ok t
-                    | none =>
-                      match <- tryLiaProof ctx loc combOpt targetProp
-                          targetTerm with
-                      | some t => .ok t
-                      | none => failErr ()
-                | _ =>
-                  match <- tryLiaProof ctx loc combOpt targetProp targetTerm
-                  with
-                  | some t => .ok t
-                  | none => failErr ()
+                    | none => tryFallback ()
+                | _ => tryFallback ()
               else
-                match <- tryLiaProof ctx loc combOpt targetProp targetTerm with
-                | some t => .ok t
-                | none => failErr ()
-            | _ =>
-              match <- tryLiaProof ctx loc combOpt targetProp targetTerm with
-              | some t => .ok t
-              | none => failErr ()
-  termination_by (depth, (2 : Nat), (0 : Nat))
+                tryFallback ()
+            | _ => tryFallback ()
+  termination_by (depth, (2 : Nat),
+    (if skipEqCongr then (0 : Nat) else (1 : Nat)), (0 : Nat))
 end
 
 private def quoteFixedProp (ctx : ElabCtx) (loc : Loc) (v : Val) :
@@ -866,7 +702,7 @@ private def quoteFixedMotive (ctx : ElabCtx) (loc : Loc) (scrutTy v : Val) :
 
 private def findProofProp (ctx : ElabCtx) (loc : Loc)
     (targetProp errLabel : Val) : Except FunError Term :=
-  findProofPropAux defaultProofDepth false ctx loc targetProp errLabel
+  findProofPropAux defaultProofDepth false false ctx loc targetProp errLabel
 
 private def findProof (ctx : ElabCtx) (loc : Loc) (targetPred : Val) :
     Except FunError Term :=
@@ -1352,6 +1188,14 @@ mutual
     | .liaProof ty _ tgt c => do
       let (u, tgt') <- rewriteProjVar depth projIx arity tgt
       some (u, .liaProof ty .trueIntro tgt' c)
+    | .intEqSubst ty motive lhs rhs eqProof body => do
+      let (u1, motive') <- rewriteProjVar (depth + 1) projIx arity motive
+      let (u2, lhs') <- rewriteProjVar depth projIx arity lhs
+      let (u3, rhs') <- rewriteProjVar depth projIx arity rhs
+      let (u4, eqProof') <- rewriteProjVar depth projIx arity eqProof
+      let (u5, body') <- rewriteProjVar depth projIx arity body
+      some (u1 || u2 || u3 || u4 || u5,
+        .intEqSubst ty motive' lhs' rhs' eqProof' body')
     | .unitRec m s b => do
       let (u1, m') <- rewriteProjVar (depth + 1) projIx arity m
       let (u2, s') <- rewriteProjVar depth projIx arity s
@@ -1448,6 +1292,13 @@ private def repairPropTerm (ctx : ElabCtx) (loc : Loc) (term : Term) :
   | .liaProof _ _ tgt _ => do
     let tgt' <- repairPropTerm ctx loc tgt
     let tgtVal <- (ctx.evalTerm loc tgt').toOption
+    (findProofProp ctx loc tgtVal tgtVal).toOption
+  | .intEqSubst ty m l r _ _ => do
+    let m' <- repairPropTerm (ctx.pushParam "" .many (.intTy ty) false) loc m
+    let _ <- repairPropTerm ctx loc l
+    let r' <- repairPropTerm ctx loc r
+    let tgtTerm := substTerm 0 r' m'
+    let tgtVal <- (ctx.evalTerm loc tgtTerm).toOption
     (findProofProp ctx loc tgtVal tgtVal).toOption
   | .propWeaken _ tgt => do
     let tgt' <- repairPropTerm ctx loc tgt
