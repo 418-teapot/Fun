@@ -17,13 +17,9 @@ public structure SemEntry (prog : CProgram) : Type 3 where
   cval : CVal
   rel  : ty.toSemType.valRel cval sv
 
-public abbrev DefTable (prog : CProgram) : Type 3 :=
-  Nat → Option (SemEntry prog)
-
-@[expose] public def DefTableExtends {prog : CProgram}
-    (Δ1 Δ2 : DefTable prog) :
-    Prop :=
-  ∀ id e, Δ1 id = some e → Δ2 id = some e
+@[expose] public def semEnvVals {prog : CProgram}
+    (sEnv : List (SemEntry prog)) : List (Σ T : SemTy prog, SemVal T) :=
+  sEnv.map (fun e => ⟨e.ty, e.sv⟩)
 
 @[expose] public def updateAssign {prog : CProgram} (ρ : Nat → SemEntry prog)
     (lvl : Nat) (e : SemEntry prog) : Nat → SemEntry prog :=
@@ -427,7 +423,246 @@ public theorem BaseValEquiv.congr_of_base {prog : CProgram}
         (SemValEquiv.symm hA1B1 hVA1B1)
         (SemValEquiv.trans hBaseEq hA2B2 hBaseVal hVA2B2)⟩
 
-/-! ### `SEvalRaw`, `SEvalTupleTail`, `SEvalTupleElems`, `SEval` -/
+/-- Dependent semantic telescope for a recursive definition's parameters and
+    return type (in `Type 3`). -/
+public inductive RecTel (prog : CProgram) : Nat → TySort → Type 3 where
+  | nil (ret : SortedCode prog .s0) : RecTel prog 0 .s0
+  | pi {n : Nat} {sA sB : TySort} (A : SortedCode prog sA)
+      (rest : SemVal (SemTy.ofSorted A) → RecTel prog n sB) :
+      RecTel prog (n + 1) (TySort.piSort sA sB)
+
+@[expose] public def RecTel.toSortedCode {prog : CProgram} :
+    {n : Nat} → {s : TySort} → RecTel prog n s → SortedCode prog s
+  | _, _, .nil ret => ret
+  | _, _, .pi A rest => SortedCode.mkPi A (fun a => (rest a).toSortedCode)
+
+/-- Matches a canonical list of `(SemTy, SemVal)` pairs against a `RecTel`
+    and extracts the instantiated return `SortedCode prog .s0`. -/
+public inductive RecTelValMatch (prog : CProgram) :
+    {n : Nat} → {s : TySort} → RecTel prog n s →
+    List (Σ T : SemTy prog, SemVal T) → SortedCode prog .s0 → Prop where
+  | nil (ret : SortedCode prog .s0) :
+    RecTelValMatch prog (.nil ret) [] ret
+  | cons {n : Nat} {sA sB : TySort} {A : SortedCode prog sA}
+      {rest : SemVal (SemTy.ofSorted A) → RecTel prog n sB}
+      {vs : List (Σ T : SemTy prog, SemVal T)}
+      {a : SemVal (SemTy.ofSorted A)} {ret : SortedCode prog .s0} :
+      RecTelValMatch prog (rest a) vs ret →
+      RecTelValMatch prog (.pi A rest) (⟨SemTy.ofSorted A, a⟩ :: vs) ret
+
+/-- Multi-argument semantic application matching `CEval` closure steps. -/
+public inductive ApplySemList (prog : CProgram) :
+    (T : SemTy prog) → SemVal T → CVal → List (SemEntry prog) →
+    (TOut : SemTy prog) → SemVal TOut → CVal → Prop where
+  | nil {T : SemTy prog} (sv : SemVal T) (c : CVal) :
+    ApplySemList prog T sv c [] T sv c
+  | cons {sA sB : TySort} {A : SortedCode prog sA}
+      {B : SemVal (SemTy.ofSorted A) → SortedCode prog sB}
+      {Tf : SemTy prog} {f0 : SemVal Tf}
+      {f : SemVal (SemTy.ofSorted (SortedCode.mkPi A B))}
+      {cl : CClosure} {eA : SemEntry prog} {rest : List (SemEntry prog)}
+      {a : SemVal (SemTy.ofSorted A)} {cMid cOut : CVal}
+      {TOut : SemTy prog} {svOut : SemVal TOut} :
+      BaseValEquiv prog Tf (SemTy.ofSorted (SortedCode.mkPi A B)) f0 f →
+      SemTyEquiv eA.ty (SemTy.ofSorted A) →
+      SemValEquiv eA.ty (SemTy.ofSorted A) eA.sv a →
+      CEval prog (eA.cval :: cl.env) cl.body cMid →
+      ApplySemList prog (SemTy.ofSorted (B a)) (SortedCode.mkPi_app f a)
+        cMid rest TOut svOut cOut →
+      ApplySemList prog Tf f0 (.lam cl) (eA :: rest) TOut svOut cOut
+
+public theorem applySemList_valRel {prog : CProgram} :
+    ∀ {Tf : SemTy prog} {f0 : SemVal Tf} {cFn : CVal}
+      {sArgs : List (SemEntry prog)} {TOut : SemTy prog}
+      {svOut : SemVal TOut} {cOut : CVal},
+      Tf.toSemType.valRel cFn f0 →
+      ApplySemList prog Tf f0 cFn sArgs TOut svOut cOut →
+      TOut.toSemType.valRel cOut svOut
+  | _, _, _, [], _, _, _, hRel, .nil _ _ => hRel
+  | _, _, _, eA :: _, _, _, _, hRel,
+      .cons hBf hTa hVa hBody hRest => by
+    have hRelPi := hBf.valRel hRel
+    have hRelA := (SemValEquiv.valRelIff hTa hVa _).mp eA.rel
+    obtain ⟨_, hClEq⟩ | ⟨cl', hClEq, hCl⟩ :=
+      (SortedCode.mkPi_valRel _ _).mp hRelPi
+    · cases hClEq
+    · cases hClEq
+      obtain ⟨cMid', hEv', hRelMid⟩ := hCl _ _ hRelA
+      have hEq := CEval_det hBody hEv'
+      subst hEq
+      exact applySemList_valRel hRelMid hRest
+
+public theorem applySemList_sameVals {prog : CProgram} :
+    ∀ {cAcc1 cAcc2 : List CVal} {body : Term}
+      {Tf : SemTy prog} {f0 : SemVal Tf} {cFn1 cFn2 : CVal}
+      {sArgs1 sArgs2 : List (SemEntry prog)} {TOut : SemTy prog}
+      {svOut : SemVal TOut} {cOut1 : CVal},
+      CEval prog cAcc1 (wrapLams sArgs1.length body) cFn1 →
+      CEval prog cAcc2 (wrapLams sArgs2.length body) cFn2 →
+      Tf.toSemType.valRel cFn1 f0 →
+      Tf.toSemType.valRel cFn2 f0 →
+      ApplySemList prog Tf f0 cFn1 sArgs1 TOut svOut cOut1 →
+      semEnvVals sArgs2 = semEnvVals sArgs1 →
+      ∃ cOut2, ApplySemList prog Tf f0 cFn2 sArgs2 TOut svOut cOut2 ∧
+        TOut.toSemType.valRel cOut2 svOut
+  | _, _, _, _, _, _, cFn2, [], [], _, _, _, _, _, _, hRel2, .nil _ _, _ =>
+    ⟨cFn2, .nil _ _, hRel2⟩
+  | _, _, _, _, _, _, _, [], _ :: _, _, _, _, _, _, _, _, .nil _ _, hEq => by
+    simp [semEnvVals] at hEq
+  | _, _, _, _, _, _, _, _ :: _, [], _, _, _, _, _, _, _, .cons .., hEq => by
+    simp [semEnvVals] at hEq
+  | cAcc1, cAcc2, body, _, _, _, _, eA :: rest, eA' :: rest', _, _, _,
+      hWrap1, hWrap2, hRel1, hRel2,
+      .cons hBf hTa hVa hBody1 hRest, hEq => by
+    simp only [List.length_cons, wrapLams] at hWrap1 hWrap2
+    cases hWrap1
+    cases hWrap2
+    simp only [semEnvVals, List.map_cons, List.cons.injEq] at hEq
+    obtain ⟨hHeadEq, hTailEq⟩ := hEq
+    rcases eA with ⟨T1, sv1, c1, rel1⟩
+    rcases eA' with ⟨T2, sv2, c2, rel2⟩
+    dsimp only at hHeadEq
+    have hT12 : T2 = T1 := congrArg Sigma.fst hHeadEq
+    subst hT12
+    have hSv12 : sv2 = sv1 := eq_of_heq (Sigma.ext_iff.mp hHeadEq).2
+    subst hSv12
+    have hRelPi1 := hBf.valRel hRel1
+    have hRelA1 := (SemValEquiv.valRelIff hTa hVa c1).mp rel1
+    obtain ⟨_, hClEq1⟩ | ⟨cl1', hClEq1, hCl1⟩ :=
+      (SortedCode.mkPi_valRel _ _).mp hRelPi1
+    · cases hClEq1
+    · cases hClEq1
+      obtain ⟨cMid1', hEv1, hRelMid1⟩ := hCl1 _ c1 hRelA1
+      rw [CClosure.env_mk, CClosure.body_mk] at hBody1 hEv1
+      have hMidEq := CEval_det hBody1 hEv1
+      subst hMidEq
+      have hRelPi2 := hBf.valRel hRel2
+      have hRelA2 := (SemValEquiv.valRelIff hTa hVa c2).mp rel2
+      obtain ⟨_, hClEq2⟩ | ⟨cl2', hClEq2, hCl2⟩ :=
+        (SortedCode.mkPi_valRel _ _).mp hRelPi2
+      · cases hClEq2
+      · cases hClEq2
+        obtain ⟨cMid2, hEv2, hRelMid2⟩ := hCl2 _ c2 hRelA2
+        obtain ⟨cOut2, hApp2, hRelOut2⟩ := applySemList_sameVals
+          (cAcc1 := c1 :: cAcc1) (cAcc2 := c2 :: cAcc2) (body := body)
+          hBody1 (by simpa [CClosure.env_mk, CClosure.body_mk] using hEv2)
+          hRelMid1 hRelMid2 hRest hTailEq
+        exact ⟨cOut2, .cons hBf hTa hVa hEv2 hApp2, hRelOut2⟩
+
+public theorem applySemList_wrapLams_toCEval {prog : CProgram} :
+    ∀ {cAcc : List CVal} {k : Nat} {body : Term} {cFn : CVal}
+      {Tf : SemTy prog} {f0 : SemVal Tf} {sArgs : List (SemEntry prog)}
+      {TOut : SemTy prog} {svOut : SemVal TOut} {cOut : CVal},
+      sArgs.length = k →
+      CEval prog cAcc (wrapLams k body) cFn →
+      ApplySemList prog Tf f0 cFn sArgs TOut svOut cOut →
+      CEval prog (semEnvCvals sArgs.reverse ++ cAcc) body cOut
+  | cAcc, 0, body, _, _, _, [], _, _, _, _, hWrap, .nil _ _ => by
+    simpa [wrapLams, semEnvCvals] using hWrap
+  | _, _ + 1, _, _, _, _, [], _, _, _, _, _, .nil _ _ => by
+    simp at *
+  | _, 0, _, _, _, _, _ :: _, _, _, _, hLen, _, .cons .. => by
+    simp at hLen
+  | cAcc, k' + 1, body, _, _, _, eA :: rest, _, _, _, hLen, hWrap,
+      .cons _ _ _ hMid hRest => by
+    simp only [wrapLams] at hWrap
+    cases hWrap
+    rw [CClosure.env_mk, CClosure.body_mk] at hMid
+    have hBody' :=
+      applySemList_wrapLams_toCEval (by simpa using hLen) hMid hRest
+    simpa [semEnvCvals, List.reverse_cons, List.append_assoc] using hBody'
+
+/-- Semantic witness that a `recCall` argument tuple has an unsigned
+    measure strictly below `curMeasure`. -/
+@[expose] public def SelfRecSem.CallOk {prog : CProgram}
+    (mTy : IntType) (mTerm : Term) (curMeasure : Nat)
+    (vs : List (Σ T : SemTy prog, SemVal T)) : Prop :=
+  ∃ (sArgs : List (SemEntry prog)) (mBits : BitVec mTy.width.bits),
+    semEnvVals sArgs = vs ∧
+    mBits.toNat < curMeasure ∧
+    CEval prog (semEnvCvals sArgs.reverse) mTerm (.intLit ⟨mTy, mBits⟩)
+
+/-- Strong-induction semantic hypothesis for one verified recursive `CDef`. -/
+public structure SelfRecSem (prog : CProgram) : Type 3 where
+  defId      : Nat
+  d          : CDef
+  hDef       : prog.defs[defId]? = some d
+  hPure      : d.piKind = .pure
+  hUnfold    : d.unfold = false
+  hNotMain   : defId ≠ prog.mainId
+  mTy        : IntType
+  mTerm      : Term
+  hDec       : d.decreases = some (mTy, mTerm)
+  hUnsigned  : mTy.signed = false
+  curMeasure : Nat
+  piSort     : TySort
+  tel        : RecTel prog d.params.length piSort
+  callSv     : (vs : List (Σ T : SemTy prog, SemVal T)) →
+    (ret : SortedCode prog .s0) → RecTelValMatch prog tel vs ret →
+    SelfRecSem.CallOk mTy mTerm curMeasure vs →
+    SemVal (SemTy.ofSorted ret)
+  callCEval  : ∀ (sArgs : List (SemEntry prog))
+    (ret : SortedCode prog .s0)
+    (hMatch : RecTelValMatch prog tel (semEnvVals sArgs) ret)
+    (mBits : BitVec mTy.width.bits)
+    (hLt : mBits.toNat < curMeasure)
+    (hCEvM : CEval prog (semEnvCvals sArgs.reverse) mTerm
+      (.intLit ⟨mTy, mBits⟩)),
+    ∃ cRes,
+      CEval prog (semEnvCvals sArgs.reverse) d.body cRes ∧
+      (SemTy.ofSorted ret).toSemType.valRel cRes
+        (callSv (semEnvVals sArgs) ret hMatch
+          ⟨sArgs, mBits, rfl, hLt, hCEvM⟩)
+
+public theorem SelfRecSem.callSv_heq {prog : CProgram} (r : SelfRecSem prog)
+    {vs1 vs2 : List (Σ T : SemTy prog, SemVal T)}
+    {ret1 ret2 : SortedCode prog .s0}
+    (_h1 : RecTelValMatch prog r.tel vs1 ret1)
+    (_h2 : RecTelValMatch prog r.tel vs2 ret2)
+    (_hw1 : SelfRecSem.CallOk r.mTy r.mTerm r.curMeasure vs1)
+    (_hw2 : SelfRecSem.CallOk r.mTy r.mTerm r.curMeasure vs2)
+    (hVs : vs1 = vs2) (hRet : ret1 = ret2) :
+    HEq (r.callSv vs1 ret1 _h1 _hw1) (r.callSv vs2 ret2 _h2 _hw2) := by
+  subst hVs; subst hRet; rfl
+
+public structure DefTable (prog : CProgram) : Type 3 where
+  defs   : Nat → Option (SemEntry prog)
+  recHyp : Option (SelfRecSem prog) := none
+
+@[expose] public def DefTable.ofDefs {prog : CProgram}
+    (defs : Nat → Option (SemEntry prog)) : DefTable prog :=
+  { defs := defs, recHyp := none }
+
+@[expose] public def DefTable.withRec {prog : CProgram}
+    (Δ : DefTable prog) (r : SelfRecSem prog) : DefTable prog :=
+  { defs := Δ.defs, recHyp := some r }
+
+@[expose] public def DefTableExtends {prog : CProgram}
+    (Δ1 Δ2 : DefTable prog) : Prop :=
+  (∀ id e, Δ1.defs id = some e → Δ2.defs id = some e) ∧
+  (∀ r, Δ1.recHyp = some r →
+    Δ2.recHyp = some r ∨
+    (Δ2.recHyp = none ∧
+      ∃ e, Δ2.defs r.defId = some e ∧
+        CEval prog [] (wrapLams r.d.params.length r.d.body) e.cval ∧
+        ∀ (sArgs : List (SemEntry prog)) (ret : SortedCode prog .s0)
+          (hMatch : RecTelValMatch prog r.tel (semEnvVals sArgs) ret)
+          (mBits : BitVec r.mTy.width.bits) (cRes : CVal)
+          (hLt : mBits.toNat < r.curMeasure)
+          (hCEvM : CEval prog (semEnvCvals sArgs.reverse) r.mTerm
+            (.intLit ⟨r.mTy, mBits⟩)),
+          CEval prog (semEnvCvals sArgs.reverse) r.d.body cRes →
+          ApplySemList prog e.ty e.sv e.cval sArgs
+            (SemTy.ofSorted ret)
+            (r.callSv (semEnvVals sArgs) ret hMatch
+              ⟨sArgs, mBits, rfl, hLt, hCEvM⟩) cRes))
+
+public theorem DefTableExtends.withRec {prog : CProgram} {Δ : DefTable prog}
+    (hNone : Δ.recHyp = none) (r : SelfRecSem prog) :
+    DefTableExtends Δ (Δ.withRec r) :=
+  ⟨fun _ _ h => h, fun _ h => by simp [hNone] at h⟩
+
+/-! ### `SEvalRaw`, `SEvalList`, `SEvalTupleTail`, `SEvalTupleElems`, `SEval` -/
 
 public abbrev SemVal.ofPropCarrier {prog : CProgram} {p : SemProp}
     (a : (SemType.ofProp p).Carrier) :
@@ -710,9 +945,45 @@ mutual
         {e : SemEntry prog} :
         prog.defs[id]? = some d →
         d.piKind = .pure →
-        Δ id = some e →
+        Δ.defs id = some e →
         CEval prog [] (wrapLams d.params.length d.body) e.cval →
         SEvalRaw prog Δ sEnv (.defRef id) e.ty e.sv e.cval
+    | recCall {sEnv : List (SemEntry prog)} {defId : Nat}
+        {args : List Term} {decProof : Term} {r : SelfRecSem prog}
+        {sArgs : List (SemEntry prog)} {ret : SortedCode prog .s0}
+        {Tm : SemTy prog} {svm : SemVal Tm}
+        {mBits : BitVec r.mTy.width.bits} {cRes : CVal}
+        (hMatch : RecTelValMatch prog r.tel (semEnvVals sArgs) ret) :
+        Δ.recHyp = some r →
+        defId = r.defId →
+        args.length = r.d.params.length →
+        SEvalList prog Δ sEnv args sArgs →
+        SEvalRaw prog Δ sArgs.reverse r.mTerm Tm svm (.intLit ⟨r.mTy, mBits⟩) →
+        SemTyEquiv Tm (SemTy.int r.mTy) →
+        SemValEquiv Tm (SemTy.int r.mTy) svm (SemVal.mkInt mBits) →
+        mBits.toNat < r.curMeasure →
+        CEval prog (semEnvCvals sArgs.reverse) r.d.body cRes →
+        (hWit : SelfRecSem.CallOk r.mTy r.mTerm r.curMeasure
+          (semEnvVals sArgs)) →
+        (SemTy.ofSorted ret).toSemType.valRel cRes
+          (r.callSv (semEnvVals sArgs) ret hMatch hWit) →
+        SEvalRaw prog Δ sEnv (.recCall defId args decProof)
+          (SemTy.ofSorted ret) (r.callSv (semEnvVals sArgs) ret hMatch hWit)
+          cRes
+    | recCallDef {sEnv : List (SemEntry prog)} {defId : Nat}
+        {args : List Term} {decProof : Term} {d : CDef} {e : SemEntry prog}
+        {sArgs : List (SemEntry prog)} {TOut : SemTy prog}
+        {svOut : SemVal TOut} {cRes : CVal} :
+        prog.defs[defId]? = some d →
+        d.piKind = .pure →
+        Δ.defs defId = some e →
+        args.length = d.params.length →
+        CEval prog [] (wrapLams d.params.length d.body) e.cval →
+        SEvalList prog Δ sEnv args sArgs →
+        ApplySemList prog e.ty e.sv e.cval sArgs TOut svOut cRes →
+        CEval prog (semEnvCvals sArgs.reverse) d.body cRes →
+        TOut.toSemType.valRel cRes svOut →
+        SEvalRaw prog Δ sEnv (.recCall defId args decProof) TOut svOut cRes
     | pi {sEnv : List (SemEntry prog)} {sA sB : TySort} {m : Mult}
         {dom cod : Term}
         {A : SortedCode prog sA}
@@ -1073,6 +1344,18 @@ mutual
         SEvalRaw prog Δ sEnv t T sv c →
         SEvalRaw prog Δ sEnv (.ann t ty) T sv c
 
+  public inductive SEvalList (prog : CProgram) (Δ : DefTable prog) :
+      List (SemEntry prog) → List Term → List (SemEntry prog) → Prop where
+    | nil {sEnv : List (SemEntry prog)} : SEvalList prog Δ sEnv [] []
+    | cons {sEnv : List (SemEntry prog)} {a : Term} {as : List Term}
+        {T0 : SemTy prog} {sv0 : SemVal T0} {e : SemEntry prog}
+        {rest : List (SemEntry prog)} :
+        SEvalRaw prog Δ sEnv a T0 sv0 e.cval →
+        SemTyEquiv T0 e.ty →
+        SemValEquiv T0 e.ty sv0 e.sv →
+        SEvalList prog Δ sEnv as rest →
+        SEvalList prog Δ sEnv (a :: as) (e :: rest)
+
   public inductive SEvalTupleTail (prog : CProgram) (Δ : DefTable prog) :
       List (SemEntry prog) → (fs : List Term) → {T : TupleSem} →
       TupleTail0 prog fs.length T → (T.Carrier → SemProp) → Prop where
@@ -1214,7 +1497,8 @@ mutual
       exact .divUnchecked rfl rfl hZ hOv (evalCoreDivOp_eq_some op lv rv)
         hL.toCEval hR.toCEval
     | .tupleTy _ => exact .tupleTy _ _
-    | .tupleLit _ _ hElems _ => exact .tupleLit hElems.toCEvalList
+    | .tupleLit _ _ hElems _ =>
+      exact .tupleLit (SEvalTupleElems.toCEvalList hElems)
     | .tupleProj hLen _ _ hP _ hGet =>
       exact .tupleProj hP.toCEval hLen hGet
     | .refineTy hTy _ _ _ _ _ => exact .refineTy hTy.toCEval
@@ -1230,6 +1514,26 @@ mutual
     | .boolRecFalse _ _ _ hS _ hE _ _ =>
       exact .boolRecFalse hS.toCEval hE.toCEval
     | .ann hIn => exact .ann hIn.toCEval
+    | .recCall (r := r) (sArgs := sArgs) _ _ hId hLen hArgs
+        _ _ _ _ hCEv _ _ =>
+      subst hId
+      have hCEv' : CEval prog (semEnvCvals sArgs).reverse r.d.body c := by
+        simpa [semEnvCvals, List.map_reverse] using hCEv
+      exact .recCall r.hDef r.hPure hLen (SEvalList.toCEvalList hArgs) hCEv'
+    | .recCallDef (d := d) (sArgs := sArgs) hDef hPure _ hLen _ hArgs _
+        hBody _ =>
+      have hBody' : CEval prog (semEnvCvals sArgs).reverse d.body c := by
+        simpa [semEnvCvals, List.map_reverse] using hBody
+      exact .recCall hDef hPure hLen (SEvalList.toCEvalList hArgs) hBody'
+  termination_by structural h
+
+  public theorem SEvalList.toCEvalList {prog : CProgram} {Δ : DefTable prog}
+      {sEnv : List (SemEntry prog)} {es : List Term}
+      {sArgs : List (SemEntry prog)} (h : SEvalList prog Δ sEnv es sArgs) :
+      CEvalList prog (semEnvCvals sEnv) es (semEnvCvals sArgs) := by
+    match h with
+    | .nil => exact .nil
+    | .cons hA _ _ hRest => exact .cons hA.toCEval hRest.toCEvalList
   termination_by structural h
 
   public theorem SEvalTupleElems.toCEvalList {prog : CProgram}
@@ -1350,6 +1654,8 @@ mutual
     | .divUnchecked op ty l r nz noOv =>
       .divUnchecked op ty (renameTerm ρ l) (renameTerm ρ r)
         (renameTerm ρ nz) (renameTerm ρ noOv)
+    | .recCall defId args decProof =>
+      .recCall defId (renameList ρ args) (renameTerm ρ decProof)
 
   private def renameFields (ρ : Nat → Nat) : List Term → List Term
     | [] => []
@@ -1423,6 +1729,8 @@ mutual
     | .falseElim p => by simp [renameTerm, shiftTerm, renameTerm_shiftRen]
     | .divUnchecked _ _ l r nz noOv => by
       simp [renameTerm, shiftTerm, renameTerm_shiftRen]
+    | .recCall _ args decProof => by
+      simp [renameTerm, shiftTerm, renameList_shiftRen, renameTerm_shiftRen]
 
   private theorem renameFields_shiftRen (delta cutoff : Nat) :
       ∀ fs : List Term,
@@ -1455,8 +1763,9 @@ mutual
     | .lower _ | .propAnd _ _ | .predOf _ _ | .propAndIntro _ _
     | .propWeaken _ _ | .liaProof _ _ _ _ | .intEqSubst _ _ _ _ _ _
     | .isTrue _ | .falseElim _
-    | .divUnchecked _ _ _ _ _ _ => by
-      simp [renameTerm, liftRen_comp, renameTerm_comp]
+    | .divUnchecked _ _ _ _ _ _
+    | .recCall _ _ _ => by
+      simp [renameTerm, liftRen_comp, renameTerm_comp, renameList_comp]
     | .tupleTy _ => by simp [renameTerm, renameFields_comp]
     | .tupleLit _ => by simp [renameTerm, renameList_comp]
 
@@ -1472,6 +1781,38 @@ mutual
         renameList ρ2 (renameList ρ1 es) = renameList (ρ2 ∘ ρ1) es
     | [] => rfl
     | _ :: _ => by simp [renameList, renameTerm_comp, renameList_comp]
+end
+
+private theorem liftRen_id : liftRen id = id := by
+  funext x
+  cases x <;> rfl
+
+mutual
+  private theorem renameTerm_id : ∀ t : Term, renameTerm id t = t
+    | .space _ | .cap | .intTy _ | .unitTy | .unitLit | .boolTy | .boolLit _
+    | .neverTy | .capRef _ | .defRef _ | .intLit _ | .prop | .propTrue
+    | .trueIntro | .var _ => rfl
+    | .unitRec _ _ _ | .boolRec _ _ _ _ | .neverRec _ _ | .trapAbort _ _
+    | .ann _ _ | .pi _ _ _ _ | .lam _ | .app _ _ | .letIn _ _ _ _
+    | .primBin _ _ _ _ | .tupleProj _ _ _ | .refineTy _ _ | .baseOf _
+    | .refineMk _ _ | .unrefine _ | .proofOf _ | .liftTy _ _ | .lift _
+    | .lower _ | .propAnd _ _ | .predOf _ _ | .propAndIntro _ _
+    | .propWeaken _ _ | .liaProof _ _ _ _ | .intEqSubst _ _ _ _ _ _
+    | .isTrue _ | .falseElim _
+    | .divUnchecked _ _ _ _ _ _
+    | .recCall _ _ _ => by
+      simp [renameTerm, liftRen_id, renameTerm_id, renameList_id]
+    | .tupleTy _ => by simp [renameTerm, renameFields_id]
+    | .tupleLit _ => by simp [renameTerm, renameList_id]
+
+  private theorem renameFields_id : ∀ fs : List Term, renameFields id fs = fs
+    | [] => rfl
+    | _ :: _ =>
+      by simp [renameFields, liftRen_id, renameTerm_id, renameFields_id]
+
+  private theorem renameList_id : ∀ es : List Term, renameList id es = es
+    | [] => rfl
+    | _ :: _ => by simp [renameList, renameTerm_id, renameList_id]
 end
 
 private def EnvRen {prog : CProgram} (ρ : Nat → Nat)
@@ -1514,6 +1855,29 @@ private theorem EnvRen.shift {prog : CProgram}
     EnvRen (shiftRen sEnvMid.length sEnv1.length)
       (sEnv1 ++ sEnv2) (sEnv1 ++ sEnvMid ++ sEnv2) :=
   fun _ _ hx => ⟨_, SEvalRaw.shift_mono_var hx, rfl, HEq.rfl⟩
+
+private theorem EnvRen.of_semEnvVals_eq {prog : CProgram}
+    {s1 s2 : List (SemEntry prog)} (h : semEnvVals s1 = semEnvVals s2) :
+    EnvRen id s1.reverse s2.reverse := by
+  intro ix e hGet
+  have hRev : semEnvVals s1.reverse = semEnvVals s2.reverse := by
+    simp only [semEnvVals, List.map_reverse] at h ⊢
+    exact congrArg List.reverse h
+  have hGet1 : (semEnvVals s1.reverse)[ix]? = some ⟨e.ty, e.sv⟩ := by
+    simp only [semEnvVals, List.getElem?_map, hGet]
+    rfl
+  rw [hRev] at hGet1
+  simp only [semEnvVals, List.getElem?_map, Option.map_eq_some_iff] at hGet1
+  obtain ⟨e', hGet2, hEq⟩ := hGet1
+  exact ⟨e', hGet2, congrArg Sigma.fst hEq, (Sigma.ext_iff.mp hEq).2⟩
+
+private theorem SEvalList.length_eq {prog : CProgram} {Δ : DefTable prog}
+    {sEnv : List (SemEntry prog)} {es : List Term}
+    {sArgs : List (SemEntry prog)} (h : SEvalList prog Δ sEnv es sArgs) :
+    sArgs.length = es.length := by
+  match h with
+  | .nil => rfl
+  | .cons _ _ _ hRest => simp [hRest.length_eq]
 
 private theorem mkTupleFull_heq {prog : CProgram} {n1 n2 : Nat} (hN : n1 = n2)
     {T : TupleSem} {vT1 : TupleTail0 prog (n1 + 2) T}
@@ -1967,6 +2331,8 @@ mutual
         exact SemProp.trueRel _
       | @SEvalRaw.var _ _ _ _ e _ => exact e.rel
       | @SEvalRaw.defRef _ _ _ _ _ e _ _ _ _ => exact e.rel
+      | .recCall _ _ _ _ _ _ _ _ _ _ _ hRel => exact hRel
+      | .recCallDef _ _ _ _ _ _ _ _ hRel => exact hRel
       | @SEvalRaw.pi _ _ _ sA sB _ _ _ A B _ _ _ _ _ _ _ _ _ _ _ _ =>
         cases sB with
         | prop => exact ⟨.pi _ _ _, fun h => by cases h⟩
@@ -3025,6 +3391,77 @@ mutual
         obtain ⟨c', ⟨T', sv', hRIn', hT', hV'⟩, hRel'⟩ :=
           (SEvalRaw.toRel_and_rename hIn).2 ρ sEnv' hEnv
         exact ⟨c', ⟨T', sv', .ann hRIn', hT', hV'⟩, hRel'⟩
+      | @SEvalRaw.recCall _ _ _ defId args decProof r sArgs ret Tm svm mBits
+          cRes hMatch hRec hId hLen hArgs hM hTm hVm hLt hCEv hWit hRel =>
+        obtain ⟨sArgs', hArgs', hVals⟩ := hArgs.rename ρ sEnv' hEnv
+        have hEnvRev : EnvRen id sArgs.reverse sArgs'.reverse :=
+          EnvRen.of_semEnvVals_eq hVals.symm
+        obtain ⟨cM', ⟨Tm', svm', hM', hTm', hVm'⟩, hRelM'⟩ :=
+          (SEvalRaw.toRel_and_rename hM).2 id sArgs'.reverse hEnvRev
+        rw [renameTerm_id] at hM'
+        have hCMRel : (SemTy.int r.mTy).toSemType.valRel cM'
+            (SemVal.mkInt mBits) :=
+          (SemValEquiv.valRelIff hTm hVm cM').mp hRelM'
+        have hCMEq : cM' = .intLit ⟨r.mTy, mBits⟩ := hCMRel
+        subst hCMEq
+        have hMatch' : RecTelValMatch prog r.tel (semEnvVals sArgs') ret := by
+          rw [hVals]; exact hMatch
+        obtain ⟨cRes', hCEv', hRel'⟩ :=
+          r.callCEval sArgs' ret hMatch' mBits hLt hM'.toCEval
+        have hWit' : SelfRecSem.CallOk r.mTy r.mTerm r.curMeasure
+            (semEnvVals sArgs') :=
+          ⟨sArgs', mBits, rfl, hLt, hM'.toCEval⟩
+        have hSvEq : r.callSv (semEnvVals sArgs') ret hMatch' hWit' =
+            r.callSv (semEnvVals sArgs) ret hMatch hWit :=
+          eq_of_heq (r.callSv_heq hMatch' hMatch hWit' hWit hVals rfl)
+        rw [hSvEq] at hRel'
+        have hRaw' := SEvalRaw.recCall (decProof := renameTerm ρ decProof)
+          hMatch' hRec hId (by simpa [renameList_length] using hLen) hArgs' hM'
+          (SemTyEquiv.trans hTm' hTm)
+          (SemValEquiv.trans hTm' hTm hVm' hVm)
+          hLt hCEv' hWit' (by rw [hSvEq]; exact hRel')
+        rw [hSvEq] at hRaw'
+        exact ⟨cRes', SEval.ofRaw (by simpa [renameTerm] using hRaw'), hRel'⟩
+      | @SEvalRaw.recCallDef _ _ _ defId args decProof d e sArgs TOut svOut
+          cRes hDef hPure hDelta hLen hBodyE hArgs hAppList hBody _ =>
+        obtain ⟨sArgs', hArgs', hVals⟩ := hArgs.rename ρ sEnv' hEnv
+        have hLen1 : sArgs.length = d.params.length := by
+          have hS1 := hArgs.length_eq; omega
+        have hLen2 : sArgs'.length = d.params.length := by
+          have hS2 := hArgs'.length_eq; rw [renameList_length] at hS2; omega
+        obtain ⟨cRes', hAppList', hRel'⟩ :=
+          applySemList_sameVals (by simpa [hLen1] using hBodyE)
+            (by simpa [hLen2] using hBodyE) e.rel e.rel hAppList hVals
+        have hBody' : CEval prog (semEnvCvals sArgs'.reverse) d.body cRes' := by
+          simpa [semEnvCvals] using
+            applySemList_wrapLams_toCEval hLen2 hBodyE hAppList'
+        exact ⟨cRes', SEval.ofRaw (.recCallDef hDef hPure hDelta
+          (by simpa [renameList_length] using hLen) hBodyE hArgs'
+          hAppList' hBody' hRel'), hRel'⟩
+  termination_by structural h
+
+  private theorem SEvalList.rename {prog : CProgram} {Δ : DefTable prog}
+      {sEnv : List (SemEntry prog)} {es : List Term}
+      {sArgs : List (SemEntry prog)} (h : SEvalList prog Δ sEnv es sArgs) :
+      ∀ (ρ : Nat → Nat) (sEnv' : List (SemEntry prog)),
+        EnvRen ρ sEnv sEnv' →
+        ∃ sArgs',
+          SEvalList prog Δ sEnv' (renameList ρ es) sArgs' ∧
+          semEnvVals sArgs' = semEnvVals sArgs := by
+    intro ρ sEnv' hEnv
+    match h with
+    | .nil => exact ⟨[], .nil, rfl⟩
+    | .cons hA hTa hVa hRest =>
+      obtain ⟨cA', ⟨Ta', sva', hRA', hTa', hVa'⟩, hRel'⟩ :=
+        (SEvalRaw.toRel_and_rename hA).2 ρ sEnv' hEnv
+      have hTa'' := SemTyEquiv.trans hTa' hTa
+      have hVa'' := SemValEquiv.trans hTa' hTa hVa' hVa
+      have hRelA := (SemValEquiv.valRelIff hTa hVa _).mp hRel'
+      obtain ⟨sRest', hRest', hValsRest⟩ := hRest.rename ρ sEnv' hEnv
+      rename_i e _
+      let e' : SemEntry prog := ⟨e.ty, e.sv, cA', hRelA⟩
+      exact ⟨e' :: sRest', .cons hRA' hTa'' hVa'' hRest',
+        by simpa [semEnvVals, e'] using hValsRest⟩
   termination_by structural h
 end
 
@@ -3134,7 +3571,19 @@ mutual
         hTeq hVeq (hB.mono hExt) hTb hVb
     | .var hGet => exact .var hGet
     | .defRef hDef hPure hDelta hBody =>
-      exact .defRef hDef hPure (hExt _ _ hDelta) hBody
+      exact .defRef hDef hPure (hExt.1 _ _ hDelta) hBody
+    | .recCall (r := r) hMatch hRec hId hLen hArgs hM hTm hVm hLt hCEv hWit
+        hRel =>
+      rcases hExt.2 _ hRec with hRec2 | ⟨_, e, hDelta2, hBodyE, hAppList⟩
+      · exact .recCall hMatch hRec2 hId hLen (hArgs.mono hExt) (hM.mono hExt)
+          hTm hVm hLt hCEv hWit hRel
+      · subst hId
+        exact .recCallDef r.hDef r.hPure hDelta2 hLen hBodyE
+          (hArgs.mono hExt)
+          (hAppList _ _ hMatch _ _ hLt hM.toCEval hCEv) hCEv hRel
+    | .recCallDef hDef hPure hDelta hLen hBodyE hArgs hAppList hBody hRel =>
+      exact .recCallDef hDef hPure (hExt.1 _ _ hDelta) hLen hBodyE
+        (hArgs.mono hExt) hAppList hBody hRel
     | .pi hDom hTd hVd hCod hTc hVc =>
       exact .pi (hDom.mono hExt) hTd hVd
         (fun a cA hRel => (hCod a cA hRel).mono hExt) hTc hVc
@@ -3205,6 +3654,17 @@ mutual
     | .cons hE hTe hVe hRest =>
       exact .cons (hE.mono hExt) hTe hVe (hRest.mono hExt)
   termination_by structural h
+
+  public theorem SEvalList.mono {prog : CProgram} {Δ1 Δ2 : DefTable prog}
+      (hExt : DefTableExtends Δ1 Δ2) {sEnv : List (SemEntry prog)}
+      {es : List Term} {sArgs : List (SemEntry prog)}
+      (h : SEvalList prog Δ1 sEnv es sArgs) :
+      SEvalList prog Δ2 sEnv es sArgs := by
+    match h with
+    | .nil => exact .nil
+    | .cons hA hTa hVa hRest =>
+      exact .cons (hA.mono hExt) hTa hVa (hRest.mono hExt)
+  termination_by structural h
 end
 
 public theorem SEval.mono {prog : CProgram} {Δ1 Δ2 : DefTable prog}
@@ -3217,18 +3677,22 @@ public theorem SEval.mono {prog : CProgram} {Δ1 Δ2 : DefTable prog}
 
 @[expose] public def DefTableValid (prog : CProgram) (Δ : DefTable prog) :
     Prop :=
-  ∀ id e, Δ id = some e →
+  (∀ id e, Δ.defs id = some e →
     ∃ d, prog.defs[id]? = some d ∧ d.piKind = .pure ∧
       SEval prog Δ [] (wrapLams d.params.length d.body) e.ty e.sv e.cval ∧
       ∃ (s : TySort) (tySv : SemVal (SemTy.sortTy s)) (cTy : CVal),
         SEval prog Δ [] (buildDefPi d.piKind d.params d.retTy)
           (SemTy.sortTy s) tySv cTy ∧
-        SemTyEquiv (SemTy.ofSorted (SortedCode.unpack s tySv)) e.ty
+        SemTyEquiv (SemTy.ofSorted (SortedCode.unpack s tySv)) e.ty) ∧
+  (∀ r, Δ.recHyp = some r →
+    Δ.defs r.defId = none ∧
+    ∃ cTy, SEval prog Δ [] (buildDefPi .pure r.d.params r.d.retTy)
+      (SemTy.sortTy r.piSort) r.tel.toSortedCode.pack cTy)
 
 @[expose] public def DefTableCovers (prog : CProgram) (bound : Nat)
     (Δ : DefTable prog) : Prop :=
   ∀ id, id < bound → ∀ d, prog.defs[id]? = some d → d.piKind = .pure →
-    ∃ e, Δ id = some e
+    ∃ e, Δ.defs id = some e
 
 /-! ## Semantic Evaluation for `Val` and `Neutral` -/
 
@@ -3542,9 +4006,29 @@ mutual
         {e : SemEntry prog} :
         prog.defs[id]? = some d →
         d.piKind = .pure →
-        Δ id = some e →
+        Δ.defs id = some e →
         CEval prog [] (wrapLams d.params.length d.body) e.cval →
         EvalNeuSem prog Δ lvl ρ (.defRef id) e.ty e.sv e.cval
+    | recApp {lvl : Nat} {ρ : Nat → SemEntry prog} {r : SelfRecSem prog}
+        {n : Neutral} {args : List Val} {sArgs : List (SemEntry prog)}
+        {ret : SortedCode prog .s0} {Tm : SemTy prog} {svm : SemVal Tm}
+        {mBits : BitVec r.mTy.width.bits} {cRes : CVal}
+        (hMatch : RecTelValMatch prog r.tel (semEnvVals sArgs) ret) :
+        n = args.foldl Neutral.app (.defRef r.defId) →
+        Δ.recHyp = some r →
+        args.length = r.d.params.length →
+        EvalValListSem prog Δ lvl ρ args sArgs →
+        SEvalRaw prog Δ sArgs.reverse r.mTerm Tm svm (.intLit ⟨r.mTy, mBits⟩) →
+        SemTyEquiv Tm (SemTy.int r.mTy) →
+        SemValEquiv Tm (SemTy.int r.mTy) svm (SemVal.mkInt mBits) →
+        mBits.toNat < r.curMeasure →
+        CEval prog (semEnvCvals sArgs.reverse) r.d.body cRes →
+        (hWit : SelfRecSem.CallOk r.mTy r.mTerm r.curMeasure
+          (semEnvVals sArgs)) →
+        (SemTy.ofSorted ret).toSemType.valRel cRes
+          (r.callSv (semEnvVals sArgs) ret hMatch hWit) →
+        EvalNeuSem prog Δ lvl ρ n (SemTy.ofSorted ret)
+          (r.callSv (semEnvVals sArgs) ret hMatch hWit) cRes
     | app {lvl : Nat} {ρ : Nat → SemEntry prog} {sA sB : TySort}
         {A : SortedCode prog sA}
         {B : SemVal (SemTy.ofSorted A) → SortedCode prog sB}
@@ -3868,6 +4352,174 @@ public theorem EvalTySem.cast {prog : CProgram} {Δ : DefTable prog}
     | code _ => exact False.elim hEq
     | space2 => exact .space2
 
+public theorem foldl_app_head_or_app :
+    ∀ (args : List Val) (h : Neutral),
+      args.foldl Neutral.app h = h ∨
+      ∃ f a, args.foldl Neutral.app h = .app f a
+  | [], _ => Or.inl rfl
+  | a :: as, h => by
+    rcases foldl_app_head_or_app as (.app h a) with hEq | hApp
+    · exact Or.inr ⟨h, a, hEq⟩
+    · exact Or.inr hApp
+
+public theorem foldl_app_head_ne {n : Neutral} {args : List Val} {id : Nat}
+    (hEq : n = args.foldl Neutral.app (.defRef id))
+    (hNot : ∀ f a, n ≠ .app f a) (hNotDef : n ≠ .defRef id) : False := by
+  rcases foldl_app_head_or_app args (.defRef id) with h0 | ⟨f, a, h0⟩
+  · exact hNotDef (hEq.trans h0)
+  · exact hNot f a (hEq.trans h0)
+
+private theorem evalNeu_foldl_app_wrapLams {prog : CProgram} {γ : Nat → CVal} :
+    ∀ {n : Neutral} {remArgs : List Val} {remCArgs accCEnv : List CVal}
+      {body : Term} {cOut cFn : CVal},
+      (match remCArgs with
+        | [] => cFn = cOut
+        | _ :: rest => cFn = .lam ⟨accCEnv, wrapLams rest.length body⟩) →
+      EvalNeu prog γ n cFn →
+      EvalValList prog γ remArgs remCArgs →
+      CEval prog (remCArgs.reverse ++ accCEnv) body cOut →
+      EvalNeu prog γ (remArgs.foldl Neutral.app n) cOut
+  | n, [], _, _, _, _, cFn, hCFn, hNeu, .nil, _ => by
+    simp only at hCFn
+    subst hCFn
+    exact hNeu
+  | n, a :: as, remCArgs, accCEnv, body, cOut, cFn, hCFn, hNeu, hArgs,
+      hBody => by
+    cases hArgs with
+    | @cons _ _ ca cas ha hRest =>
+      simp only at hCFn
+      subst hCFn
+      have hBody' :
+          CEval prog (cas.reverse ++ (ca :: accCEnv)) body cOut := by
+        simpa [List.reverse_cons, List.append_assoc] using hBody
+      cases cas with
+      | nil =>
+        simp only [List.reverse_nil, List.nil_append] at hBody' ⊢
+        let cl0 : CClosure := ⟨accCEnv, wrapLams 0 body⟩
+        have hCEv0 : CEval prog (ca :: cl0.env) cl0.body cOut := by
+          simpa [cl0, CClosure.env_mk, CClosure.body_mk, wrapLams] using hBody'
+        have hApp : EvalNeu prog γ (.app n a) cOut :=
+          @EvalNeu.app prog γ n a cl0 ca cOut hNeu ha hCEv0
+        exact evalNeu_foldl_app_wrapLams (n := .app n a) rfl hApp hRest hBody'
+      | cons cb cas' =>
+        let cl1 : CClosure := ⟨accCEnv, wrapLams (cb :: cas').length body⟩
+        have hLam :
+            CEval prog (ca :: cl1.env) cl1.body
+              (.lam ⟨ca :: accCEnv, wrapLams cas'.length body⟩) := by
+          simpa [cl1, CClosure.env_mk, CClosure.body_mk, wrapLams] using
+            CEval.lam (prog := prog) (ca :: accCEnv) (wrapLams cas'.length body)
+        have hApp : EvalNeu prog γ (.app n a)
+            (.lam ⟨ca :: accCEnv, wrapLams cas'.length body⟩) :=
+          @EvalNeu.app prog γ n a cl1 ca
+            (.lam ⟨ca :: accCEnv, wrapLams cas'.length body⟩)
+            hNeu ha hLam
+        exact evalNeu_foldl_app_wrapLams (n := .app n a) rfl hApp hRest hBody'
+
+private theorem evalNeuSem_applySemList {prog : CProgram} {Δ : DefTable prog}
+    {lvl : Nat} {ρ : Nat → SemEntry prog} :
+    ∀ {n : Neutral} {argVals : List Val} {sArgs : List (SemEntry prog)}
+      {Tf : SemTy prog} {f0 : SemVal Tf} {cFn : CVal}
+      {TOut : SemTy prog} {svOut : SemVal TOut} {cOut : CVal},
+      EvalNeuSem prog Δ lvl ρ n Tf f0 cFn →
+      EvalValListSem prog Δ lvl ρ argVals sArgs →
+      ApplySemList prog Tf f0 cFn sArgs TOut svOut cOut →
+      EvalNeuSem prog Δ lvl ρ (argVals.foldl Neutral.app n) TOut svOut cOut
+  | _, [], [], _, _, _, _, _, _, hNeu, .nil, .nil _ _ => hNeu
+  | n, a :: _, _ :: _, _, _, _, _, _, _, hNeu,
+      .cons hHead hT hV _ hTail,
+      .cons hBf hTa hVa hBody hRest =>
+    evalNeuSem_applySemList (n := n.app a)
+      (.app hNeu hBf hHead (SemTyEquiv.trans hT hTa)
+        (SemValEquiv.trans hT hTa hV hVa) hBody)
+      hTail hRest
+
+private theorem applyArgVals_neu_foldl {fuel : Nat} {prog : CProgram} :
+    ∀ {n : Neutral} {args : List Val} {vOut : Val},
+      stripUnrefineNeu n = n →
+      applyArgVals fuel prog (.neu n) args = .ok vOut →
+      vOut = .neu (args.foldl Neutral.app n)
+  | n, [], _, _, hApp => by
+    unfold applyArgVals at hApp
+    simp only [Except.ok.injEq] at hApp
+    exact hApp.symm
+  | n, a :: as, vOut, hStrip, hApp => by
+    unfold applyArgVals at hApp
+    have hStep :
+        applyVal fuel prog (.neu n) a = .ok (.neu (.app n a)) := by
+      unfold applyVal
+      simp [unrefineForConv, hStrip]
+    rw [hStep] at hApp
+    exact applyArgVals_neu_foldl (n := .app n a) rfl hApp
+
+private theorem applyArgVals_applySemList_sound_sem {fuel : Nat}
+    {prog : CProgram} {Δ : DefTable prog} {lvl : Nat}
+    {ρ : Nat → SemEntry prog} :
+    ∀ {n : Neutral} {argVals : List Val} {sArgs : List (SemEntry prog)}
+      {Tf : SemTy prog} {f0 : SemVal Tf} {cFn : CVal}
+      {TOut : SemTy prog} {svOut : SemVal TOut} {cOut : CVal} {vOut : Val},
+      stripUnrefineNeu n = n →
+      EvalNeuSem prog Δ lvl ρ n Tf f0 cFn →
+      EvalValListSem prog Δ lvl ρ argVals sArgs →
+      ApplySemList prog Tf f0 cFn sArgs TOut svOut cOut →
+      applyArgVals fuel prog (.neu n) argVals = .ok vOut →
+      EvalValSem prog Δ lvl ρ vOut TOut svOut cOut
+  | n, [], [], _, _, _, _, _, _, vOut, _, hNeu, .nil, .nil _ _, hApp => by
+    unfold applyArgVals at hApp
+    simp only [Except.ok.injEq] at hApp
+    subst hApp
+    exact EvalValSem.ofRaw (.neu hNeu)
+  | n, a :: as, eA :: rest, _, _, _, _, _, _, vOut, hStrip, hNeu,
+      .cons hHead hT hV _ hTail,
+      .cons hBf hTa hVa hBody hRest, hApp => by
+    unfold applyArgVals at hApp
+    have hStep :
+        applyVal fuel prog (.neu n) a = .ok (.neu (.app n a)) := by
+      unfold applyVal
+      simp [unrefineForConv, hStrip]
+    rw [hStep] at hApp
+    exact applyArgVals_applySemList_sound_sem (n := .app n a) rfl
+      (.app hNeu hBf hHead (SemTyEquiv.trans hT hTa)
+        (SemValEquiv.trans hT hTa hV hVa) hBody)
+      hTail hRest hApp
+
+private theorem list_sizeOf_pos {α : Type _} [SizeOf α] (xs : List α) :
+    1 ≤ sizeOf xs := by
+  cases xs <;> simp +arith
+
+private theorem neutral_sizeOf_pos (n : Neutral) : 1 ≤ sizeOf n := by
+  cases n <;> simp +arith
+
+private theorem sizeOf_foldl_app_eq (args : List Val) :
+    ∀ (init : Neutral),
+      sizeOf (args.foldl Neutral.app init) =
+        sizeOf init + (sizeOf args - 1) := by
+  induction args with
+  | nil => intro init; simp +arith
+  | cons a as ih =>
+    intro init
+    have hPos := list_sizeOf_pos as
+    rw [List.foldl_cons, ih (.app init a)]
+    simp +arith
+    omega
+
+public theorem sizeOf_foldl_app_gt_list (args : List Val) (init : Neutral) :
+    sizeOf args - 1 < sizeOf (args.foldl Neutral.app init) := by
+  rw [sizeOf_foldl_app_eq]
+  have hPos := neutral_sizeOf_pos init
+  omega
+
+public theorem val_lt_list_sub_one (v : Val) (vs : List Val) :
+    sizeOf v < sizeOf (v :: vs) - 1 := by
+  have hPos := list_sizeOf_pos vs
+  simp +arith
+  omega
+
+public theorem list_sub_one_lt_cons (v : Val) (vs : List Val) :
+    sizeOf vs - 1 < sizeOf (v :: vs) - 1 := by
+  have hPos := list_sizeOf_pos vs
+  simp +arith
+  omega
+
 mutual
   private theorem EvalValSemRaw.toEvalVal_aux {prog : CProgram}
       {Δ : DefTable prog} {lvl : Nat} {ρ : Nat → SemEntry prog} {v : Val}
@@ -4064,6 +4716,11 @@ mutual
       obtain ⟨hEvN, hRelN⟩ := hN.toEvalNeu_aux
       have hRel := (SemValEquiv.valRelIff hT hV _).mp hRelN
       exact ⟨.neu hEvN, (SortedCode.unrefine_valRel _ _).mpr hRel⟩
+  termination_by sizeOf v
+  decreasing_by
+    all_goals first
+      | decreasing_trivial
+      | (simp +arith at *; omega)
 
   private theorem EvalNeuSem.toEvalNeu_aux {prog : CProgram}
       {Δ : DefTable prog} {lvl : Nat} {ρ : Nat → SemEntry prog}
@@ -4164,6 +4821,53 @@ mutual
       obtain ⟨inner, hEq, hRelIn⟩ := (SortedCode.mkLift_valRel _ _).mp hRelV
       cases hEq
       exact ⟨.lower hEvV, hRelIn⟩
+    | @EvalNeuSem.recApp _ _ _ _ r _ args sArgs _ _ _ _ cRes hMatch
+        hEq _ hLen hArgs _ _ _ _ hCEv _ hRel =>
+      have hRecSz : sizeOf args - 1 < sizeOf n := by
+        rw [hEq]; exact sizeOf_foldl_app_gt_list _ _
+      subst hEq
+      obtain ⟨hEvArgs, hLenS⟩ := hArgs.toEvalValList_aux
+      have hLenC : (semEnvCvals sArgs).length = r.d.params.length := by
+        simp [semEnvCvals, hLenS, hLen]
+      have hCEv' : CEval prog ((semEnvCvals sArgs).reverse ++ [])
+          r.d.body cRes := by
+        simpa [semEnvCvals, List.map_reverse] using hCEv
+      have hNeu : EvalNeu prog (fun i => (ρ i).cval)
+          (args.foldl Neutral.app (.defRef r.defId)) cRes := by
+        cases hCA : semEnvCvals sArgs with
+        | nil =>
+          rw [hCA] at hLenC hCEv' hEvArgs
+          simp only [List.length_nil] at hLenC
+          have hWrap :
+              CEval prog [] (wrapLams r.d.params.length r.d.body) cRes := by
+            rw [← hLenC]
+            simpa [wrapLams, List.reverse_nil, List.nil_append] using hCEv'
+          have hBase : EvalNeu prog (fun i => (ρ i).cval)
+              (.defRef r.defId) cRes :=
+            .defRef r.hDef r.hPure hWrap
+          cases hEvArgs
+          exact hBase
+        | cons ca cas =>
+          rw [hCA] at hLenC hCEv' hEvArgs
+          have hWrap :
+              CEval prog [] (wrapLams r.d.params.length r.d.body)
+                (.lam ⟨[], wrapLams cas.length r.d.body⟩) := by
+            rw [← hLenC]
+            simpa [wrapLams] using
+              CEval.lam (prog := prog) ([] : List CVal)
+                (wrapLams cas.length r.d.body)
+          have hBase :
+              EvalNeu prog (fun i => (ρ i).cval) (.defRef r.defId)
+                (.lam ⟨[], wrapLams cas.length r.d.body⟩) :=
+            .defRef r.hDef r.hPure hWrap
+          exact evalNeu_foldl_app_wrapLams rfl hBase hEvArgs hCEv'
+      exact ⟨hNeu, hRel⟩
+  termination_by sizeOf n
+  decreasing_by
+    all_goals first
+      | decreasing_trivial
+      | exact hRecSz
+      | (simp +arith at *; omega)
 
   private theorem EvalValListSem.toEvalValList_aux {prog : CProgram}
       {Δ : DefTable prog} {lvl : Nat} {ρ : Nat → SemEntry prog}
@@ -4177,6 +4881,11 @@ mutual
       obtain ⟨hEvH, _⟩ := hHead.toEvalVal_aux
       obtain ⟨hEvT, hLen⟩ := hTail.toEvalValList_aux
       exact ⟨.cons hEvH hEvT, by simp [hLen]⟩
+  termination_by sizeOf vs - 1
+  decreasing_by
+    all_goals first
+      | exact val_lt_list_sub_one _ _
+      | exact list_sub_one_lt_cons _ _
 
   private theorem EvalValTupleElems.toListRel_aux {prog : CProgram}
       {Δ : DefTable prog} {lvl : Nat} {ρ : Nat → SemEntry prog}
@@ -4196,6 +4905,7 @@ mutual
       obtain ⟨hEvR, hTR, hLen⟩ := hRest.toListRel_aux
       exact ⟨.cons hEvE hEvR,
         ⟨_, _, rfl, by simp [hLen], hR, hTR⟩, by simp [hLen]⟩
+  termination_by sizeOf es
 end
 
 public theorem EvalValSem.toEvalVal {prog : CProgram} {Δ : DefTable prog}
@@ -4241,8 +4951,7 @@ mutual
       (h : EvalValSemRaw prog Δ1 lvl ρ v T sv c) :
       EvalValSemRaw prog Δ2 lvl ρ v T sv c := by
     cases h with
-    | ofProp hEv hRel =>
-      exact .ofProp (fun hA => hEv hA) hRel
+    | ofProp hEv hRel => exact .ofProp hEv hRel
     | space0 => exact .space0
     | space1 => exact .space1
     | prop => exact .prop
@@ -4294,6 +5003,11 @@ mutual
     | lift hV hTv hVv => exact .lift (hV.mono hExt) hTv hVv
     | neu hN => exact .neu (hN.mono hExt)
     | unrefineNeu hN hT hV => exact .unrefineNeu (hN.mono hExt) hT hV
+  termination_by sizeOf v
+  decreasing_by
+    all_goals first
+      | decreasing_trivial
+      | (simp +arith at *; omega)
 
   public theorem EvalNeuSem.mono {prog : CProgram} {Δ1 Δ2 : DefTable prog}
       (hExt : DefTableExtends Δ1 Δ2) {lvl : Nat} {ρ : Nat → SemEntry prog}
@@ -4303,7 +5017,17 @@ mutual
     match h with
     | .var hLt => exact .var hLt
     | .defRef hDef hPure hDelta hBody =>
-      exact .defRef hDef hPure (hExt _ _ hDelta) hBody
+      exact .defRef hDef hPure (hExt.1 _ _ hDelta) hBody
+    | .recApp (r := r) (args := args) hMatch hEq hRec hLen hArgs hM hTm hVm
+        hLt hCEv hWit hRel =>
+      have hRecSz : sizeOf args - 1 < sizeOf n := by
+        rw [hEq]; exact sizeOf_foldl_app_gt_list _ _
+      subst hEq
+      rcases hExt.2 _ hRec with hRec2 | ⟨_, e, hDelta2, hBodyE, hAppList⟩
+      · exact .recApp hMatch rfl hRec2 hLen (hArgs.mono hExt) (hM.mono hExt)
+          hTm hVm hLt hCEv hWit hRel
+      · exact evalNeuSem_applySemList (.defRef r.hDef r.hPure hDelta2 hBodyE)
+          (hArgs.mono hExt) (hAppList _ _ hMatch _ _ hLt hM.toCEval hCEv)
     | .app hFn hBf hArg hTa hVa hBody =>
       exact .app (hFn.mono hExt) hBf (hArg.mono hExt) hTa hVa hBody
     | .appTrueIntro hFn hBf hArg hTa hVa hProp =>
@@ -4334,6 +5058,12 @@ mutual
     | .unrefine hT hTt hVt => exact .unrefine (hT.mono hExt) hTt hVt
     | .proofOf hT hTt hVt => exact .proofOf (hT.mono hExt) hTt hVt
     | .lower hV hBv => exact .lower (hV.mono hExt) hBv
+  termination_by sizeOf n
+  decreasing_by
+    all_goals first
+      | decreasing_trivial
+      | exact hRecSz
+      | (simp +arith at *; omega)
 
   public theorem EvalValListSem.mono {prog : CProgram} {Δ1 Δ2 : DefTable prog}
       (hExt : DefTableExtends Δ1 Δ2) {lvl : Nat} {ρ : Nat → SemEntry prog}
@@ -4344,6 +5074,11 @@ mutual
     | .nil => exact .nil
     | .cons hHead hT hV hRel hTail =>
       exact .cons (hHead.mono hExt) hT hV hRel (hTail.mono hExt)
+  termination_by sizeOf vs - 1
+  decreasing_by
+    all_goals first
+      | exact val_lt_list_sub_one _ _
+      | exact list_sub_one_lt_cons _ _
 
   public theorem EvalValTupleElems.mono {prog : CProgram}
       {Δ1 Δ2 : DefTable prog} (hExt : DefTableExtends Δ1 Δ2) {lvl : Nat}
@@ -4356,6 +5091,7 @@ mutual
     | .last hE hTe hVe => exact .last (hE.mono hExt) hTe hVe
     | .cons hE hTe hVe hRest =>
       exact .cons (hE.mono hExt) hTe hVe (hRest.mono hExt)
+  termination_by sizeOf es
 end
 
 public theorem EvalValSem.mono {prog : CProgram} {Δ1 Δ2 : DefTable prog}
@@ -4426,6 +5162,11 @@ mutual
     | lift hV hTv hVv => exact .lift (hV.monoAssign hExt) hTv hVv
     | neu hN => exact .neu (hN.monoAssign hExt)
     | unrefineNeu hN hT hV => exact .unrefineNeu (hN.monoAssign hExt) hT hV
+  termination_by sizeOf v
+  decreasing_by
+    all_goals first
+      | decreasing_trivial
+      | (simp +arith at *; omega)
 
   public theorem EvalNeuSem.monoAssign {prog : CProgram} {Δ : DefTable prog}
       {lvl1 lvl2 : Nat} {ρ1 ρ2 : Nat → SemEntry prog}
@@ -4442,6 +5183,13 @@ mutual
       exact hVar
     | .defRef hDef hPure hDelta hBody =>
       exact .defRef hDef hPure hDelta hBody
+    | .recApp (args := args) hMatch hEq hRec hLen hArgs hM hTm hVm hLt hCEv
+        hWit hRel =>
+      have hRecSz : sizeOf args - 1 < sizeOf n := by
+        rw [hEq]; exact sizeOf_foldl_app_gt_list _ _
+      subst hEq
+      exact .recApp hMatch rfl hRec hLen (hArgs.monoAssign hExt) hM hTm hVm hLt
+        hCEv hWit hRel
     | .app hFn hBf hArg hTa hVa hBody =>
       exact .app (hFn.monoAssign hExt) hBf (hArg.monoAssign hExt) hTa hVa hBody
     | .appTrueIntro hFn hBf hArg hTa hVa hProp =>
@@ -4474,6 +5222,12 @@ mutual
     | .unrefine hT hTt hVt => exact .unrefine (hT.monoAssign hExt) hTt hVt
     | .proofOf hT hTt hVt => exact .proofOf (hT.monoAssign hExt) hTt hVt
     | .lower hV hBv => exact .lower (hV.monoAssign hExt) hBv
+  termination_by sizeOf n
+  decreasing_by
+    all_goals first
+      | decreasing_trivial
+      | exact hRecSz
+      | (simp +arith at *; omega)
 
   public theorem EvalValListSem.monoAssign {prog : CProgram}
       {Δ : DefTable prog}
@@ -4486,6 +5240,11 @@ mutual
     | .nil => exact .nil
     | .cons hHead hT hV hRel hTail =>
       exact .cons (hHead.monoAssign hExt) hT hV hRel (hTail.monoAssign hExt)
+  termination_by sizeOf vs - 1
+  decreasing_by
+    all_goals first
+      | exact val_lt_list_sub_one _ _
+      | exact list_sub_one_lt_cons _ _
 
   public theorem EvalValTupleElems.monoAssign {prog : CProgram}
       {Δ : DefTable prog} {lvl1 lvl2 : Nat} {ρ1 ρ2 : Nat → SemEntry prog}
@@ -4498,6 +5257,7 @@ mutual
     | .last hE hTe hVe => exact .last (hE.monoAssign hExt) hTe hVe
     | .cons hE hTe hVe hRest =>
       exact .cons (hE.monoAssign hExt) hTe hVe (hRest.monoAssign hExt)
+  termination_by sizeOf es
 end
 
 public theorem EvalValSem.monoAssign {prog : CProgram} {Δ : DefTable prog}
@@ -4734,6 +5494,10 @@ public theorem evalNeuSem_stripUnrefineNeu {prog : CProgram}
               (Or.inr ⟨A', svA', hTA', hVA', hA'B, hVA'B⟩) hNot
             exact Or.inr ⟨A, sv0, hTt, hVt, hBaseEq.1, hBaseEq.2⟩
         exact evalNeuSem_stripUnrefineNeu hN' hUn hNot
+      | recApp =>
+        exfalso
+        exact foldl_app_head_ne (by assumption)
+          (fun _ _ h => by cases h) (fun h => by cases h)
     | var _ | defRef _ | app _ _ | primBin _ _ _ _ | unitRec _ _ _
     | boolRec _ _ _ _ | neverRec _ _ | trapAbort _ _ | tupleProj _ _ _
     | baseOf _ | predOf _ _ | proofOf _ | lower _ | falseElim _
@@ -5770,10 +6534,18 @@ public theorem evalNeuSem_boolNotVal {prog : CProgram} {Δ : DefTable prog}
           |>.transRight hEq.1 hEq.2
       simpa [boolNotVal, unrefineForConv, stripUnrefineNeu] using
         evalNeuSem_boolNotVal hN' hBTt
+    | recApp =>
+      exfalso
+      exact foldl_app_head_ne (by assumption)
+        (fun _ _ h => by cases h) (fun h => by cases h)
   | .primBin op ty l r, T0, sv0, b, hN, hB => by
     generalize hRes : CVal.bool b = res at hN
     cases hN with
     | primBinInt hOp _ _ _ _ => cases hRes
+    | recApp =>
+      exfalso
+      exact foldl_app_head_ne (by assumption)
+        (fun _ _ h => by cases h) (fun h => by cases h)
     | @primBinCmp _ _ _ _ lvB rvB bOut _ _ _ _ hOp hL hBl hR hBr =>
       have hBb : b = bOut := CVal.bool.inj hRes
       subst hBb
@@ -5852,6 +6624,10 @@ public theorem evalNeuSem_boolNotVal {prog : CProgram} {Δ : DefTable prog}
           cases hEBody.toCEval; rfl
         have hBt := CVal.bool.inj hCE; subst hBt
         exact hNs.to_unrefine_valSem hBs
+      | recApp =>
+        exfalso
+        exact foldl_app_head_ne (by assumption)
+          (fun _ _ h => by cases h) (fun h => by cases h)
     · have hFb := evalNeuSem_boolNot_fallback hN hB
       rw [boolNotVal_neu_boolRec_fallback
         mEnv mBody s tEnv tBody eEnv eBody hPat]
@@ -6569,6 +7345,10 @@ public theorem baseOfVal_sound_sem {prog : CProgram} {Δ : DefTable prog}
           rw [hIdem] at hPackEq
           dsimp only [SortedCode.mkBaseOf]
           rw [hPackEq]; exact SemValEquiv.refl _ _
+        | recApp =>
+          exfalso
+          exact foldl_app_head_ne (by assumption)
+            (fun _ _ h => by cases h) (fun h => by cases h)
       | var _ | defRef _ | app _ _ | primBin _ _ _ _ | unitRec _ _ _
       | boolRec _ _ _ _ | neverRec _ _ | trapAbort _ _ | tupleProj _ _ _
       | predOf _ _ | unrefine _ | proofOf _ | lower _ | falseElim _
@@ -7132,6 +7912,32 @@ private theorem refineTy_pred_eqProp {prog : CProgram}
 set_option maxRecDepth 2048 in
 set_option maxHeartbeats 1200000 in
 mutual
+  public theorem evalArgList_sound_sem {fuel : Nat} {prog : CProgram}
+      {Δ : DefTable prog} (hDefValid : DefTableValid prog Δ)
+      {lvl : Nat} {ρ : Nat → SemEntry prog}
+      {env : List Val} {sEnv : List (SemEntry prog)}
+      {es : List Term} {vs : List Val} {sArgs : List (SemEntry prog)}
+      (hEval : evalList fuel prog env es = .ok vs)
+      (hEnv : EvalValListSem prog Δ lvl ρ env sEnv)
+      (hS : SEvalList prog Δ sEnv es sArgs) :
+      EvalValListSem prog Δ lvl ρ vs sArgs := by
+    cases hS with
+    | nil =>
+      unfold evalList at hEval
+      simp only [Except.ok.injEq] at hEval
+      subst hEval
+      exact .nil
+    | @cons _ a as T0 sv0 e rest hA hTa hVa hRest =>
+      unfold evalList at hEval
+      obtain ⟨v, hV, h1⟩ := except_bind_ok hEval
+      obtain ⟨vs', hVs', hOk⟩ := except_bind_ok h1
+      cases hOk
+      obtain ⟨Tv, sv', hRaw, hTv, hVv⟩ :=
+        eval_sound_sem hDefValid hV hEnv ⟨_, _, hA, hTa, hVa⟩
+      exact .cons hRaw hTv hVv e.rel
+        (evalArgList_sound_sem hDefValid hVs' hEnv hRest)
+  termination_by (fuel, es.length + 1)
+
   public theorem evalList_sound_sem {fuel : Nat} {prog : CProgram}
       {Δ : DefTable prog} (hDefValid : DefTableValid prog Δ)
       {lvl : Nat} {ρ : Nat → SemEntry prog}
@@ -7387,7 +8193,7 @@ mutual
         unfold eval at hEval; dsimp only at hEval
         rw [hDef] at hEval; dsimp only at hEval
         split at hEval
-        · obtain ⟨d', hDef', _, hBodySem, _⟩ := hDefValid id e hDelta
+        · obtain ⟨d', hDef', _, hBodySem, _⟩ := hDefValid.1 id e hDelta
           have hDEq : d = d' := Option.some.inj (hDef.symm.trans hDef')
           subst hDEq
           exact eval_sound_sem hDefValid hEval .nil hBodySem
@@ -8037,6 +8843,28 @@ mutual
         unfold eval at hEval; dsimp only at hEval
         exact eval_sound_sem hDefValid hEval hEnv
           ⟨_, _, hIn, SemTyEquiv.refl _, SemValEquiv.refl _ _⟩
+      | @recCall _ defId args decProof r sArgs ret Tm svm mBits cRes
+          hMatch hRec hId hLen hArgs hM hTm hVm hLt hCEv hWit hRel =>
+        unfold eval at hEval; dsimp only at hEval
+        obtain ⟨argVals, hArgsEv, hApp⟩ := except_bind_ok hEval
+        have hArgSem := evalArgList_sound_sem hDefValid hArgsEv hEnv hArgs
+        subst hId
+        have hLenVals : argVals.length = r.d.params.length := by
+          have h1 := hArgSem.toEvalValList_aux.2
+          have h2 := hArgs.length_eq
+          omega
+        have hFold : v = .neu (argVals.foldl Neutral.app (.defRef r.defId)) :=
+          applyArgVals_neu_foldl (n := .defRef r.defId) rfl hApp
+        subst hFold
+        exact EvalValSem.ofRaw (.neu (.recApp hMatch rfl hRec hLenVals hArgSem
+          hM hTm hVm hLt hCEv hWit hRel))
+      | @recCallDef _ defId args decProof d e sArgs TOut svOut cRes
+          hDef hPure hDelta hLen hBodyE hArgs hAppList hBody _ =>
+        unfold eval at hEval; dsimp only at hEval
+        obtain ⟨argVals, hArgsEv, hApp⟩ := except_bind_ok hEval
+        have hArgSem := evalArgList_sound_sem hDefValid hArgsEv hEnv hArgs
+        exact applyArgVals_applySemList_sound_sem rfl
+          (.defRef hDef hPure hDelta hBodyE) hArgSem hAppList hApp
   termination_by (fuel, 0)
 
   public theorem predOfTupleFields_sound_sem {fuel : Nat} {prog : CProgram}
@@ -8400,6 +9228,10 @@ mutual
             rw [hBaseProp] at hEqProp
             have hPackEq := seval_prop_pack_of_eqProp (prog := prog) hEqProp
             rw [← hPackEq]; exact EvalValSem.ofRaw .propTrue
+          | recApp =>
+            exfalso
+            exact foldl_app_head_ne (by assumption)
+              (fun _ _ h => by cases h) (fun h => by cases h)
         | var _ | defRef _ | app _ _ | primBin _ _ _ _ | unitRec _ _ _
         | boolRec _ _ _ _ | neverRec _ _ | trapAbort _ _ | tupleProj _ _ _
         | predOf _ _ | unrefine _ | proofOf _ | lower _ | falseElim _

@@ -40,6 +40,8 @@ mutual
     | .letIn _ ty v b => termSpaceLe k ty ∧ termSpaceLe k v ∧ termSpaceLe k b
     | .divUnchecked _ _ l r nz noOv =>
       termSpaceLe k l ∧ termSpaceLe k r ∧ termSpaceLe k nz ∧ termSpaceLe k noOv
+    | .recCall _ args decProof =>
+      termListSpaceLe k args ∧ termSpaceLe k decProof
 
   @[expose] public def termListSpaceLe (k : Nat) : List Term → Prop
     | [] => True
@@ -108,6 +110,9 @@ mutual
       simp only [termMaxSort, Nat.max_le] at h
       exact ⟨termSpaceLe_of_maxSort h.1, termSpaceLe_of_maxSort h.2.1,
         termSpaceLe_of_maxSort h.2.2.1, termSpaceLe_of_maxSort h.2.2.2⟩
+    | .recCall _ args decProof =>
+      simp only [termMaxSort, Nat.max_le] at h
+      exact ⟨termListSpaceLe_of_maxSort h.2.1, termSpaceLe_of_maxSort h.2.2⟩
   termination_by sizeOf t
 
   public theorem termListSpaceLe_of_maxSort {k : Nat} {ts : List Term}
@@ -166,6 +171,8 @@ mutual
     | .divUnchecked _ _ _ _ _ _ =>
       exact ⟨termSpaceLe_shiftTerm h.1, termSpaceLe_shiftTerm h.2.1,
         termSpaceLe_shiftTerm h.2.2.1, termSpaceLe_shiftTerm h.2.2.2⟩
+    | .recCall _ _ _ =>
+      exact ⟨termListSpaceLe_shiftList h.1, termSpaceLe_shiftTerm h.2⟩
   termination_by sizeOf t
 
   public theorem termListSpaceLe_shiftFields {k : Nat} {fs : List Term}
@@ -236,10 +243,20 @@ public theorem defMaxSort_parts {d : CDef} {maxLvl : Nat} (h : defMaxSort d ≤
     Nat.max acc (termMaxSort p.ty)) 0 ≤ maxLvl :=
     Nat.le_trans (Nat.le_max_left _ _) h
   have hRB : Nat.max (termMaxSort d.retTy) (termMaxSort d.body) ≤ maxLvl :=
-    Nat.le_trans (Nat.le_max_right _ _) h
+    Nat.le_trans (Nat.le_max_right _ _)
+      (Nat.le_trans (Nat.le_max_right _ _) h)
   exact ⟨fun p hp => Nat.le_trans ((foldl_max_ge d.params 0).2 p hp) hP,
     Nat.le_trans (Nat.le_max_left _ _) hRB,
       Nat.le_trans (Nat.le_max_right _ _) hRB⟩
+
+public theorem defMaxSort_decreases {d : CDef} {maxLvl : Nat}
+    (h : defMaxSort d ≤ maxLvl) {mTy : IntType} {mTerm : Term}
+    (hDec : d.decreases = some (mTy, mTerm)) :
+    termMaxSort mTerm ≤ maxLvl := by
+  unfold defMaxSort at h
+  rw [hDec] at h
+  exact Nat.le_trans (Nat.le_max_left _ _)
+    (Nat.le_trans (Nat.le_max_right _ _) h)
 
 mutual
   public inductive ValSpaceLe (k lvl : Nat) : Val → Prop where
@@ -516,18 +533,31 @@ mutual
       exact .cons (hV.agree_lt hAgree hSV) (hVs.agree_lt hAgree hSVs)
 end
 
+public theorem neuSpaceLe_foldl_app_inv {k lvl : Nat} :
+    ∀ {args : List Val} {init : Neutral},
+      NeuSpaceLe k lvl (args.foldl Neutral.app init) →
+      NeuSpaceLe k lvl init ∧ ValListSpaceLe k lvl args
+  | [], _, h => ⟨h, .nil⟩
+  | a :: rest, init, h => by
+    simp only [List.foldl_cons] at h
+    obtain ⟨hStep, hRest⟩ := neuSpaceLe_foldl_app_inv (args := rest) h
+    cases hStep with | app hInit hA => exact ⟨hInit, .cons hA hRest⟩
+
 mutual
-  public theorem EvalValSemRaw.strengthen {prog : CProgram} {Δ : DefTable prog}
-      {k lvl : Nat} {ρ : Nat → SemEntry prog} {e : SemEntry prog}
+  private theorem EvalValSemRaw.strengthen_aux {prog : CProgram}
+      {Δ : DefTable prog} {k lvl lvl' : Nat} {ρ ρ' : Nat → SemEntry prog}
+      {e : SemEntry prog} (hLvl : lvl' = lvl + 1)
+      (hRho : ρ' = updateAssign ρ lvl e)
       {v : Val} {T : SemTy prog} {sv : SemVal T} {c : CVal}
-      (hSp : ValSpaceLe k lvl v)
-      (hEv : EvalValSemRaw prog Δ (lvl + 1) (updateAssign ρ lvl e) v T sv c) :
+      (hEv : EvalValSemRaw prog Δ lvl' ρ' v T sv c) :
+      ValSpaceLe k lvl v →
       EvalValSemRaw prog Δ lvl ρ v T sv c := by
     cases hEv with
     | ofProp hAll hRel =>
-      refine .ofProp (fun {lvl' ρ'} hExt => ?_) hRel
-      have hEv' := hAll (lvl' := Nat.max (lvl + 1) lvl')
-        (ρ' := updateAssign ρ' lvl e) ⟨Nat.le_max_left _ _, fun l hLt => by
+      subst hLvl hRho; intro hSp
+      refine .ofProp (fun {lvl'' ρ''} hExt => ?_) hRel
+      have hEv' := hAll (lvl' := Nat.max (lvl + 1) lvl'')
+        (ρ' := updateAssign ρ'' lvl e) ⟨Nat.le_max_left _ _, fun l hLt => by
           by_cases hEq : l = lvl
           · subst hEq; simp [updateAssign]
           · have hLt' : l < lvl := by omega
@@ -535,159 +565,241 @@ mutual
       exact hEv'.agree_lt (fun l hLt => by
         simp [updateAssign, Nat.ne_of_lt hLt]) hSp
     | neu hN =>
-      cases hSp with | neu hSN => exact .neu (hN.strengthen hSN)
-    | space0 => exact .space0
-    | space1 => exact .space1
-    | prop => exact .prop
-    | propTrue => exact .propTrue
-    | intTy ty => exact .intTy ty
-    | unitTy => exact .unitTy
-    | boolTy => exact .boolTy
-    | neverTy => exact .neverTy
-    | unitLit => exact .unitLit
-    | boolLit b => exact .boolLit b
-    | intLit w => exact .intLit w
-    | trueIntro => exact .trueIntro
+      intro hSp; cases hSp with | neu hSN =>
+      exact .neu (hN.strengthen_aux hLvl hRho hSN)
+    | space0 => exact fun _ => .space0
+    | space1 => exact fun _ => .space1
+    | prop => exact fun _ => .prop
+    | propTrue => exact fun _ => .propTrue
+    | intTy ty => exact fun _ => .intTy ty
+    | unitTy => exact fun _ => .unitTy
+    | boolTy => exact fun _ => .boolTy
+    | neverTy => exact fun _ => .neverTy
+    | unitLit => exact fun _ => .unitLit
+    | boolLit b => exact fun _ => .boolLit b
+    | intLit w => exact fun _ => .intLit w
+    | trueIntro => exact fun _ => .trueIntro
     | isTrue hC hT hV =>
-      cases hSp with | isTrue hSC => exact .isTrue (hC.strengthen hSC) hT hV
+      intro hSp; cases hSp with | isTrue hSC =>
+      exact .isTrue (hC.strengthen_aux hLvl hRho hSC) hT hV
     | propAndTrueLeft hL hTl hVl hE hAll hLp hR hP =>
-      cases hSp with | propAnd hSL hSE _ =>
-      exact .propAndTrueLeft (hL.strengthen hSL) hTl hVl (hE.strengthen hSE)
-        hAll hLp hR hP
+      intro hSp; cases hSp with | propAnd hSL hSE _ =>
+      exact .propAndTrueLeft (hL.strengthen_aux hLvl hRho hSL) hTl hVl
+        (hE.strengthen_aux hLvl hRho hSE) hAll hLp hR hP
     | propAndVar1True heQ hL hTl hVl hNe hP hQ hAll =>
-      cases hSp with | propAnd hSL hSE _ =>
+      intro hSp; cases hSp with | propAnd hSL hSE _ =>
       cases hSE with | cons hSQ _ =>
-      exact .propAndVar1True heQ (hL.strengthen hSL) hTl hVl hNe hP
-        (hQ.strengthen hSQ) hAll
+      exact .propAndVar1True heQ (hL.strengthen_aux hLvl hRho hSL) hTl hVl hNe
+        hP (hQ.strengthen_aux hLvl hRho hSQ) hAll
     | propAndVar1 hNeQ hL hTl hVl hNe hQ hAll =>
-      cases hSp with | propAnd hSL hSE _ =>
+      intro hSp; cases hSp with | propAnd hSL hSE _ =>
       cases hSE with | cons hSQ _ =>
-      exact .propAndVar1 hNeQ (hL.strengthen hSL) hTl hVl hNe
-        (hQ.strengthen hSQ) hAll
+      exact .propAndVar1 hNeQ (hL.strengthen_aux hLvl hRho hSL) hTl hVl hNe
+        (hQ.strengthen_aux hLvl hRho hSQ) hAll
     | propAnd hL hTl hVl hNe hNot hE hAll =>
-      cases hSp with | propAnd hSL hSE _ =>
-      exact .propAnd (hL.strengthen hSL) hTl hVl hNe hNot (hE.strengthen hSE)
-        hAll
+      intro hSp; cases hSp with | propAnd hSL hSE _ =>
+      exact .propAnd (hL.strengthen_aux hLvl hRho hSL) hTl hVl hNe hNot
+        (hE.strengthen_aux hLvl hRho hSE) hAll
     | pi hD hTd hVd hE hCod =>
-      cases hSp with | pi hSD hSE _ =>
-      exact .pi (hD.strengthen hSD) hTd hVd (hE.strengthen hSE) hCod
+      intro hSp; cases hSp with | pi hSD hSE _ =>
+      exact .pi (hD.strengthen_aux hLvl hRho hSD) hTd hVd
+        (hE.strengthen_aux hLvl hRho hSE) hCod
     | lam hE hBody =>
-      cases hSp with | lam hSE _ =>
-      exact .lam (hE.strengthen hSE) hBody
+      intro hSp; cases hSp with | lam hSE _ =>
+      exact .lam (hE.strengthen_aux hLvl hRho hSE) hBody
     | tupleTy hE hT =>
-      cases hSp with | tupleTy hSE _ =>
-      exact .tupleTy (hE.strengthen hSE) hT
+      intro hSp; cases hSp with | tupleTy hSE _ =>
+      exact .tupleTy (hE.strengthen_aux hLvl hRho hSE) hT
     | tupleTyBase hE hT =>
-      cases hSp with | tupleTy hSE _ =>
-      exact .tupleTyBase (hE.strengthen hSE) hT
+      intro hSp; cases hSp with | tupleTy hSE _ =>
+      exact .tupleTyBase (hE.strengthen_aux hLvl hRho hSE) hT
     | tupleLit hTy hVal hElems hP =>
-      cases hSp with | tupleLit hSE =>
-      exact .tupleLit hTy hVal (hElems.strengthen hSE) hP
+      intro hSp; cases hSp with | tupleLit hSE =>
+      exact .tupleLit hTy hVal (hElems.strengthen_aux hLvl hRho hSE) hP
     | refineTy hTy hTt hVt hE hP =>
-      cases hSp with | refineTy hST hSE _ =>
-      exact .refineTy (hTy.strengthen hST) hTt hVt (hE.strengthen hSE) hP
+      intro hSp; cases hSp with | refineTy hST hSE _ =>
+      exact .refineTy (hTy.strengthen_aux hLvl hRho hST) hTt hVt
+        (hE.strengthen_aux hLvl hRho hSE) hP
     | refineMk hV hTv hVv hP =>
-      cases hSp with | refineMk hSV _ =>
-      exact .refineMk (hV.strengthen hSV) hTv hVv hP
+      intro hSp; cases hSp with | refineMk hSV _ =>
+      exact .refineMk (hV.strengthen_aux hLvl hRho hSV) hTv hVv hP
     | liftTy hT hTt hVt =>
-      cases hSp with | liftTy hST =>
-      exact .liftTy (hT.strengthen hST) hTt hVt
+      intro hSp; cases hSp with | liftTy hST =>
+      exact .liftTy (hT.strengthen_aux hLvl hRho hST) hTt hVt
     | lift hV hTv hVv =>
-      cases hSp with | lift hSV =>
-      exact .lift (hV.strengthen hSV) hTv hVv
+      intro hSp; cases hSp with | lift hSV =>
+      exact .lift (hV.strengthen_aux hLvl hRho hSV) hTv hVv
     | unrefineNeu hN hT hV =>
-      cases hSp with | neu hSN =>
-      exact .unrefineNeu (hN.strengthen hSN) hT hV
+      intro hSp; cases hSp with | neu hSN =>
+      exact .unrefineNeu (hN.strengthen_aux hLvl hRho hSN) hT hV
+  termination_by sizeOf v
+  decreasing_by
+    all_goals first
+      | decreasing_trivial
+      | (simp +arith at *; omega)
 
-  public theorem EvalNeuSem.strengthen {prog : CProgram} {Δ : DefTable prog}
-      {k lvl : Nat} {ρ : Nat → SemEntry prog} {e : SemEntry prog}
+  private theorem EvalNeuSem.strengthen_aux {prog : CProgram}
+      {Δ : DefTable prog} {k lvl lvl' : Nat} {ρ ρ' : Nat → SemEntry prog}
+      {e : SemEntry prog} (hLvl : lvl' = lvl + 1)
+      (hRho : ρ' = updateAssign ρ lvl e)
       {n : Neutral} {T : SemTy prog} {sv : SemVal T} {c : CVal}
       (hSp : NeuSpaceLe k lvl n)
-      (hEv : EvalNeuSem prog Δ (lvl + 1) (updateAssign ρ lvl e) n T sv c) :
+      (hEv : EvalNeuSem prog Δ lvl' ρ' n T sv c) :
       EvalNeuSem prog Δ lvl ρ n T sv c := by
-    cases hEv with
-    | @var l _ =>
+    match hEv with
+    | .var (vLvl := l) _ =>
+      subst hLvl hRho
       cases hSp with | var hLt =>
       have hUp : updateAssign ρ lvl e l = ρ l := by
         simp [updateAssign, Nat.ne_of_lt hLt]
       rw [hUp]; exact .var hLt
-    | defRef hD hP hDel hC => exact .defRef hD hP hDel hC
-    | app hF hBf hA hTa hVa hC =>
+    | .defRef hD hP hDel hC => exact .defRef hD hP hDel hC
+    | .recApp (args := args) hMatch hEq hRec hLen hArgs hM hTm hVm hLt hCEv
+        hWit hRel =>
+      have hRecSz : sizeOf args - 1 < sizeOf n := by
+        rw [hEq]; exact sizeOf_foldl_app_gt_list _ _
+      subst hEq
+      have hArgsSp := (neuSpaceLe_foldl_app_inv hSp).2
+      exact .recApp hMatch rfl hRec hLen
+        (hArgs.strengthen_aux hLvl hRho hArgsSp) hM hTm hVm hLt hCEv hWit hRel
+    | .app hF hBf hA hTa hVa hC =>
       cases hSp with | app hSF hSA =>
-      exact .app (hF.strengthen hSF) hBf (hA.strengthen hSA) hTa hVa hC
-    | appTrueIntro hF hBf hA hTa hVa hP =>
+      exact .app (hF.strengthen_aux hLvl hRho hSF) hBf
+        (hA.strengthen_aux hLvl hRho hSA) hTa hVa hC
+    | .appTrueIntro hF hBf hA hTa hVa hP =>
       cases hSp with | app hSF hSA =>
-      exact .appTrueIntro (hF.strengthen hSF) hBf (hA.strengthen hSA) hTa hVa hP
-    | primBinInt hOp hL hBl hR hBr =>
+      exact .appTrueIntro (hF.strengthen_aux hLvl hRho hSF) hBf
+        (hA.strengthen_aux hLvl hRho hSA) hTa hVa hP
+    | .primBinInt hOp hL hBl hR hBr =>
       cases hSp with | primBin hSL hSR =>
-      exact .primBinInt hOp (hL.strengthen hSL) hBl (hR.strengthen hSR) hBr
-    | primBinCmp hOp hL hBl hR hBr =>
+      exact .primBinInt hOp (hL.strengthen_aux hLvl hRho hSL) hBl
+        (hR.strengthen_aux hLvl hRho hSR) hBr
+    | .primBinCmp hOp hL hBl hR hBr =>
       cases hSp with | primBin hSL hSR =>
-      exact .primBinCmp hOp (hL.strengthen hSL) hBl (hR.strengthen hSR) hBr
-    | divUnchecked hL hBl hR hBr hNz hTnz hVnz hNov hTnov hVnov hZ hOv =>
+      exact .primBinCmp hOp (hL.strengthen_aux hLvl hRho hSL) hBl
+        (hR.strengthen_aux hLvl hRho hSR) hBr
+    | .divUnchecked hL hBl hR hBr hNz hTnz hVnz hNov hTnov hVnov hZ hOv =>
       cases hSp with | divUnchecked hSL hSR hSNz hSNov =>
-      exact .divUnchecked (hL.strengthen hSL) hBl (hR.strengthen hSR) hBr
-        (hNz.strengthen hSNz) hTnz hVnz (hNov.strengthen hSNov) hTnov
-        hVnov hZ hOv
-    | unitRec hM hMS hS hTs hB hTb hVb =>
+      exact .divUnchecked (hL.strengthen_aux hLvl hRho hSL) hBl
+        (hR.strengthen_aux hLvl hRho hSR) hBr
+        (hNz.strengthen_aux hLvl hRho hSNz) hTnz hVnz
+        (hNov.strengthen_aux hLvl hRho hSNov) hTnov hVnov hZ hOv
+    | .unitRec hM hMS hS hTs hB hTb hVb =>
       cases hSp with | unitRec hSM _ hSS hSB =>
-      exact .unitRec (hM.strengthen hSM) hMS (hS.strengthen hSS) hTs
-        (hB.strengthen hSB) hTb hVb
-    | boolRecTrue hM hMS hS hBs hTEnv hT =>
+      exact .unitRec (hM.strengthen_aux hLvl hRho hSM) hMS
+        (hS.strengthen_aux hLvl hRho hSS) hTs
+        (hB.strengthen_aux hLvl hRho hSB) hTb hVb
+    | .boolRecTrue hM hMS hS hBs hTEnv hT =>
       cases hSp with | boolRec hSM _ hSS hST _ _ _ =>
-      exact .boolRecTrue (hM.strengthen hSM) hMS (hS.strengthen hSS) hBs
-        (hTEnv.strengthen hST) hT
-    | boolRecFalse hM hMS hS hBs hEEnv hE =>
+      exact .boolRecTrue (hM.strengthen_aux hLvl hRho hSM) hMS
+        (hS.strengthen_aux hLvl hRho hSS) hBs
+        (hTEnv.strengthen_aux hLvl hRho hST) hT
+    | .boolRecFalse hM hMS hS hBs hEEnv hE =>
       cases hSp with | boolRec hSM _ hSS _ _ hSE _ =>
-      exact .boolRecFalse (hM.strengthen hSM) hMS (hS.strengthen hSS) hBs
-        (hEEnv.strengthen hSE) hE
-    | tupleProj hLen hAr hIx hT hBt hGet =>
+      exact .boolRecFalse (hM.strengthen_aux hLvl hRho hSM) hMS
+        (hS.strengthen_aux hLvl hRho hSS) hBs
+        (hEEnv.strengthen_aux hLvl hRho hSE) hE
+    | .tupleProj hLen hAr hIx hT hBt hGet =>
       cases hSp with | tupleProj hST =>
-      exact .tupleProj hLen hAr hIx (hT.strengthen hST) hBt hGet
-    | baseOf hT hTt hVt hB =>
+      exact .tupleProj hLen hAr hIx (hT.strengthen_aux hLvl hRho hST) hBt hGet
+    | .baseOf hT hTt hVt hB =>
       cases hSp with | baseOf hST =>
-      exact .baseOf (hT.strengthen hST) hTt hVt hB
-    | predOf hT hTt hVt hV hTv hVv hP =>
+      exact .baseOf (hT.strengthen_aux hLvl hRho hST) hTt hVt hB
+    | .predOf hT hTt hVt hV hTv hVv hP =>
       cases hSp with | predOf hST hSV =>
-      exact .predOf (hT.strengthen hST) hTt hVt (hV.strengthen hSV) hTv hVv hP
-    | unrefine hT hTt hVt =>
+      exact .predOf (hT.strengthen_aux hLvl hRho hST) hTt hVt
+        (hV.strengthen_aux hLvl hRho hSV) hTv hVv hP
+    | .unrefine hT hTt hVt =>
       cases hSp with | unrefine hST =>
-      exact .unrefine (hT.strengthen hST) hTt hVt
-    | proofOf hT hTt hVt =>
+      exact .unrefine (hT.strengthen_aux hLvl hRho hST) hTt hVt
+    | .proofOf hT hTt hVt =>
       cases hSp with | proofOf hST =>
-      exact .proofOf (hT.strengthen hST) hTt hVt
-    | lower hV hBv =>
-      cases hSp with | lower hSV => exact .lower (hV.strengthen hSV) hBv
+      exact .proofOf (hT.strengthen_aux hLvl hRho hST) hTt hVt
+    | .lower hV hBv =>
+      cases hSp with | lower hSV =>
+      exact .lower (hV.strengthen_aux hLvl hRho hSV) hBv
+  termination_by sizeOf n
+  decreasing_by
+    all_goals first
+      | decreasing_trivial
+      | exact hRecSz
+      | (simp +arith at *; omega)
 
-  public theorem EvalValListSem.strengthen {prog : CProgram} {Δ : DefTable prog}
-      {k lvl : Nat} {ρ : Nat → SemEntry prog} {e : SemEntry prog}
+  private theorem EvalValListSem.strengthen_aux {prog : CProgram}
+      {Δ : DefTable prog} {k lvl lvl' : Nat} {ρ ρ' : Nat → SemEntry prog}
+      {e : SemEntry prog} (hLvl : lvl' = lvl + 1)
+      (hRho : ρ' = updateAssign ρ lvl e)
       {vs : List Val} {sEnv : List (SemEntry prog)}
       (hSp : ValListSpaceLe k lvl vs)
-      (hEv : EvalValListSem prog Δ (lvl + 1) (updateAssign ρ lvl e) vs sEnv) :
+      (hEv : EvalValListSem prog Δ lvl' ρ' vs sEnv) :
       EvalValListSem prog Δ lvl ρ vs sEnv := by
-    cases hEv with
-    | nil => exact .nil
-    | cons hV hT hSv hRel hVs =>
+    match hEv with
+    | .nil => exact .nil
+    | .cons hV hT hSv hRel hVs =>
       cases hSp with | cons hSV hSVs =>
-      exact .cons (hV.strengthen hSV) hT hSv hRel (hVs.strengthen hSVs)
+      exact .cons (hV.strengthen_aux hLvl hRho hSV) hT hSv hRel
+        (hVs.strengthen_aux hLvl hRho hSVs)
+  termination_by sizeOf vs - 1
+  decreasing_by
+    all_goals first
+      | exact val_lt_list_sub_one _ _
+      | exact list_sub_one_lt_cons _ _
 
-  public theorem EvalValTupleElems.strengthen {prog : CProgram}
-      {Δ : DefTable prog} {k lvl : Nat} {ρ : Nat → SemEntry prog}
-      {e : SemEntry prog} {n : Nat} {T : TupleSem}
+  private theorem EvalValTupleElems.strengthen_aux {prog : CProgram}
+      {Δ : DefTable prog} {k lvl lvl' : Nat} {ρ ρ' : Nat → SemEntry prog}
+      {e : SemEntry prog} (hLvl : lvl' = lvl + 1)
+      (hRho : ρ' = updateAssign ρ lvl e)
+      {n : Nat} {T : TupleSem}
       {vT : TupleTail0 prog n T} {vs : List Val} {x : T.Carrier}
       {cs : List CVal}
       (hSp : ValListSpaceLe k lvl vs)
-      (hEv : EvalValTupleElems prog Δ (lvl + 1) (updateAssign ρ lvl e) vT vs x
-        cs) :
+      (hEv : EvalValTupleElems prog Δ lvl' ρ' vT vs x cs) :
       EvalValTupleElems prog Δ lvl ρ vT vs x cs := by
-    cases hEv with
-    | last hV hT hV' =>
+    match hEv with
+    | .last hV hT hV' =>
       cases hSp with | cons hSV _ =>
-      exact .last (hV.strengthen hSV) hT hV'
-    | cons hV hT hV' hRest =>
+      exact .last (hV.strengthen_aux hLvl hRho hSV) hT hV'
+    | .cons hV hT hV' hRest =>
       cases hSp with | cons hSV hSVs =>
-      exact .cons (hV.strengthen hSV) hT hV' (hRest.strengthen hSVs)
+      exact .cons (hV.strengthen_aux hLvl hRho hSV) hT hV'
+        (hRest.strengthen_aux hLvl hRho hSVs)
+  termination_by sizeOf vs
 end
+
+public theorem EvalValSemRaw.strengthen {prog : CProgram} {Δ : DefTable prog}
+    {k lvl : Nat} {ρ : Nat → SemEntry prog} {e : SemEntry prog}
+    {v : Val} {T : SemTy prog} {sv : SemVal T} {c : CVal}
+    (hSp : ValSpaceLe k lvl v)
+    (hEv : EvalValSemRaw prog Δ (lvl + 1) (updateAssign ρ lvl e) v T sv c) :
+    EvalValSemRaw prog Δ lvl ρ v T sv c :=
+  hEv.strengthen_aux rfl rfl hSp
+
+public theorem EvalNeuSem.strengthen {prog : CProgram} {Δ : DefTable prog}
+    {k lvl : Nat} {ρ : Nat → SemEntry prog} {e : SemEntry prog}
+    {n : Neutral} {T : SemTy prog} {sv : SemVal T} {c : CVal}
+    (hSp : NeuSpaceLe k lvl n)
+    (hEv : EvalNeuSem prog Δ (lvl + 1) (updateAssign ρ lvl e) n T sv c) :
+    EvalNeuSem prog Δ lvl ρ n T sv c :=
+  hEv.strengthen_aux rfl rfl hSp
+
+public theorem EvalValListSem.strengthen {prog : CProgram} {Δ : DefTable prog}
+    {k lvl : Nat} {ρ : Nat → SemEntry prog} {e : SemEntry prog}
+    {vs : List Val} {sEnv : List (SemEntry prog)}
+    (hSp : ValListSpaceLe k lvl vs)
+    (hEv : EvalValListSem prog Δ (lvl + 1) (updateAssign ρ lvl e) vs sEnv) :
+    EvalValListSem prog Δ lvl ρ vs sEnv :=
+  hEv.strengthen_aux rfl rfl hSp
+
+public theorem EvalValTupleElems.strengthen {prog : CProgram}
+    {Δ : DefTable prog} {k lvl : Nat} {ρ : Nat → SemEntry prog}
+    {e : SemEntry prog} {n : Nat} {T : TupleSem}
+    {vT : TupleTail0 prog n T} {vs : List Val} {x : T.Carrier}
+    {cs : List CVal}
+    (hSp : ValListSpaceLe k lvl vs)
+    (hEv : EvalValTupleElems prog Δ (lvl + 1)
+      (updateAssign ρ lvl e) vT vs x cs) :
+    EvalValTupleElems prog Δ lvl ρ vT vs x cs :=
+  hEv.strengthen_aux rfl rfl hSp
 
 public theorem EvalValSem.strengthen {prog : CProgram} {Δ : DefTable prog}
     {k lvl : Nat} {ρ : Nat → SemEntry prog} {e : SemEntry prog}
@@ -1186,6 +1298,11 @@ mutual
       | ann inner _ =>
         unfold Fun.Core.eval at hEv
         exact eval_valSpaceLe hProg hEnv hT.1 hEv
+      | recCall defId args _ =>
+        unfold Fun.Core.eval at hEv; dsimp only at hEv
+        obtain ⟨argVals, hArgsEv, hApp⟩ := except_bind_ok hEv
+        have hArgVs := evalList_valSpaceLe hProg hEnv hT.1 hArgsEv
+        exact applyArgVals_valSpaceLe hProg (.neu .defRef) hArgVs hApp
   termination_by (fuel, (0 : Nat))
 
   public theorem evalList_valSpaceLe {fuel : Nat} {prog : CProgram} {lvl : Nat}
@@ -1318,6 +1435,23 @@ mutual
       exact .neu (.app hn hArg)
     | _ => rw [hUeq] at hApp; simp at hApp
   termination_by (fuel, (1 : Nat))
+
+  public theorem applyArgVals_valSpaceLe {fuel : Nat} {prog : CProgram}
+      {lvl : Nat} (hProg : progSpaceBounded 2 prog = true)
+      {fn : Val} {args : List Val} {v : Val}
+      (hFn : ValSpaceLe 1 lvl fn) (hArgs : ValListSpaceLe 1 lvl args)
+      (hApp : applyArgVals fuel prog fn args = .ok v) :
+      ValSpaceLe 1 lvl v := by
+    cases args with
+    | nil =>
+      simp only [applyArgVals, Except.ok.injEq] at hApp; subst hApp; exact hFn
+    | cons a rest =>
+      cases hArgs with | cons hA hRest =>
+      unfold applyArgVals at hApp
+      obtain ⟨fn', hStep, hNext⟩ := except_bind_ok hApp
+      exact applyArgVals_valSpaceLe hProg
+        (applyVal_valSpaceLe hProg hFn hA hStep) hRest hNext
+  termination_by (fuel, args.length + 2)
 end
 
 public theorem evalTupleFieldType_valSpaceLe {fuel : Nat} {prog : CProgram}
@@ -1383,14 +1517,42 @@ public theorem CtxSpaceLe.push {lvl : Nat} {ctx : CheckCtx} (h : CtxSpaceLe lvl
     · exact hTy
     · exact h.2 e he'⟩
 
+@[expose] public def SelfRecSpaceLe : Option SelfRecInfo → Prop
+  | none => True
+  | some info => termSpaceLe 1 info.retTy
+
+public theorem checkRecArgs_argEnv_space_bound {fuel : Nat} {prog : CProgram}
+    {bound lvl : Nat} (hProg : progSpaceBounded 2 prog = true)
+    {selfRec : Option SelfRecInfo} {stage : CheckStage} {ctx : CheckCtx} :
+    ∀ {params : List CParam} {args : List Term} {argEnv res : List Val},
+      ValListSpaceLe 1 lvl ctx.env →
+      ValListSpaceLe 1 lvl argEnv →
+      termListSpaceLe 1 args →
+      checkRecArgs fuel prog bound selfRec stage ctx argEnv params args =
+        .ok res →
+      ValListSpaceLe 1 lvl res
+  | [], [], _, _, _, hArgEnv, _, hOk => by
+    simp only [checkRecArgs, Except.ok.injEq] at hOk; subst hOk; exact hArgEnv
+  | [], _ :: _, _, _, _, _, _, hOk => by simp [checkRecArgs] at hOk
+  | _ :: _, [], _, _, _, _, _, hOk => by simp [checkRecArgs] at hOk
+  | p :: ps, a :: as, argEnv, res, hCtxEnv, hArgEnv, hArgs, hOk => by
+    unfold checkRecArgs at hOk
+    obtain ⟨_, _, h1⟩ := except_bind_ok hOk
+    obtain ⟨_, _, h2⟩ := except_bind_ok h1
+    obtain ⟨argVal, hEv, hRest⟩ := except_bind_ok h2
+    exact checkRecArgs_argEnv_space_bound hProg hCtxEnv
+      (.cons (eval_valSpaceLe hProg hCtxEnv hArgs.1 hEv) hArgEnv) hArgs.2 hRest
+
 mutual
   public theorem inferTerm_space_bound {fuel : Nat} {prog : CProgram} {bound
       lvl : Nat}
       (hProg : progSpaceBounded 2 prog = true)
+      {selfRec : Option SelfRecInfo} (hRec : SelfRecSpaceLe selfRec)
       {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
       (hCtx : CtxSpaceLe lvl ctx) {t : Term} {tyVal : Val}
       (hMax : termMaxSort t ≤ 2)
-      (hInf : inferTerm fuel prog bound stage allowCap ctx t = .ok tyVal) :
+      (hInf : inferTerm fuel prog bound selfRec stage allowCap ctx t =
+        .ok tyVal) :
       (∀ n, tyVal = .space n → n ≤ termMaxSort t) ∧
       (ValSpaceLe 1 lvl tyVal ∨ ∃ n, tyVal = .space n ∧ n ≤ termMaxSort t) := by
     have ofVal : ValSpaceLe 1 lvl tyVal → (∀ n, tyVal = .space n → n ≤ 1) →
@@ -1680,7 +1842,7 @@ mutual
           simp [termMaxSort, Nat.max_le] at hMax; exact hMax.1
         have hMaxCod : termMaxSort cod ≤ 2 := by
           simp [termMaxSort, Nat.max_le] at hMax; exact hMax.2
-        have hDomB := (inferTerm_space_bound hProg hCtx hMaxDom hDomInf).1
+        have hDomB := (inferTerm_space_bound hProg hRec hCtx hMaxDom hDomInf).1
         cases domSort with
         | space n =>
           obtain ⟨domV, hDomEv, h2⟩ := except_bind_ok h1
@@ -1688,7 +1850,7 @@ mutual
           have hDomV :=
             eval_valSpaceLe hProg hCtx.1 (termSpaceLe_of_maxSort hMaxDom) hDomEv
           have hCodB :=
-            (inferTerm_space_bound hProg (hCtx.pushFresh_max hDomV) hMaxCod
+            (inferTerm_space_bound hProg hRec (hCtx.pushFresh_max hDomV) hMaxCod
             hCodInf).1
           cases kind with
           | pure =>
@@ -1721,8 +1883,8 @@ mutual
               eval_valSpaceLe hProg hCtx.1 (termSpaceLe_of_maxSort hMaxDom)
               hDomEv
             have hCodB :=
-              (inferTerm_space_bound hProg (hCtx.pushFresh_max hDomV) hMaxCod
-              hCodInf).1
+              (inferTerm_space_bound hProg hRec (hCtx.pushFresh_max hDomV)
+              hMaxCod hCodInf).1
             cases kind with
             | pure =>
               cases codSort with
@@ -1768,7 +1930,7 @@ mutual
       obtain ⟨bTy, hBase, h2⟩ := except_bind_ok h1
       have hMaxT : termMaxSort tuple ≤ 2 := by
         simp [termMaxSort, Nat.max_le] at hMax; exact hMax
-      have hTV := (inferTerm_space_bound hProg hCtx hMaxT hTInf).2
+      have hTV := (inferTerm_space_bound hProg hRec hCtx hMaxT hTInf).2
       cases bTy with
       | tupleTy bo env fields =>
         dsimp only at h2
@@ -1826,7 +1988,7 @@ mutual
       obtain ⟨isS0, _, h2⟩ := except_bind_ok h1
       have hMaxT : termMaxSort term ≤ 2 := by
         simp [termMaxSort, Nat.max_le] at hMax; exact hMax
-      have hTV := (inferTerm_space_bound hProg hCtx hMaxT hTInf).2
+      have hTV := (inferTerm_space_bound hProg hRec hCtx hMaxT hTInf).2
       split at h2
       · cases h2
       · rcases hTV with hTLe | ⟨_, hSpace, _⟩
@@ -1841,7 +2003,7 @@ mutual
         obtain ⟨isS0, _, h2⟩ := except_bind_ok h1
         have hMaxT : termMaxSort term ≤ 2 := by
           simp [termMaxSort, Nat.max_le] at hMax; exact hMax
-        have hTV := (inferTerm_space_bound hProg hCtx hMaxT hTInf).2
+        have hTV := (inferTerm_space_bound hProg hRec hCtx hMaxT hTInf).2
         split at h2
         · cases h2
         · obtain ⟨tVal, hTEv, hPred⟩ := except_bind_ok h2
@@ -1857,7 +2019,7 @@ mutual
       · cases hInf
       · obtain ⟨tySort, hTyInf, h1⟩ := except_bind_ok hInf
         have hMaxTy : termMaxSort ty ≤ 2 := by simp [termMaxSort] at hMax; omega
-        have hTyB := (inferTerm_space_bound hProg hCtx hMaxTy hTyInf).1
+        have hTyB := (inferTerm_space_bound hProg hRec hCtx hMaxTy hTyInf).1
         cases tySort with
         | space n =>
           simp only [Except.ok.injEq] at h1; subst h1
@@ -1873,7 +2035,7 @@ mutual
         simp [termMaxSort, Nat.max_le] at hMax; exact hMax.1
       have hMaxArg : termMaxSort arg ≤ 2 := by
         simp [termMaxSort, Nat.max_le] at hMax; exact hMax.2
-      have hFnV := (inferTerm_space_bound hProg hCtx hMaxFn hFnInf).2
+      have hFnV := (inferTerm_space_bound hProg hRec hCtx hMaxFn hFnInf).2
       cases fnTy with
       | pi k m domVal codCl =>
         rcases codCl with ⟨clEnv, codBody⟩
@@ -1896,7 +2058,7 @@ mutual
       obtain ⟨vTy, hVInf, h1⟩ := except_bind_ok hInf
       have hMaxV : termMaxSort v ≤ 2 := by
         simp [termMaxSort, Nat.max_le] at hMax; exact hMax
-      have hVV := (inferTerm_space_bound hProg hCtx hMaxV hVInf).2
+      have hVV := (inferTerm_space_bound hProg hRec hCtx hMaxV hVInf).2
       cases vTy with
       | liftTy _ innerTy =>
         simp only [Except.ok.injEq] at h1; subst h1
@@ -1916,7 +2078,8 @@ mutual
       have hMaxBody : termMaxSort body ≤ 2 := by
         simp [termMaxSort, Nat.max_le] at hMax; exact hMax.2.2
       have hCtx' := checkLetHeader_space_bound hProg hCtx hMaxTy hMaxVal hHdr
-      obtain ⟨hB1, hB2⟩ := inferTerm_space_bound hProg hCtx' hMaxBody hBodyInf
+      obtain ⟨hB1, hB2⟩ := inferTerm_space_bound hProg hRec hCtx' hMaxBody
+        hBodyInf
       have hBodyLe : termMaxSort body ≤ termMaxSort (.letIn mult ty val body) :=
         by
         simp only [termMaxSort]
@@ -1926,6 +2089,23 @@ mutual
       rcases hB2 with hV | ⟨n, rfl, hN⟩
       · exact Or.inl hV
       · exact Or.inr ⟨n, rfl, Nat.le_trans hN hBodyLe⟩
+    | .recCall defId args decProof =>
+      subst hTerm; unfold inferTerm at hInf
+      cases selfRec with
+      | none => simp at hInf
+      | some info =>
+        dsimp only at hInf
+        split at hInf
+        · cases hInf
+        · obtain ⟨argEnv, hArgs, h1⟩ := except_bind_ok hInf
+          obtain ⟨_, _, h2⟩ := except_bind_ok h1
+          obtain ⟨_, _, hRetEv⟩ := except_bind_ok h2
+          have hMaxArgs : termMaxSortList args ≤ 2 := by
+            simp [termMaxSort, Nat.max_le] at hMax; exact hMax.1
+          have hArgEnv := checkRecArgs_argEnv_space_bound hProg hCtx.1
+            .nil (termListSpaceLe_of_maxSort hMaxArgs) hArgs
+          exact ofVal1 (eval_valSpaceLe hProg hArgEnv hRec hRetEv)
+            (by simp only [termMaxSort]; exact Nat.le_max_left _ _)
   termination_by (termSize t, (0 : Nat))
   decreasing_by
     all_goals
@@ -1937,11 +2117,12 @@ mutual
   public theorem checkLetHeader_space_bound {fuel : Nat} {prog : CProgram}
       {bound lvl : Nat}
       (hProg : progSpaceBounded 2 prog = true)
+      {selfRec : Option SelfRecInfo}
       {stage : CheckStage} {allowCap : Bool} {ctx ctx' : CheckCtx}
       (hCtx : CtxSpaceLe lvl ctx) {mult : Mult} {ty val : Term}
       (hMaxTy : termMaxSort ty ≤ 2) (hMaxVal : termMaxSort val ≤ 2)
-      (hHdr : checkLetHeader fuel prog bound stage allowCap ctx mult ty val
-        = .ok ctx') :
+      (hHdr : checkLetHeader fuel prog bound selfRec stage allowCap ctx mult
+        ty val = .ok ctx') :
       CtxSpaceLe lvl ctx' := by
     unfold checkLetHeader at hHdr; dsimp only at hHdr
     obtain ⟨tySort, _, h1⟩ := except_bind_ok hHdr

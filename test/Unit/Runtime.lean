@@ -220,6 +220,30 @@ public def runTests : IO Bool := do
       RBinOp.dump .remUnchecked)
     ("wrapping_sub", "wrapping_mul", "rem_unchecked"))
 
+  let sumToProg : RProgram := {
+    funcs := #[
+      { arity := 1
+        body := .ifElse (.bin .eq (.var 0) (u64Expr 0))
+          (u64Expr 0)
+          (.bin .wrappingAdd (.var 0)
+            (.call 0 [.bin .wrappingSub (.var 0) (u64Expr 1)])) },
+      { arity := 0
+        body := .call 0 [u64Expr 5] }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "evalFuel self-recursive sum_to(5) = 15"
+    (evalFuel 20 sumToProg) (some (.ok (u64Val 15))))
+  ok := ok && (<- assertEq "evalFuel terminating sum_to(5) out of fuel"
+    (evalFuel 3 sumToProg) none)
+
+  let infProg : RProgram := {
+    funcs := #[{ arity := 0, body := .call 0 [] }]
+    mainId := 0
+  }
+  ok := ok && (<- assertEq "evalFuel infinite self-loop returns none"
+    (evalFuel 10 infProg) none)
+
   if ok then
     IO.println "[Runtime] tests passed."
   return ok

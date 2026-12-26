@@ -172,6 +172,7 @@ public inductive Term where
   | falseElim    (proof : Term)
   | divUnchecked (op : CoreDivOp) (ty : IntType)
       (left right nzProof noOvProof : Term)
+  | recCall      (defId : Nat) (args : List Term) (decProof : Term)
   deriving Repr
 
 mutual
@@ -233,6 +234,8 @@ mutual
     | .divUnchecked o1 t1 l1 r1 nz1 no1, .divUnchecked o2 t2 l2 r2 nz2 no2 =>
       o1 == o2 && t1 == t2 && Term.beq l1 l2 && Term.beq r1 r2 &&
         Term.beq nz1 nz2 && Term.beq no1 no2
+    | .recCall d1 a1 p1, .recCall d2 a2 p2 =>
+      d1 == d2 && Term.beqList a1 a2 && Term.beq p1 p2
     | _, _ => false
 
   @[expose] public def Term.beqList : List Term -> List Term -> Bool
@@ -272,12 +275,13 @@ public structure CParam where
 /-- Top-level definition; only pure definitions with `unfold = true`
     unfold during NbE conversion. -/
 public structure CDef where
-  name   : String
-  unfold : Bool
-  piKind : PiKind
-  params : List CParam
-  retTy  : Term
-  body   : Term
+  name      : String
+  unfold    : Bool
+  piKind    : PiKind
+  params    : List CParam
+  retTy     : Term
+  body      : Term
+  decreases : Option (Prod IntType Term) := none
   deriving Repr, BEq
 
 public structure CProgram where
@@ -392,6 +396,8 @@ mutual
     | .falseElim p => 1 + termSize p
     | .divUnchecked _ _ l r nz noOv =>
       1 + termSize l + termSize r + termSize nz + termSize noOv
+    | .recCall _ args decProof =>
+      1 + termListSize args + termSize decProof
 
   @[expose] public def termListSize : List Term -> Nat
     | [] => 0
@@ -461,6 +467,12 @@ mutual
     | .divUnchecked _ _ l r nz noOv =>
       isNoCapTerm prog capMask l && isNoCapTerm prog capMask r &&
         isNoCapTerm prog capMask nz && isNoCapTerm prog capMask noOv
+    | .recCall id args decProof =>
+      let defPure := match prog.defs[id]? with
+        | some d => d.piKind == .pure
+        | none => false
+      defPure && isNoCapList prog capMask args &&
+        isNoCapTerm prog capMask decProof
 
   @[expose] public def isNoCapFields (prog : CProgram) (capMask : List Bool) :
       List Term -> Bool
@@ -511,6 +523,8 @@ mutual
     | .divUnchecked _ _ l r nz noOv =>
       termHasFreeVar depth l || termHasFreeVar depth r ||
         termHasFreeVar depth nz || termHasFreeVar depth noOv
+    | .recCall _ args decProof =>
+      listHasFreeVar depth args || termHasFreeVar depth decProof
 
   @[expose] public def fieldsHaveFreeVar (depth : Nat) : List Term -> Bool
     | [] => false
@@ -590,6 +604,9 @@ mutual
     | .divUnchecked op ty l r nz noOv =>
       .divUnchecked op ty (shiftTerm delta cutoff l) (shiftTerm delta cutoff r)
         (shiftTerm delta cutoff nz) (shiftTerm delta cutoff noOv)
+    | .recCall id args decProof =>
+      .recCall id (shiftList delta cutoff args)
+        (shiftTerm delta cutoff decProof)
 
   @[expose] public def shiftFields (delta cutoff : Nat) :
       List Term -> List Term

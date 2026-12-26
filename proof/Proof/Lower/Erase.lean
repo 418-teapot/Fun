@@ -115,6 +115,9 @@ public inductive CoreNoCapTerm : Term → Prop where
     CoreNoCapTerm l → CoreNoCapTerm r →
     CoreNoCapTerm nz → CoreNoCapTerm noOv →
     CoreNoCapTerm (.divUnchecked op ty l r nz noOv)
+  | recCall (defId : Nat) {args : List Term} {decProof : Term} :
+    (∀ a ∈ args, CoreNoCapTerm a) → CoreNoCapTerm decProof →
+    CoreNoCapTerm (.recCall defId args decProof)
 
 mutual
   /-- Syntactic check that a term contains no `.divUnchecked` nodes. -/
@@ -158,6 +161,8 @@ mutual
     | .isTrue c => noDivUnchecked c
     | .falseElim p => noDivUnchecked p
     | .divUnchecked _ _ _ _ _ _ => false
+    | .recCall _ args decProof =>
+      noDivUncheckedList args && noDivUnchecked decProof
 
   @[expose] public def noDivUncheckedList : List Term → Bool
     | [] => true
@@ -242,6 +247,9 @@ public inductive CorePureTerm : Term → Prop where
   | isTrue {c : Term} : CorePureTerm c → CorePureTerm (.isTrue c)
   | trueIntro : CorePureTerm .trueIntro
   | falseElim {p : Term} : CorePureTerm p → CorePureTerm (.falseElim p)
+  | recCall (defId : Nat) {args : List Term} {decProof : Term} :
+    (∀ a ∈ args, CorePureTerm a) → CorePureTerm decProof →
+    CorePureTerm (.recCall defId args decProof)
 
 private theorem noDivUncheckedList_mem {ts : List Term} {t : Term}
     (h : noDivUncheckedList ts = true) (hMem : t ∈ ts) :
@@ -311,6 +319,16 @@ public theorem coreNoCapTerm_noDivUnchecked_is_corePureTerm {t : Term}
     simp only [noDivUnchecked, Bool.and_eq_true] at hNoDiv
     constructor <;>
       exact coreNoCapTerm_noDivUnchecked_is_corePureTerm ‹_› (by simp [hNoDiv])
+  | @recCall defId args decProof hArgs hDec =>
+    simp only [noDivUnchecked, Bool.and_eq_true] at hNoDiv
+    exact .recCall defId
+      (fun a ha =>
+        have _hLt : termSize a < termSize (.recCall defId args decProof) := by
+          have := termSize_mem_le_termListSize ha
+          simp [termSize]; omega
+        coreNoCapTerm_noDivUnchecked_is_corePureTerm (hArgs a ha)
+          (noDivUncheckedList_mem hNoDiv.1 ha))
+      (coreNoCapTerm_noDivUnchecked_is_corePureTerm hDec hNoDiv.2)
 termination_by termSize t
 decreasing_by
   all_goals
@@ -444,6 +462,15 @@ mutual
       CoreErasedTyped prog sigs env r (.int ty) →
       CoreErasedTyped prog sigs env
         (.divUnchecked op ty l r nz noOv) (.int ty)
+    | recCall {env : List (Option RTy)} {defId : Nat} {args : List Term}
+        {decProof : Term} {d : CDef}
+        (hDef : prog.defs[defId]? = some d)
+        (hNotType : (d.retTy == .space 0) = false)
+        (hSig : defId < sigs.size)
+        (hArgs : CoreErasedArgs prog sigs env d.params args
+          (sigs[defId]'hSig).params) :
+      CoreErasedTyped prog sigs env (.recCall defId args decProof)
+        (sigs[defId]'hSig).ret
 
   /-- Tuple element typing mirroring right-nested pair erasure in
       `eraseTupleElems`. -/
@@ -627,17 +654,115 @@ private theorem buildParamMask_ok {caps : Array CCapDecl}
     mask = (params.map (fun p => !isErased caps p.mult p.ty)).reverse := by
   simpa using buildParamMaskAux_ok h
 
-private theorem eraseDefsAux_ok (prog : CProgram) :
+private theorem buildParamMasksAux_ok {caps : Array CCapDecl}
+    {defs : Array CDef} :
+    ∀ (n idx : Nat) (acc res : Array (List Bool)),
+      defs.size - idx = n →
+      acc.size = idx →
+      idx ≤ defs.size →
+      buildParamMasksAux caps defs idx acc = .ok res →
+      res.size = defs.size ∧
+        (∀ (i : Nat) (_ : i < idx), res[i]? = acc[i]?) ∧
+        (∀ (i : Nat) (_ : idx ≤ i) (hi : i < defs.size),
+          if (defs[i]'hi).retTy == .space 0 then
+            res[i]? = some []
+          else
+            ∃ mask, buildParamMask caps (defs[i]'hi).params = .ok mask ∧
+              res[i]? = some mask) := by
+  intro n
+  induction n with
+  | zero =>
+    intro idx acc res hN _ hIdx hAux
+    have hGe : ¬ (idx < defs.size) := by omega
+    unfold buildParamMasksAux at hAux
+    simp only [hGe, ↓reduceDIte, Except.ok.injEq] at hAux
+    subst hAux
+    exact ⟨by omega, fun _ _ => rfl, fun _ _ _ => by omega⟩
+  | succ n ih =>
+    intro idx acc res hN hAcc hIdx hAux
+    have hLt : idx < defs.size := by omega
+    unfold buildParamMasksAux at hAux
+    simp only [hLt, ↓reduceDIte] at hAux
+    cases hRet : (defs[idx]'hLt).retTy == .space 0 with
+    | true =>
+      simp only [hRet, ↓reduceIte, Bind.bind, Except.bind] at hAux
+      obtain ⟨hSize, hPrefix, hSuffix⟩ :=
+        ih (idx + 1) (acc.push []) res (by omega)
+          (by simp [Array.size_push, hAcc]) (by omega) hAux
+      refine ⟨hSize, ?_, ?_⟩
+      · intro i hi
+        have hGet := hPrefix i (by omega)
+        have hiAcc : i < acc.size := by omega
+        rw [hGet, Array.getElem?_eq_getElem (by simp [Array.size_push]; omega),
+          Array.getElem?_eq_getElem hiAcc, Array.getElem_push_lt hiAcc]
+      · intro i hi1 hi2
+        by_cases hEq : i = idx
+        · subst hEq
+          have hGet := hPrefix i (by omega)
+          have hAt : (acc.push [])[i]? = some [] := by
+            rw [Array.getElem?_eq_getElem (by simp [Array.size_push, hAcc])]
+            simp [Array.getElem_push, hAcc]
+          rw [hAt] at hGet
+          simp only [hRet, ↓reduceIte]
+          exact hGet
+        · exact hSuffix i (by omega) hi2
+    | false =>
+      simp only [hRet, Bool.false_eq_true, ↓reduceIte] at hAux
+      unpack_bind hAux => m, hm
+      obtain ⟨hSize, hPrefix, hSuffix⟩ :=
+        ih (idx + 1) (acc.push m) res (by omega)
+          (by simp [Array.size_push, hAcc]) (by omega) hAux
+      refine ⟨hSize, ?_, ?_⟩
+      · intro i hi
+        have hGet := hPrefix i (by omega)
+        have hiAcc : i < acc.size := by omega
+        rw [hGet, Array.getElem?_eq_getElem (by simp [Array.size_push]; omega),
+          Array.getElem?_eq_getElem hiAcc, Array.getElem_push_lt hiAcc]
+      · intro i hi1 hi2
+        by_cases hEq : i = idx
+        · subst hEq
+          have hGet := hPrefix i (by omega)
+          have hAt : (acc.push m)[i]? = some m := by
+            rw [Array.getElem?_eq_getElem (by simp [Array.size_push, hAcc])]
+            simp [Array.getElem_push, hAcc]
+          rw [hAt] at hGet
+          simp only [hRet, Bool.false_eq_true, ↓reduceIte]
+          exact ⟨m, hm, hGet⟩
+        · exact hSuffix i (by omega) hi2
+
+private theorem buildParamMasks_ok {prog : CProgram}
+    {paramMasks : Array (List Bool)}
+    (h : buildParamMasks prog = .ok paramMasks) :
+    paramMasks.size = prog.defs.size ∧
+      ∀ (i : Nat) (hi : i < prog.defs.size),
+        if (prog.defs[i]'hi).retTy == .space 0 then
+          paramMasks[i]? = some []
+        else
+          paramMasks[i]? = some (keptMask prog (prog.defs[i]'hi)) := by
+  obtain ⟨hSize, _, hSpec⟩ :=
+    buildParamMasksAux_ok prog.defs.size 0 #[] paramMasks rfl rfl
+      (Nat.zero_le _) h
+  refine ⟨hSize, fun i hi => ?_⟩
+  have hS := hSpec i (Nat.zero_le _) hi
+  split at hS <;> rename_i hRet
+  · simp only [hRet, ↓reduceIte]; exact hS
+  · simp only [hRet, Bool.false_eq_true, ↓reduceIte]
+    obtain ⟨mask, hMask, hGet⟩ := hS
+    rw [buildParamMask_ok hMask] at hGet
+    simpa [keptMask] using hGet
+
+private theorem eraseDefsAux_ok (prog : CProgram)
+    (paramMasks : Array (List Bool)) :
     ∀ (n idx : Nat) (acc funcs : Array RFunc),
       prog.defs.size - idx = n →
       acc.size = idx →
       idx ≤ prog.defs.size →
-      eraseDefsAux prog idx acc = .ok funcs →
+      eraseDefsAux prog paramMasks idx acc = .ok funcs →
       funcs.size = prog.defs.size ∧
         (∀ (i : Nat) (_ : i < idx), funcs[i]? = acc[i]?) ∧
         (∀ (i : Nat) (_ : idx ≤ i) (_ : i < prog.defs.size),
           ∃ rf,
-            eraseDef prog i prog.defs[i] = .ok rf ∧
+            eraseDef prog paramMasks i prog.defs[i] = .ok rf ∧
               funcs[i]? = some rf) := by
   intro n
   induction n with
@@ -672,28 +797,33 @@ private theorem eraseDefsAux_ok (prog : CProgram) :
         simp [Array.getElem_push, hAcc]
       · exact hSuffix i (by omega) hi2
 
-private theorem eraseDef_ok {prog : CProgram} {fid : Nat} {d : CDef}
-    {rf : RFunc}
-    (h : eraseDef prog fid d = .ok rf) :
-    ((d.retTy == .space 0) = true ∧ rf = { arity := 0, body := .unit }) ∨
-    ((d.retTy == .space 0) = false ∧
-      rf.arity = ((keptMask prog d).filter _root_.id).length ∧
-      eraseExpr prog fid (keptMask prog d) d.body = .ok rf.body) := by
+private theorem eraseDef_ok {prog : CProgram}
+    {paramMasks : Array (List Bool)}
+    (hMasks : buildParamMasks prog = .ok paramMasks)
+    {fid : Nat} (hFid : fid < prog.defs.size) {rf : RFunc}
+    (h : eraseDef prog paramMasks fid (prog.defs[fid]'hFid) = .ok rf) :
+    ((prog.defs[fid]'hFid).retTy == .space 0) = true ∧
+      rf = { arity := 0, body := .unit } ∨
+    ((prog.defs[fid]'hFid).retTy == .space 0) = false ∧
+      rf.arity =
+        ((keptMask prog (prog.defs[fid]'hFid)).filter _root_.id).length ∧
+      eraseExpr prog fid paramMasks (keptMask prog (prog.defs[fid]'hFid))
+        (prog.defs[fid]'hFid).body = .ok rf.body := by
   unfold eraseDef at h
-  cases hRet : (d.retTy == .space 0) with
+  cases hRet : ((prog.defs[fid]'hFid).retTy == .space 0) with
   | true =>
     simp only [hRet, ↓reduceIte, Except.ok.injEq] at h
     exact Or.inl ⟨rfl, h.symm⟩
   | false =>
     simp only [hRet, Bool.false_eq_true, ↓reduceIte] at h
-    unpack_bind h => mask, hMask
-    have hMaskEq := buildParamMask_ok hMask
+    have hMaskAt := (buildParamMasks_ok hMasks).2 fid hFid
+    simp only [hRet, Bool.false_eq_true, ↓reduceIte] at hMaskAt
+    rw [hMaskAt] at h
+    dsimp only at h
     unpack_bind h => rBody, hBody
     have hEq := Except.ok.inj h
     subst hEq
-    simp only [keptMask] at hMaskEq ⊢
-    rw [← hMaskEq]
-    exact Or.inr ⟨trivial, rfl, hBody⟩
+    exact Or.inr ⟨rfl, rfl, hBody⟩
 
 private theorem filterMap_id_reverse {α : Type} (l : List (Option α)) :
     l.reverse.filterMap _root_.id = (l.filterMap _root_.id).reverse := by
@@ -788,7 +918,7 @@ private theorem collectAppSpine_pure {t : Term} {acc : List Term}
   | .prop | .propTrue | .propAnd _ _ | .predOf _ _ | .propAndIntro _ _
   | .propWeaken _ _ | .liaProof _ _ _ _ | .intEqSubst _ _ _ _ _ _
   | .isTrue _ | .trueIntro | .falseElim _
-  | .divUnchecked _ _ _ _ _ _ =>
+  | .divUnchecked _ _ _ _ _ _ | .recCall _ _ _ =>
     ⟨ht, hAcc⟩
 termination_by termSize t
 decreasing_by all_goals (dsimp only [termSize]; omega)
@@ -881,10 +1011,12 @@ private theorem wrapTupleProj_hasType {sigs : Array FuncSig}
 
 mutual
   private theorem eraseExpr_hasType {prog : CProgram} {sigs : Array FuncSig}
-      {bound : Nat} {env : List (Option RTy)} {t : Term} {ty : RTy}
-      {re : RExpr}
+      {bound : Nat} {paramMasks : Array (List Bool)}
+      (hMasks : buildParamMasks prog = .ok paramMasks)
+      {env : List (Option RTy)} {t : Term} {ty : RTy} {re : RExpr}
       (hTyped : CoreErasedTyped prog sigs env t ty)
-      (hEr : eraseExpr prog bound (env.map Option.isSome) t = .ok re) :
+      (hEr : eraseExpr prog bound paramMasks (env.map Option.isSome) t =
+        .ok re) :
       ExprHasType sigs bound (env.filterMap _root_.id) re ty := by
     generalize hTerm : t = t0 at hTyped hEr
     cases hTyped with
@@ -900,7 +1032,7 @@ mutual
       have hEq : erased = true := by rw [checkErased_ok hChk, hErased]
       subst hEq
       simp only [↓reduceIte] at hEr
-      simpa using eraseExpr_hasType hBody hEr
+      simpa using eraseExpr_hasType hMasks hBody hEr
     | letKept hKept hVal hBody =>
       unfold eraseExpr at hEr
       unpack_bind hEr => erased, hChk
@@ -909,8 +1041,8 @@ mutual
       simp only [Bool.false_eq_true, ↓reduceIte] at hEr
       unpack_bind hEr => rVal, hValEr
       unpack_bind hEr => rBody, hBodyEr
-      finish_ok hEr (.letIn (eraseExpr_hasType hVal hValEr)
-        (by simpa using eraseExpr_hasType hBody hBodyEr))
+      finish_ok hEr (.letIn (eraseExpr_hasType hMasks hVal hValEr)
+        (by simpa using eraseExpr_hasType hMasks hBody hBodyEr))
     | intLit v => simp only [eraseExpr] at hEr; finish_ok hEr (.int v)
     | unitLit => simp only [eraseExpr] at hEr; finish_ok hEr .unit
     | boolLit b => simp only [eraseExpr] at hEr; finish_ok hEr (.bool b)
@@ -918,19 +1050,19 @@ mutual
       unfold eraseExpr at hEr
       unpack_bind hEr => rs, hScrutEr
       unpack_bind hEr => rb, hBodyEr
-      finish_ok hEr (.seq (eraseExpr_hasType hScrut hScrutEr)
-        (eraseExpr_hasType hBody hBodyEr))
+      finish_ok hEr (.seq (eraseExpr_hasType hMasks hScrut hScrutEr)
+        (eraseExpr_hasType hMasks hBody hBodyEr))
     | boolRec hScrut hThen hElse =>
       unfold eraseExpr at hEr
       unpack_bind hEr => rc, hScrutEr
       unpack_bind hEr => rt, hThenEr
       unpack_bind hEr => re', hElseEr
-      finish_ok hEr (.ifElse (eraseExpr_hasType hScrut hScrutEr)
-        (by simpa using eraseExpr_hasType hThen hThenEr)
-        (by simpa using eraseExpr_hasType hElse hElseEr))
+      finish_ok hEr (.ifElse (eraseExpr_hasType hMasks hScrut hScrutEr)
+        (by simpa using eraseExpr_hasType hMasks hThen hThenEr)
+        (by simpa using eraseExpr_hasType hMasks hElse hElseEr))
     | neverRec hInner | ann hInner | refineMk hInner | unrefine hInner
     | lift hInner | lower hInner =>
-      unfold eraseExpr at hEr; exact eraseExpr_hasType hInner hEr
+      unfold eraseExpr at hEr; exact eraseExpr_hasType hMasks hInner hEr
     | trapAbort reason _ ty =>
       simp only [eraseExpr] at hEr
       finish_ok hEr (.trap (eraseTrapReason reason) ty)
@@ -943,7 +1075,8 @@ mutual
         first
           | rw [← eraseBinOp_int ty hOp]
           | rw [← eraseBinOp_cmp ty hOp]
-        exact .bin (eraseExpr_hasType hL hLEr) (eraseExpr_hasType hR hREr))
+        exact .bin (eraseExpr_hasType hMasks hL hLEr)
+          (eraseExpr_hasType hMasks hR hREr))
     | @app _ fn arg targetId d args hDef hNotType hSig hSpine hArgs =>
       have hb := collectAppSpine_bound fn [arg]
       have hS1 : (collectAppSpine fn [arg]).1 = .defRef targetId :=
@@ -954,26 +1087,55 @@ mutual
         rw [← hS2]
         simp only [termListSize, termSize] at hb ⊢
         omega
+      obtain ⟨hTargetLt, hDefEq⟩ := getElem_of_getElem? hDef
+      have hMaskAt := (buildParamMasks_ok hMasks).2 targetId hTargetLt
+      rw [hDefEq, hNotType] at hMaskAt
+      simp only [Bool.false_eq_true, ↓reduceIte] at hMaskAt
       unfold eraseExpr at hEr
       dsimp only at hEr
       rw [hS1, hS2] at hEr
       dsimp only at hEr
-      rw [hDef] at hEr
+      rw [hDef, hMaskAt] at hEr
+      dsimp only at hEr
       simp only [hNotType, Bool.false_eq_true, ↓reduceIte] at hEr
       unpack_guard dite_ok_err hEr => hBound
       unpack_guard ite_bool_ok_err hEr => hLen
       unpack_bind hEr => rArgs, hArgsEr
-      finish_ok hEr (.call hBound hSig (eraseCallArgs_hasType hArgs hArgsEr))
+      have hFwd : (keptMask prog d).reverse =
+          d.params.map (fun p => !isErased prog.caps p.mult p.ty) := by
+        simp [keptMask]
+      finish_ok hEr (.call (Nat.le_of_lt hBound) hSig
+        (eraseArgsByMask_hasType hMasks hArgs hFwd hArgsEr))
     | @defRef _ targetId d hDef hNotType hSig _ hSigParams =>
       unfold eraseExpr at hEr
       rw [hDef] at hEr
       simp only [hNotType, Bool.false_eq_true, ↓reduceIte] at hEr
       unpack_guard dite_ok_err hEr => hBound
       unpack_guard ite_bool_ok_err hEr => hEmpty
-      finish_ok hEr (.call hBound hSig (by rw [hSigParams]; exact .nil))
+      finish_ok hEr (.call (Nat.le_of_lt hBound) hSig
+        (by rw [hSigParams]; exact .nil))
+    | @recCall _ defId args decProof d hDef hNotType hSig hArgs =>
+      obtain ⟨hDefLt, hDefEq⟩ := getElem_of_getElem? hDef
+      have hMaskAt := (buildParamMasks_ok hMasks).2 defId hDefLt
+      rw [hDefEq, hNotType] at hMaskAt
+      simp only [Bool.false_eq_true, ↓reduceIte] at hMaskAt
+      unfold eraseExpr at hEr
+      by_cases hNe : (defId != bound) = true
+      · simp [hNe] at hEr
+      · have hEqBound : defId = bound := by
+          simpa [bne_iff_ne, ne_eq] using hNe
+        simp only [hNe, Bool.false_eq_true, ↓reduceIte, hDef, hMaskAt] at hEr
+        simp only [hNotType, Bool.false_eq_true, ↓reduceIte] at hEr
+        unpack_guard ite_bool_ok_err hEr => hLen
+        unpack_bind hEr => rArgs, hArgsEr
+        have hFwd : (keptMask prog d).reverse =
+            d.params.map (fun p => !isErased prog.caps p.mult p.ty) := by
+          simp [keptMask]
+        finish_ok hEr (.call (Nat.le_of_eq hEqBound) hSig
+          (eraseArgsByMask_hasType hMasks hArgs hFwd hArgsEr))
     | @tupleLit _ es _ hTup =>
       unfold eraseExpr at hEr
-      exact eraseTupleElems_hasType hTup hEr
+      exact eraseTupleElems_hasType hMasks hTup hEr
     | @tupleProj _ ix arity tuple _ _ hAr hIx hTup hProj =>
       unfold eraseExpr at hEr
       have hCond : (arity < 2 || decide (ix ≥ arity)) = false := by
@@ -981,14 +1143,16 @@ mutual
         exact ⟨by omega, by omega⟩
       simp only [hCond, Bool.false_eq_true, ↓reduceIte] at hEr
       unpack_bind hEr => rt, hTEr
-      finish_ok hEr (wrapTupleProj_hasType (eraseExpr_hasType hTup hTEr) hProj)
+      finish_ok hEr (wrapTupleProj_hasType
+        (eraseExpr_hasType hMasks hTup hTEr) hProj)
     | @divUnchecked _ op ty _ _ _ _ hL hR =>
       unfold eraseExpr at hEr
       unpack_bind hEr => rl, hLEr
       unpack_bind hEr => rr, hREr
       finish_ok hEr (by
         rw [← eraseDivOp_int op ty]
-        exact .bin (eraseExpr_hasType hL hLEr) (eraseExpr_hasType hR hREr))
+        exact .bin (eraseExpr_hasType hMasks hL hLEr)
+          (eraseExpr_hasType hMasks hR hREr))
   termination_by 2 * termSize t
   decreasing_by
     all_goals
@@ -997,10 +1161,12 @@ mutual
       omega
 
   private theorem eraseTupleElems_hasType {prog : CProgram}
-      {sigs : Array FuncSig} {bound : Nat} {env : List (Option RTy)}
-      {es : List Term} {rty : RTy} {re : RExpr}
+      {sigs : Array FuncSig} {bound : Nat} {paramMasks : Array (List Bool)}
+      (hMasks : buildParamMasks prog = .ok paramMasks)
+      {env : List (Option RTy)} {es : List Term} {rty : RTy} {re : RExpr}
       (hTup : CoreErasedTuple prog sigs env es rty)
-      (hEr : eraseTupleElems prog bound (env.map Option.isSome) es = .ok re) :
+      (hEr : eraseTupleElems prog bound paramMasks (env.map Option.isSome) es =
+        .ok re) :
       ExprHasType sigs bound (env.filterMap _root_.id) re rty := by
     generalize hEsEq : es = es0 at hTup hEr
     cases hTup with
@@ -1008,15 +1174,15 @@ mutual
       unfold eraseTupleElems at hEr
       unpack_bind hEr => ra, hAEr
       unpack_bind hEr => rb, hBEr
-      finish_ok hEr (.pair (eraseExpr_hasType hA hAEr)
-        (eraseExpr_hasType hB hBEr))
+      finish_ok hEr (.pair (eraseExpr_hasType hMasks hA hAEr)
+        (eraseExpr_hasType hMasks hB hBEr))
     | @cons _ a b c rest _ _ hA hRest =>
       have _hA : 0 < termSize a := termSize_pos a
       unfold eraseTupleElems at hEr
       unpack_bind hEr => ra, hAEr
       unpack_bind hEr => rRest, hRestEr
-      finish_ok hEr (.pair (eraseExpr_hasType hA hAEr)
-        (eraseTupleElems_hasType hRest hRestEr))
+      finish_ok hEr (.pair (eraseExpr_hasType hMasks hA hAEr)
+        (eraseTupleElems_hasType hMasks hRest hRestEr))
   termination_by 2 * termListSize es + 1
   decreasing_by
     all_goals
@@ -1024,37 +1190,38 @@ mutual
       (try dsimp only [termListSize] at *)
       omega
 
-  private theorem eraseCallArgs_hasType {prog : CProgram} {sigs : Array FuncSig}
-      {bound : Nat} {env : List (Option RTy)} {params : List CParam}
-      {args : List Term} {tys : List RTy} {rArgs : List RExpr}
+  private theorem eraseArgsByMask_hasType {prog : CProgram}
+      {sigs : Array FuncSig} {bound : Nat} {paramMasks : Array (List Bool)}
+      (hMasks : buildParamMasks prog = .ok paramMasks)
+      {env : List (Option RTy)} {params : List CParam}
+      {args : List Term} {tys : List RTy} {fwdMask : List Bool}
+      {rArgs : List RExpr}
       (hArgs : CoreErasedArgs prog sigs env params args tys)
-      (hEr : eraseCallArgs prog bound (env.map Option.isSome) params args =
-        .ok rArgs) :
+      (hFwd : fwdMask = params.map (fun p => !isErased prog.caps p.mult p.ty))
+      (hEr : eraseArgsByMask prog bound paramMasks (env.map Option.isSome)
+        fwdMask args = .ok rArgs) :
       ArgsHasType sigs bound (env.filterMap _root_.id) rArgs tys := by
     generalize hArgsEq : args = args0 at hArgs hEr
     cases hArgs with
     | nil =>
-      simp only [eraseCallArgs] at hEr
+      subst hFwd
+      simp only [List.map_nil, eraseArgsByMask] at hEr
       finish_ok hEr .nil
     | @consErased _ p ps a as tys hErased hRest =>
       have _hPos : 0 < termSize a := termSize_pos a
-      unfold eraseCallArgs at hEr
-      unpack_bind hEr => erased, hChk
-      have hEq : erased = true := by rw [checkErased_ok hChk, hErased]
-      subst hEq
-      simp only [↓reduceIte] at hEr
-      exact eraseCallArgs_hasType hRest hEr
+      subst hFwd
+      simp only [List.map_cons, hErased, Bool.not_true, eraseArgsByMask,
+        Bool.false_eq_true, ↓reduceIte] at hEr
+      exact eraseArgsByMask_hasType hMasks hRest rfl hEr
     | @consKept _ p ps a as ty tys hKept hA hRest =>
       have _hPos : 0 < termSize a := termSize_pos a
-      unfold eraseCallArgs at hEr
-      unpack_bind hEr => erased, hChk
-      have hEq : erased = false := by rw [checkErased_ok hChk, hKept]
-      subst hEq
-      simp only [Bool.false_eq_true, ↓reduceIte] at hEr
+      subst hFwd
+      simp only [List.map_cons, hKept, Bool.not_false, eraseArgsByMask,
+        ↓reduceIte] at hEr
       unpack_bind hEr => ra, hAEr
       unpack_bind hEr => rest, hRestEr
-      finish_ok hEr (.cons (eraseExpr_hasType hA hAEr)
-        (eraseCallArgs_hasType hRest hRestEr))
+      finish_ok hEr (.cons (eraseExpr_hasType hMasks hA hAEr)
+        (eraseArgsByMask_hasType hMasks hRest rfl hRestEr))
   termination_by 2 * termListSize args + 1
   decreasing_by
     all_goals
@@ -1065,12 +1232,14 @@ end
 
 private theorem eraseProgram_ok {prog : CProgram} {rProg : RProgram}
     (hErase : eraseProgram prog = .ok rProg) :
-    ∃ (mainDef : CDef) (mainMask : List Bool) (funcs : Array RFunc),
+    ∃ (mainDef : CDef) (mainMask : List Bool)
+      (paramMasks : Array (List Bool)) (funcs : Array RFunc),
       prog.defs[prog.mainId]? = some mainDef ∧
       buildParamMask prog.caps mainDef.params = .ok mainMask ∧
       mainMask.any _root_.id = false ∧
       mainDef.params.any (fun p => p.mult == .zero) = false ∧
-      eraseDefsAux prog 0 #[] = .ok funcs ∧
+      buildParamMasks prog = .ok paramMasks ∧
+      eraseDefsAux prog paramMasks 0 #[] = .ok funcs ∧
       rProg = { funcs := funcs, mainId := prog.mainId } := by
   unfold eraseProgram at hErase
   cases hMainDef : prog.defs[prog.mainId]? with
@@ -1080,23 +1249,26 @@ private theorem eraseProgram_ok {prog : CProgram} {rProg : RProgram}
     unpack_bind hErase => mainMask, hMask
     unpack_guard ite_bool_err_ok hErase => hAnyFalse
     unpack_guard ite_bool_err_ok hErase => hZeroFalse
+    unpack_bind hErase => paramMasks, hMasks
     unpack_bind hErase => funcs, hAux
     finish_ok hErase
-      ⟨mainDef, mainMask, funcs, rfl, hMask, hAnyFalse, hZeroFalse, hAux, rfl⟩
+      ⟨mainDef, mainMask, paramMasks, funcs, rfl, hMask, hAnyFalse, hZeroFalse,
+        hMasks, hAux, rfl⟩
 
-/-- Well-formedness of erased runtime programs; acyclicity and arity
-    constraints are established directly by `eraseProgram`. -/
+/-- Well-formedness of erased runtime programs; arity and call-bound
+    constraints (`targetId ≤ fid`) are established directly by
+    `eraseProgram`. -/
 public theorem eraseProgram_wellFormed {prog : CProgram} {rProg : RProgram}
     (hTyped : CoreErasedProg prog)
     (hErase : eraseProgram prog = .ok rProg) :
     WellFormed rProg := by
   obtain ⟨sigs, hProg⟩ := hTyped
-  obtain ⟨mainDef, mainMask, funcs, hMainDef, hMask, hAnyFalse, _, hAux,
-    hEq⟩ := eraseProgram_ok hErase
+  obtain ⟨mainDef, mainMask, paramMasks, funcs, hMainDef, hMask, hAnyFalse, _,
+    hMasks, hAux, hEq⟩ := eraseProgram_ok hErase
   subst hEq
   have hMaskEq := buildParamMask_ok hMask
   obtain ⟨hSize, _, hElem⟩ :=
-    eraseDefsAux_ok prog prog.defs.size 0 #[] funcs rfl rfl
+    eraseDefsAux_ok prog paramMasks prog.defs.size 0 #[] funcs rfl rfl
       (Nat.zero_le _) hAux
   obtain ⟨hMainLt, hMainEq⟩ := getElem_of_getElem? hMainDef
   have hSigsSize : funcs.size = sigs.size := by rw [hSize, hProg.size_eq]
@@ -1120,7 +1292,7 @@ public theorem eraseProgram_wellFormed {prog : CProgram} {rProg : RProgram}
     obtain ⟨rf, hErDef, hRfGet⟩ := hElem fid (Nat.zero_le _) hFidDefs
     have hFuncsEq : funcs[fid] = rf :=
       Option.some.inj (by rw [← Array.getElem?_eq_getElem hFid, hRfGet])
-    rcases eraseDef_ok hErDef with
+    rcases eraseDef_ok hMasks hFidDefs hErDef with
       ⟨hRetZero, hRfEq⟩ | ⟨hRetNe, hRfArity, hRfBody⟩
     · rcases hProg.defs_typed fid hFidDefs with
         ⟨_, hSigEq⟩ | ⟨hNotZero, _⟩
@@ -1142,17 +1314,17 @@ public theorem eraseProgram_wellFormed {prog : CProgram} {rProg : RProgram}
             filterMap_id_reverse, List.length_reverse, hFilter]
         · rw [hFuncsEq, ← hFilter, ← filterMap_id_reverse]
           rw [hMaskEq'] at hRfBody
-          exact eraseExpr_hasType hBodyTyped hRfBody
+          exact eraseExpr_hasType hMasks hBodyTyped hRfBody
 
 /-- Derives `rProg.mainId < rProg.funcs.size` from successful erasure. -/
 public theorem eraseProgram_main_lt {prog : CProgram} {rProg : RProgram}
     (hErase : eraseProgram prog = .ok rProg) :
     rProg.mainId < rProg.funcs.size := by
-  obtain ⟨_, _, funcs, hMainDef, _, _, _, hAux, hEq⟩ :=
+  obtain ⟨_, _, paramMasks, funcs, hMainDef, _, _, _, _, hAux, hEq⟩ :=
     eraseProgram_ok hErase
   subst hEq
   obtain ⟨hSize, _, _⟩ :=
-    eraseDefsAux_ok prog prog.defs.size 0 #[] funcs rfl rfl
+    eraseDefsAux_ok prog paramMasks prog.defs.size 0 #[] funcs rfl rfl
       (Nat.zero_le _) hAux
   simpa [hSize] using getElem?_some_lt hMainDef
 
@@ -1161,7 +1333,7 @@ public theorem eraseProgram_eval_correct {prog : CProgram} {rProg : RProgram}
     (hTyped : CoreErasedProg prog)
     (hErase : eraseProgram prog = .ok rProg)
     (res : Except Trap Value) :
-    Fun.Runtime.eval rProg = res ↔
+    (∃ n, Fun.Runtime.evalFuel n rProg = some res) ↔
       Steps rProg (initState rProg (eraseProgram_main_lt hErase))
         (finalState res) :=
   eval_correct (eraseProgram_wellFormed hTyped hErase)
@@ -1184,9 +1356,10 @@ private theorem wrapTupleProj_trapFree {ix arity : Nat} {re : RExpr}
 
 mutual
   private theorem eraseExpr_trapFree {prog : CProgram} {bound : Nat}
-      {mask : List Bool} {t : Term} {re : RExpr}
+      {paramMasks : Array (List Bool)} {mask : List Bool}
+      {t : Term} {re : RExpr}
       (hPure : CorePureTerm t)
-      (hEr : eraseExpr prog bound mask t = .ok re) :
+      (hEr : eraseExpr prog bound paramMasks mask t = .ok re) :
       RuntimeTrapFree re := by
     generalize hTerm : t = t0 at hPure hEr
     cases hPure with
@@ -1250,12 +1423,16 @@ mutual
         cases hDef : prog.defs[targetId]? with
         | none => simp [hDef] at hEr
         | some d =>
-          simp only [hDef] at hEr
-          unpack_guard ite_bool_err_ok hEr => hNotType
-          unpack_guard dite_ok_err hEr => hBound
-          unpack_guard ite_bool_ok_err hEr => hLen
-          unpack_bind hEr => rArgs, hArgsEr
-          finish_ok hEr (.call (eraseCallArgs_trapFree hSpinePure.2 hArgsEr))
+          cases hMask : paramMasks[targetId]? with
+          | none => simp [hDef, hMask] at hEr
+          | some defMask =>
+            simp only [hDef, hMask] at hEr
+            unpack_guard ite_bool_err_ok hEr => hNotType
+            unpack_guard dite_ok_err hEr => hBound
+            unpack_guard ite_bool_ok_err hEr => hLen
+            unpack_bind hEr => rArgs, hArgsEr
+            finish_ok hEr
+              (.call (eraseArgsByMask_trapFree hSpinePure.2 hArgsEr))
       | _ => simp [hHead] at hEr
     | defRef targetId =>
       unfold eraseExpr at hEr
@@ -1267,6 +1444,21 @@ mutual
         unpack_guard dite_ok_err hEr => hBound
         unpack_guard ite_bool_ok_err hEr => hEmpty
         finish_ok hEr (.call fun _ hMem => by simp at hMem)
+    | @recCall defId args _ hArgsPure _ =>
+      unfold eraseExpr at hEr
+      split at hEr
+      · cases hEr
+      · cases hDef : prog.defs[defId]? with
+        | none => simp [hDef] at hEr
+        | some d =>
+          cases hMask : paramMasks[defId]? with
+          | none => simp [hDef, hMask] at hEr
+          | some defMask =>
+            simp only [hDef, hMask] at hEr
+            unpack_guard ite_bool_err_ok hEr => hNotType
+            unpack_guard ite_bool_ok_err hEr => hLen
+            unpack_bind hEr => rArgs, hArgsEr
+            finish_ok hEr (.call (eraseArgsByMask_trapFree hArgsPure hArgsEr))
     | tupleLit hEs =>
       unfold eraseExpr at hEr
       exact eraseTupleElems_trapFree hEs hEr
@@ -1291,9 +1483,10 @@ mutual
       omega
 
   private theorem eraseTupleElems_trapFree {prog : CProgram} {bound : Nat}
-      {mask : List Bool} {es : List Term} {re : RExpr}
+      {paramMasks : Array (List Bool)} {mask : List Bool}
+      {es : List Term} {re : RExpr}
       (hPure : ∀ e ∈ es, CorePureTerm e)
-      (hEr : eraseTupleElems prog bound mask es = .ok re) :
+      (hEr : eraseTupleElems prog bound paramMasks mask es = .ok re) :
       RuntimeTrapFree re := by
     match es with
     | [a, b] =>
@@ -1321,30 +1514,30 @@ mutual
       (try dsimp only [termListSize] at *)
       omega
 
-  private theorem eraseCallArgs_trapFree {prog : CProgram} {bound : Nat}
-      {mask : List Bool} {params : List CParam} {args : List Term}
-      {rArgs : List RExpr}
+  private theorem eraseArgsByMask_trapFree {prog : CProgram} {bound : Nat}
+      {paramMasks : Array (List Bool)} {mask : List Bool}
+      {paramMask : List Bool} {args : List Term} {rArgs : List RExpr}
       (hPure : ∀ a ∈ args, CorePureTerm a)
-      (hEr : eraseCallArgs prog bound mask params args = .ok rArgs) :
+      (hEr : eraseArgsByMask prog bound paramMasks mask paramMask args =
+        .ok rArgs) :
       ∀ a ∈ rArgs, RuntimeTrapFree a := by
-    match params, args with
+    match paramMask, args with
     | [], [] =>
-      simp only [eraseCallArgs] at hEr
+      simp only [eraseArgsByMask] at hEr
       finish_ok hEr fun _ ha => by simp at ha
-    | [], _ :: _ | _ :: _, [] => simp [eraseCallArgs] at hEr
-    | p :: ps, a :: as =>
+    | [], _ :: _ | _ :: _, [] => simp [eraseArgsByMask] at hEr
+    | isKept :: ms, a :: as =>
       have hAPure : CorePureTerm a := hPure a (by simp)
       have hAsPure : ∀ x ∈ as, CorePureTerm x :=
         fun x hx => hPure x (by simp [hx])
       have _hPos : 0 < termSize a := termSize_pos a
-      unfold eraseCallArgs at hEr
-      unpack_bind hEr => erased, hChk
-      cases erased with
-      | true =>
-        simp only [↓reduceIte] at hEr
-        exact eraseCallArgs_trapFree hAsPure hEr
+      unfold eraseArgsByMask at hEr
+      cases isKept with
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte] at hEr
+        exact eraseArgsByMask_trapFree hAsPure hEr
+      | true =>
+        simp only [↓reduceIte] at hEr
         unpack_bind hEr => ra, hAEr
         unpack_bind hEr => rest, hRestEr
         have hEq := Except.ok.inj hEr
@@ -1352,7 +1545,7 @@ mutual
         intro x hx
         rcases List.mem_cons.mp hx with rfl | hMem
         · exact eraseExpr_trapFree hAPure hAEr
-        · exact eraseCallArgs_trapFree hAsPure hRestEr x hMem
+        · exact eraseArgsByMask_trapFree hAsPure hRestEr x hMem
   termination_by 2 * termListSize args + 1
   decreasing_by
     all_goals
@@ -1365,111 +1558,21 @@ public theorem eraseProgram_trapFree {prog : CProgram} {rProg : RProgram}
     (hPure : CorePure prog)
     (hErase : eraseProgram prog = .ok rProg) :
     RProgramTrapFree rProg := by
-  obtain ⟨_, _, funcs, _, _, _, _, hAux, hEq⟩ := eraseProgram_ok hErase
+  obtain ⟨_, _, paramMasks, funcs, _, _, _, _, hMasks, hAux, hEq⟩ :=
+    eraseProgram_ok hErase
   subst hEq
   obtain ⟨hSize, _, hElem⟩ :=
-    eraseDefsAux_ok prog prog.defs.size 0 #[] funcs rfl rfl
+    eraseDefsAux_ok prog paramMasks prog.defs.size 0 #[] funcs rfl rfl
       (Nat.zero_le _) hAux
   refine ⟨fun fid hFid => ?_⟩
   have hFidDefs : fid < prog.defs.size := by simpa [hSize] using hFid
   obtain ⟨rf, hErDef, hRfGet⟩ := hElem fid (Nat.zero_le _) hFidDefs
   have hFuncsEq : funcs[fid] = rf :=
     Option.some.inj (by rw [← Array.getElem?_eq_getElem hFid, hRfGet])
-  rcases eraseDef_ok hErDef with ⟨_, hRfEq⟩ | ⟨_, _, hRfBody⟩
+  rcases eraseDef_ok hMasks hFidDefs hErDef with ⟨_, hRfEq⟩ | ⟨_, _, hRfBody⟩
   · rw [hFuncsEq, hRfEq]; exact .unit
   · rw [hFuncsEq]
     exact eraseExpr_trapFree (hPure.defs_pure fid hFidDefs) hRfBody
-
-mutual
-  private theorem evalExpr_trapFree_ok {rProg : RProgram}
-      (hTf : RProgramTrapFree rProg) (bound : Nat) (env : List Value)
-      {expr : RExpr} (hExpr : RuntimeTrapFree expr) :
-      ∃ v, Fun.Runtime.evalExpr rProg bound env expr = .ok v := by
-    cases hExpr with
-    | int v => exact ⟨.int v, by simp [Fun.Runtime.evalExpr]⟩
-    | bool b => exact ⟨.bool b, by simp [Fun.Runtime.evalExpr]⟩
-    | unit => exact ⟨.unit, by simp [Fun.Runtime.evalExpr]⟩
-    | var idx =>
-      simp only [Fun.Runtime.evalExpr]
-      cases env[idx]? with
-      | none => exact ⟨.int (IntVal.zero .u64), rfl⟩
-      | some v => exact ⟨v, rfl⟩
-    | @letIn val body hVal hBody =>
-      obtain ⟨v, hv⟩ := evalExpr_trapFree_ok hTf bound env hVal
-      obtain ⟨w, hw⟩ := evalExpr_trapFree_ok hTf bound (v :: env) hBody
-      exact ⟨w, by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hv, hw]⟩
-    | @seq first second hFirst hSecond =>
-      obtain ⟨_, hF⟩ := evalExpr_trapFree_ok hTf bound env hFirst
-      obtain ⟨v, hS⟩ := evalExpr_trapFree_ok hTf bound env hSecond
-      exact ⟨v, by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hF, hS]⟩
-    | @ifElse cond thenBranch elseBranch hC hT hE =>
-      obtain ⟨cv, hcv⟩ := evalExpr_trapFree_ok hTf bound env hC
-      simp only [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hcv]
-      cases cv with
-      | bool b =>
-        cases b with
-        | false => exact evalExpr_trapFree_ok hTf bound env hE
-        | true => exact evalExpr_trapFree_ok hTf bound env hT
-      | int _ | unit | pair _ _ => exact ⟨.int (IntVal.zero .u64), rfl⟩
-    | @bin op l r hOp hL hR =>
-      obtain ⟨lv, hlv⟩ := evalExpr_trapFree_ok hTf bound env hL
-      obtain ⟨rv, hrv⟩ := evalExpr_trapFree_ok hTf bound env hR
-      cases hOp <;> cases lv <;> cases rv <;>
-        (simp only [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hlv, hrv];
-          try split) <;>
-        exact ⟨_, rfl⟩
-    | @call targetId args hArgs =>
-      simp only [Fun.Runtime.evalExpr]
-      by_cases hBound : targetId < bound
-      · by_cases hFuncs : targetId < rProg.funcs.size
-        · obtain ⟨argVals, hArgVals⟩ :=
-            evalArgs_trapFree_ok hTf bound env hArgs
-          simp only [hBound, hFuncs, ↓reduceDIte, Bind.bind, Except.bind,
-            hArgVals]
-          by_cases hLen :
-              (argVals.length == (rProg.funcs[targetId]).arity) = true
-          · simp only [hLen, ↓reduceIte]
-            exact evalExpr_trapFree_ok hTf targetId argVals.reverse
-              (hTf.funcs_trapFree targetId hFuncs)
-          · simp only [hLen, Bool.false_eq_true, ↓reduceIte]
-            exact ⟨.int (IntVal.zero .u64), rfl⟩
-        · simp [hBound, hFuncs]
-      · simp [hBound]
-    | @pair a b hA hB =>
-      obtain ⟨va, ha⟩ := evalExpr_trapFree_ok hTf bound env hA
-      obtain ⟨vb, hb⟩ := evalExpr_trapFree_ok hTf bound env hB
-      exact ⟨.pair va vb, by
-        simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, ha, hb]⟩
-    | @fst p hP =>
-      obtain ⟨vp, hp⟩ := evalExpr_trapFree_ok hTf bound env hP
-      simp only [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hp]
-      cases vp with
-      | pair va _ => exact ⟨va, rfl⟩
-      | int _ | bool _ | unit => exact ⟨.int (IntVal.zero .u64), rfl⟩
-    | @snd p hP =>
-      obtain ⟨vp, hp⟩ := evalExpr_trapFree_ok hTf bound env hP
-      simp only [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hp]
-      cases vp with
-      | pair _ vb => exact ⟨vb, rfl⟩
-      | int _ | bool _ | unit => exact ⟨.int (IntVal.zero .u64), rfl⟩
-  termination_by (bound, sizeOf expr)
-
-  private theorem evalArgs_trapFree_ok {rProg : RProgram}
-      (hTf : RProgramTrapFree rProg) (bound : Nat) (env : List Value)
-      {args : List RExpr} (hArgs : ∀ a ∈ args, RuntimeTrapFree a) :
-      ∃ vs, Fun.Runtime.evalArgs rProg bound env args = .ok vs := by
-    cases args with
-    | nil => exact ⟨[], by simp [Fun.Runtime.evalArgs]⟩
-    | cons a rest =>
-      have hA : RuntimeTrapFree a := hArgs a (by simp)
-      have hRest : ∀ x ∈ rest, RuntimeTrapFree x :=
-        fun x hx => hArgs x (by simp [hx])
-      obtain ⟨v, hv⟩ := evalExpr_trapFree_ok hTf bound env hA
-      obtain ⟨vs, hvs⟩ := evalArgs_trapFree_ok hTf bound env hRest
-      exact ⟨v :: vs, by
-        simp [Fun.Runtime.evalArgs, Bind.bind, Except.bind, hv, hvs]⟩
-  termination_by (bound, sizeOf args)
-end
 
 private inductive FrameTrapFree : Frame → Prop where
   | letBody (env : List Value) {body : RExpr} :
@@ -1588,24 +1691,18 @@ private theorem steps_preserves_trapFree {rProg : RProgram}
   | refl => exact hState
   | step hStep _ ih => exact ih (step_preserves_trapFree hTf hState hStep)
 
-/-- Pure Core TT programs that erase successfully always evaluate to a
-    value without trapping in both `Fun.Runtime.eval` and CEK semantics. -/
+/-- Pure Core TT programs that erase successfully never trap in CEK
+    semantics. -/
 public theorem eraseProgram_pure_trap_freedom {prog : CProgram}
     {rProg : RProgram}
     (hPure : CorePure prog)
     (hErase : eraseProgram prog = .ok rProg) :
-    (∃ v, Fun.Runtime.eval rProg = .ok v) ∧
-      (∀ t : Trap,
-        ¬ Steps rProg (initState rProg (eraseProgram_main_lt hErase))
-          (finalState (.error t))) := by
+    ∀ t : Trap,
+      ¬ Steps rProg (initState rProg (eraseProgram_main_lt hErase))
+        (finalState (.error t)) := by
   have hTf := eraseProgram_trapFree hPure hErase
   have hMain := eraseProgram_main_lt hErase
-  have hEvalOk : ∃ v, Fun.Runtime.eval rProg = .ok v := by
-    unfold Fun.Runtime.eval
-    simp only [hMain, ↓reduceDIte]
-    exact evalExpr_trapFree_ok hTf rProg.mainId []
-      (hTf.funcs_trapFree rProg.mainId hMain)
-  refine ⟨hEvalOk, fun t hSteps => ?_⟩
+  intro t hSteps
   have hInit : StateTrapFree (initState rProg hMain) :=
     .eval [] (hTf.funcs_trapFree rProg.mainId hMain) (fun _ hf => by simp at hf)
   cases steps_preserves_trapFree hTf hInit hSteps

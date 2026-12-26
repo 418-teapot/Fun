@@ -1,7 +1,7 @@
 module
 
 public import Fun.Common.Error
-public import Fun.Core.NbE
+public import Fun.Core.Check
 import Fun.Elab.Builtin
 
 namespace Fun.Elab
@@ -41,11 +41,13 @@ public def explicitArgCount (m : FuncMeta) : Nat :=
 end FuncMeta
 
 public structure ElabCtx where
-  prog     : CProgram
-  funcMeta : List FuncMeta
-  locals   : List LocalBinding
-  lvl      : Nat
-  inType   : Bool
+  prog        : CProgram
+  funcMeta    : List FuncMeta
+  locals      : List LocalBinding
+  lvl         : Nat
+  inType      : Bool
+  selfRec     : Option SelfRecInfo := none
+  selfRecMeta : Option FuncMeta := none
 
 namespace ElabCtx
 
@@ -54,7 +56,14 @@ public def empty : ElabCtx :=
     funcMeta := []
     locals := []
     lvl := 0
-    inType := false }
+    inType := false
+    selfRec := none
+    selfRecMeta := none }
+
+public def checkBound (ctx : ElabCtx) : Nat :=
+  match ctx.selfRec with
+  | some info => info.defId
+  | none => ctx.prog.defs.size
 
 public def valEnv (ctx : ElabCtx) : List Val :=
   ctx.locals.map (fun b => b.val)

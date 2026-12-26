@@ -59,6 +59,20 @@ mutual
     · simp at hok
   termination_by (f1, 1)
 
+  /-- Fuel monotonicity for applying a list of argument values. -/
+  public theorem applyArgVals_fuel_mono {f1 f2 : Nat} {prog : CProgram}
+      {fn : Val} {args : List Val} {v : Val}
+      (hle : f1 ≤ f2)
+      (hok : applyArgVals f1 prog fn args = .ok v) :
+      applyArgVals f2 prog fn args = .ok v := by
+    cases args with
+    | nil => simpa [applyArgVals] using hok
+    | cons a rest =>
+      unfold applyArgVals at hok ⊢
+      bind_step hok (applyVal_fuel_mono hle)
+      exact applyArgVals_fuel_mono hle hok
+  termination_by (f1, args.length + 2)
+
   /-- Fuel monotonicity for evaluating a list of terms. -/
   public theorem evalList_fuel_mono {f1 f2 : Nat} {prog : CProgram}
       {env : List Val} {es : List Term} {vs : List Val}
@@ -184,7 +198,10 @@ mutual
           first
             | exact hok
             | exact eval_fuel_mono hle' hok
-            | (bind_step hok (evalList_fuel_mono hle'); exact hok)
+            | (bind_step hok (evalList_fuel_mono hle');
+                first
+                  | exact hok
+                  | exact applyArgVals_fuel_mono hle' hok)
             | (
               repeat bind_step hok (eval_fuel_mono hle')
               first

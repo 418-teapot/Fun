@@ -1703,13 +1703,100 @@ private def testIntEqSubst : IO Bool := do
     (.ok .trueIntro))
   return ok
 
+private def testRecCall : IO Bool := do
+  let mut ok := true
+  let sumDecCert : LiaCert :=
+    .splitNe 0
+      (.farkas [(0, 1), (5, 1)])
+      (.unwrap 0
+        (.farkas [(5, 1), (6, 1)])
+        (.farkas [(1, 1), (6, 1)])
+        (.farkas [(4, 1), (6, 1)]))
+  let sub1 := Term.primBin .wrappingSub .u64 (.var 1) (u64LitTerm 1)
+  let decGoal := Term.isTrue (Term.primBin .lt .u64 sub1 (.var 1))
+  let decProof := Term.liaProof .u64 (.var 0) decGoal sumDecCert
+  let sumToProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "sum_to"
+        unfold := false
+        piKind := .pure
+        params := [{ mult := .many, ty := u64TyTerm }]
+        retTy := u64TyTerm
+        decreases := some (.u64, .var 0)
+        body := .boolRec u64TyTerm
+          (.primBin .eq .u64 (.var 0) (u64LitTerm 0))
+          (u64LitTerm 0)
+          (.primBin .wrappingAdd .u64 (.var 1)
+            (.recCall 0 [sub1] decProof)) },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := u64TyTerm
+        body := .app (.defRef 0) (u64LitTerm 5) }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "checkProgram accepts recursive sum_to"
+    (checkProgram defaultFuel sumToProg) (.ok ()))
+  ok := ok && (<- assertEq "eraseAndRun sum_to(5) = 15"
+    (eraseAndRun sumToProg) (.ok (.ok (u64Val 15))))
+
+  -- Negative: non-decreasing recCall (n instead of n - 1)
+  let nonDecProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "bad_rec"
+        unfold := false
+        piKind := .pure
+        params := [{ mult := .many, ty := u64TyTerm }]
+        retTy := u64TyTerm
+        decreases := some (.u64, .var 0)
+        body := .recCall 0 [.var 0] .trueIntro },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := u64TyTerm
+        body := .app (.defRef 0) (u64LitTerm 1) }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "checkProgram rejects non-decreasing recCall"
+    (isTypeError (checkProgram defaultFuel nonDecProg)) true)
+
+  -- Negative: recCall outside recursive def
+  let outsideRecProg : CProgram := {
+    caps := #[]
+    defs := #[
+      { name := "not_rec"
+        unfold := false
+        piKind := .pure
+        params := [{ mult := .many, ty := u64TyTerm }]
+        retTy := u64TyTerm
+        body := .recCall 0 [.var 0] .trueIntro },
+      { name := "main"
+        unfold := false
+        piKind := .pure
+        params := []
+        retTy := u64TyTerm
+        body := u64LitTerm 0 }
+    ]
+    mainId := 1
+  }
+  ok := ok && (<- assertEq "checkProgram rejects recCall outside recursive def"
+    (isTypeError (checkProgram defaultFuel outsideRecProg)) true)
+  return ok
+
 public def runTests : IO Bool := do
   let ok1 <- testNbE
   let ok2 <- testErase
   let ok3 <- testCheck
   let ok4 <- testLia
   let ok5 <- testIntEqSubst
-  let ok := ok1 && ok2 && ok3 && ok4 && ok5
+  let ok6 <- testRecCall
+  let ok := ok1 && ok2 && ok3 && ok4 && ok5 && ok6
   if ok then
     IO.println "[Core] tests passed."
   return ok

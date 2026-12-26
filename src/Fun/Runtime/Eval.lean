@@ -20,113 +20,148 @@ open Fun.Common
   else
     .ok (.int (IntVal.zero .u64))
 
+@[expose] public def defaultEvalFuel : Nat := 1000000
+
+@[expose] public def evalBinOp (op : RBinOp) (lv rv : Value) :
+    Except Trap Value :=
+  match op, lv, rv with
+  | .wrappingAdd, .int a, .int b =>
+    match IntVal.wrappingAdd? a b with
+    | some res => .ok (.int res)
+    | none => .ok (.int (IntVal.zero .u64))
+  | .wrappingSub, .int a, .int b =>
+    match IntVal.wrappingSub? a b with
+    | some res => .ok (.int res)
+    | none => .ok (.int (IntVal.zero .u64))
+  | .wrappingMul, .int a, .int b =>
+    match IntVal.wrappingMul? a b with
+    | some res => .ok (.int res)
+    | none => .ok (.int (IntVal.zero .u64))
+  | .divUnchecked, .int a, .int b => evalDivRem false a b
+  | .remUnchecked, .int a, .int b => evalDivRem true a b
+  | .eq, .int a, .int b =>
+    match IntVal.eq? a b with
+    | some res => .ok (.bool res)
+    | none => .ok (.int (IntVal.zero .u64))
+  | .ne, .int a, .int b =>
+    match IntVal.ne? a b with
+    | some res => .ok (.bool res)
+    | none => .ok (.int (IntVal.zero .u64))
+  | .lt, .int a, .int b =>
+    match IntVal.lt? a b with
+    | some res => .ok (.bool res)
+    | none => .ok (.int (IntVal.zero .u64))
+  | .le, .int a, .int b =>
+    match IntVal.le? a b with
+    | some res => .ok (.bool res)
+    | none => .ok (.int (IntVal.zero .u64))
+  | _, _, _ => .ok (.int (IntVal.zero .u64))
+
 mutual
-  /-- Well-founded evaluator over `(bound, sizeOf expr)` with no fuel and
-      no `partial`. Evaluates subexpressions strictly left-to-right and
-      short-circuits on `Trap`. -/
-  @[expose] public def evalExpr (prog : RProgram) (bound : Nat)
-      (env : List Value) (expr : RExpr) : Except Trap Value :=
+  /-- Fuel-indexed evaluator over `(fuel, sizeOf expr)` with no `partial`.
+      Evaluates subexpressions strictly left-to-right, short-circuits on
+      `Trap`, and returns `none` when call fuel is exhausted. -/
+  @[expose] public def evalExprFuel (fuel : Nat) (prog : RProgram)
+      (env : List Value) (expr : RExpr) : Option (Except Trap Value) :=
     match expr with
-    | .int v => .ok (.int v)
-    | .bool b => .ok (.bool b)
-    | .unit => .ok .unit
-    | .trap reason => .error reason
+    | .int v => some (.ok (.int v))
+    | .bool b => some (.ok (.bool b))
+    | .unit => some (.ok .unit)
+    | .trap reason => some (.error reason)
     | .var idx =>
       match env[idx]? with
-      | some v => .ok v
-      | none => .ok (.int (IntVal.zero .u64))
-    | .letIn valExpr bodyExpr => do
-      let v <- evalExpr prog bound env valExpr
-      evalExpr prog bound (v :: env) bodyExpr
-    | .seq first second => do
-      let _ <- evalExpr prog bound env first
-      evalExpr prog bound env second
-    | .ifElse cond thenBranch elseBranch => do
-      let cv <- evalExpr prog bound env cond
-      match cv with
-      | .bool true => evalExpr prog bound env thenBranch
-      | .bool false => evalExpr prog bound env elseBranch
-      | _ => .ok (.int (IntVal.zero .u64))
-    | .bin op l r => do
-      let lv <- evalExpr prog bound env l
-      let rv <- evalExpr prog bound env r
-      match op, lv, rv with
-      | .wrappingAdd, .int a, .int b =>
-        match IntVal.wrappingAdd? a b with
-        | some res => .ok (.int res)
-        | none => .ok (.int (IntVal.zero .u64))
-      | .wrappingSub, .int a, .int b =>
-        match IntVal.wrappingSub? a b with
-        | some res => .ok (.int res)
-        | none => .ok (.int (IntVal.zero .u64))
-      | .wrappingMul, .int a, .int b =>
-        match IntVal.wrappingMul? a b with
-        | some res => .ok (.int res)
-        | none => .ok (.int (IntVal.zero .u64))
-      | .divUnchecked, .int a, .int b => evalDivRem false a b
-      | .remUnchecked, .int a, .int b => evalDivRem true a b
-      | .eq, .int a, .int b =>
-        match IntVal.eq? a b with
-        | some res => .ok (.bool res)
-        | none => .ok (.int (IntVal.zero .u64))
-      | .ne, .int a, .int b =>
-        match IntVal.ne? a b with
-        | some res => .ok (.bool res)
-        | none => .ok (.int (IntVal.zero .u64))
-      | .lt, .int a, .int b =>
-        match IntVal.lt? a b with
-        | some res => .ok (.bool res)
-        | none => .ok (.int (IntVal.zero .u64))
-      | .le, .int a, .int b =>
-        match IntVal.le? a b with
-        | some res => .ok (.bool res)
-        | none => .ok (.int (IntVal.zero .u64))
-      | _, _, _ => .ok (.int (IntVal.zero .u64))
-    | .call targetId args => do
-      if _hBound : targetId < bound then
-        if hFuncs : targetId < prog.funcs.size then
-          let fn := prog.funcs[targetId]
-          let argVals <- evalArgs prog bound env args
+      | some v => some (.ok v)
+      | none => some (.ok (.int (IntVal.zero .u64)))
+    | .letIn valExpr bodyExpr =>
+      match evalExprFuel fuel prog env valExpr with
+      | some (.ok v) => evalExprFuel fuel prog (v :: env) bodyExpr
+      | some (.error trap) => some (.error trap)
+      | none => none
+    | .seq first second =>
+      match evalExprFuel fuel prog env first with
+      | some (.ok _) => evalExprFuel fuel prog env second
+      | some (.error trap) => some (.error trap)
+      | none => none
+    | .ifElse cond thenBranch elseBranch =>
+      match evalExprFuel fuel prog env cond with
+      | some (.ok (.bool true)) => evalExprFuel fuel prog env thenBranch
+      | some (.ok (.bool false)) => evalExprFuel fuel prog env elseBranch
+      | some (.ok _) => some (.ok (.int (IntVal.zero .u64)))
+      | some (.error trap) => some (.error trap)
+      | none => none
+    | .bin op l r =>
+      match evalExprFuel fuel prog env l with
+      | some (.ok lv) =>
+        match evalExprFuel fuel prog env r with
+        | some (.ok rv) => some (evalBinOp op lv rv)
+        | some (.error trap) => some (.error trap)
+        | none => none
+      | some (.error trap) => some (.error trap)
+      | none => none
+    | .call targetId args =>
+      if hFuncs : targetId < prog.funcs.size then
+        let fn := prog.funcs[targetId]
+        match evalArgsFuel fuel prog env args with
+        | some (.ok argVals) =>
           if argVals.length == fn.arity then
-            evalExpr prog targetId argVals.reverse fn.body
+            match fuel with
+            | 0 => none
+            | fuel' + 1 => evalExprFuel fuel' prog argVals.reverse fn.body
           else
-            .ok (.int (IntVal.zero .u64))
-        else
-          .ok (.int (IntVal.zero .u64))
+            some (.ok (.int (IntVal.zero .u64)))
+        | some (.error trap) => some (.error trap)
+        | none => none
       else
-        .ok (.int (IntVal.zero .u64))
-    | .pair a b => do
-      let va <- evalExpr prog bound env a
-      let vb <- evalExpr prog bound env b
-      .ok (.pair va vb)
-    | .fst p => do
-      let vp <- evalExpr prog bound env p
-      match vp with
-      | .pair a _ => .ok a
-      | _ => .ok (.int (IntVal.zero .u64))
-    | .snd p => do
-      let vp <- evalExpr prog bound env p
-      match vp with
-      | .pair _ b => .ok b
-      | _ => .ok (.int (IntVal.zero .u64))
-  termination_by (bound, sizeOf expr)
+        some (.ok (.int (IntVal.zero .u64)))
+    | .pair a b =>
+      match evalExprFuel fuel prog env a with
+      | some (.ok va) =>
+        match evalExprFuel fuel prog env b with
+        | some (.ok vb) => some (.ok (.pair va vb))
+        | some (.error trap) => some (.error trap)
+        | none => none
+      | some (.error trap) => some (.error trap)
+      | none => none
+    | .fst p =>
+      match evalExprFuel fuel prog env p with
+      | some (.ok (.pair a _)) => some (.ok a)
+      | some (.ok _) => some (.ok (.int (IntVal.zero .u64)))
+      | some (.error trap) => some (.error trap)
+      | none => none
+    | .snd p =>
+      match evalExprFuel fuel prog env p with
+      | some (.ok (.pair _ b)) => some (.ok b)
+      | some (.ok _) => some (.ok (.int (IntVal.zero .u64)))
+      | some (.error trap) => some (.error trap)
+      | none => none
+  termination_by (fuel, sizeOf expr)
 
-  @[expose] public def evalArgs (prog : RProgram) (bound : Nat)
-      (env : List Value) (args : List RExpr) : Except Trap (List Value) :=
+  @[expose] public def evalArgsFuel (fuel : Nat) (prog : RProgram)
+      (env : List Value) (args : List RExpr) :
+      Option (Except Trap (List Value)) :=
     match args with
-    | [] => .ok []
-    | a :: rest => do
-      let v <- evalExpr prog bound env a
-      let vs <- evalArgs prog bound env rest
-      .ok (v :: vs)
-  termination_by (bound, sizeOf args)
+    | [] => some (.ok [])
+    | a :: rest =>
+      match evalExprFuel fuel prog env a with
+      | some (.ok v) =>
+        match evalArgsFuel fuel prog env rest with
+        | some (.ok vs) => some (.ok (v :: vs))
+        | some (.error trap) => some (.error trap)
+        | none => none
+      | some (.error trap) => some (.error trap)
+      | none => none
+  termination_by (fuel, sizeOf args)
 end
 
+@[expose] public def evalFuel (fuel : Nat) (prog : RProgram) :
+    Option (Except Trap Value) :=
+  match prog.funcs[prog.mainId]? with
+  | some mainFn => evalExprFuel fuel prog [] mainFn.body
+  | none => some (.ok (.int (IntVal.zero .u64)))
+
 @[expose] public def eval (prog : RProgram) : Except Trap Value :=
-  if h : prog.mainId < prog.funcs.size then
-    let mainFn := prog.funcs[prog.mainId]
-    evalExpr prog prog.mainId [] mainFn.body
-  else
-    .ok (.int (IntVal.zero .u64))
+  match evalFuel defaultEvalFuel prog with
+  | some res => res
+  | none => .error .contractViolation
 
 end Fun.Runtime

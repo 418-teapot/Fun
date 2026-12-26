@@ -102,192 +102,194 @@ public theorem valSortIsSpace0_fuel_mono {f1 f2 : Nat} {prog : CProgram}
 
 mutual
   /-- Declarative Core TT typing judgment mirroring `Fun.Core.Check`. -/
-  public inductive HasType (fuel : Nat) (prog : CProgram) (bound : Nat) :
+  public inductive HasType (fuel : Nat) (prog : CProgram) (bound : Nat)
+      (selfRec : Option SelfRecInfo) :
       CheckStage → Bool → CheckCtx → Term → Val → Prop where
     | space {allowCap : Bool} {ctx : CheckCtx} (lvl : Nat) :
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased allowCap ctx
         (.space lvl) (.space (lvl + 1))
     | intTy {allowCap : Bool} {ctx : CheckCtx} (ty : IntType) :
-      HasType fuel prog bound .erased allowCap ctx (.intTy ty) (.space 0)
+      HasType fuel prog bound selfRec .erased allowCap ctx
+        (.intTy ty) (.space 0)
     | unitTy {allowCap : Bool} {ctx : CheckCtx} :
-      HasType fuel prog bound .erased allowCap ctx .unitTy (.space 0)
+      HasType fuel prog bound selfRec .erased allowCap ctx .unitTy (.space 0)
     | unitLit {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx} :
-      HasType fuel prog bound stage allowCap ctx .unitLit .unitTy
+      HasType fuel prog bound selfRec stage allowCap ctx .unitLit .unitTy
     | unitRec {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {motive scrut body : Term} {n : Nat}
         {bodyTy scrutVal resTy : Val} :
-      HasType fuel prog bound .erased false
+      HasType fuel prog bound selfRec .erased false
         (ctx.pushFresh .many .unitTy false) motive (.space n) →
       (stage = .runtime → n = 0) →
-      HasType fuel prog bound stage allowCap ctx scrut .unitTy →
+      HasType fuel prog bound selfRec stage allowCap ctx scrut .unitTy →
       eval fuel prog (.unitLit :: ctx.env) motive = .ok bodyTy →
-      HasType fuel prog bound stage allowCap ctx body bodyTy →
+      HasType fuel prog bound selfRec stage allowCap ctx body bodyTy →
       eval fuel prog ctx.env scrut = .ok scrutVal →
       eval fuel prog (scrutVal :: ctx.env) motive = .ok resTy →
-      HasType fuel prog bound stage allowCap ctx
+      HasType fuel prog bound selfRec stage allowCap ctx
         (.unitRec motive scrut body) resTy
     | boolTy {allowCap : Bool} {ctx : CheckCtx} :
-      HasType fuel prog bound .erased allowCap ctx .boolTy (.space 0)
+      HasType fuel prog bound selfRec .erased allowCap ctx .boolTy (.space 0)
     | boolLit {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         (b : Bool) :
-      HasType fuel prog bound stage allowCap ctx (.boolLit b) .boolTy
+      HasType fuel prog bound selfRec stage allowCap ctx (.boolLit b) .boolTy
     | boolRec {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {motive scrut thenBranch elseBranch : Term} {mSort : Val}
         {scrutVal thenTy elseTy resTy : Val} :
-      HasType fuel prog bound .erased false
+      HasType fuel prog bound selfRec .erased false
         (ctx.pushFresh .many .boolTy false) motive mSort →
       isValidMotiveSort stage mSort = true →
-      HasType fuel prog bound stage allowCap ctx scrut .boolTy →
+      HasType fuel prog bound selfRec stage allowCap ctx scrut .boolTy →
       eval fuel prog ctx.env scrut = .ok scrutVal →
       eval fuel prog (.boolLit true :: ctx.env) motive = .ok thenTy →
-      HasType fuel prog bound stage allowCap
+      HasType fuel prog bound selfRec stage allowCap
         (ctx.pushFresh .zero
           (boolPathPremise prog (ctx.entries.map (fun e => e.isCap))
             scrut scrutVal false) false)
         thenBranch thenTy →
       eval fuel prog (.boolLit false :: ctx.env) motive = .ok elseTy →
-      HasType fuel prog bound stage allowCap
+      HasType fuel prog bound selfRec stage allowCap
         (ctx.pushFresh .zero
           (boolPathPremise prog (ctx.entries.map (fun e => e.isCap))
             scrut scrutVal true) false)
         elseBranch elseTy →
       eval fuel prog (scrutVal :: ctx.env) motive = .ok resTy →
-      HasType fuel prog bound stage allowCap ctx
+      HasType fuel prog bound selfRec stage allowCap ctx
         (.boolRec motive scrut thenBranch elseBranch) resTy
     | neverTy {allowCap : Bool} {ctx : CheckCtx} :
-      HasType fuel prog bound .erased allowCap ctx .neverTy (.space 0)
+      HasType fuel prog bound selfRec .erased allowCap ctx .neverTy (.space 0)
     | neverRec {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {motive scrut : Term} {mSort scrutVal resTy : Val} :
-      HasType fuel prog bound .erased false
+      HasType fuel prog bound selfRec .erased false
         (ctx.pushFresh .many .neverTy false) motive mSort →
       isValidMotiveSort stage mSort = true →
-      HasType fuel prog bound stage allowCap ctx scrut .neverTy →
+      HasType fuel prog bound selfRec stage allowCap ctx scrut .neverTy →
       eval fuel prog ctx.env scrut = .ok scrutVal →
       eval fuel prog (scrutVal :: ctx.env) motive = .ok resTy →
-      HasType fuel prog bound stage allowCap ctx
+      HasType fuel prog bound selfRec stage allowCap ctx
         (.neverRec motive scrut) resTy
     | trapAbort {ctx : CheckCtx} (reason : CoreTrapReason) {capArg : Term} :
       0 < prog.caps.size →
-      HasType fuel prog bound .runtime true ctx capArg (.capRef 0) →
-      HasType fuel prog bound .runtime true ctx
+      HasType fuel prog bound selfRec .runtime true ctx capArg (.capRef 0) →
+      HasType fuel prog bound selfRec .runtime true ctx
         (.trapAbort reason capArg) .neverTy
     | annSpace {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {term ty : Term} {n : Nat} {tyVal : Val} :
-      HasType fuel prog bound .erased false ctx ty (.space n) →
+      HasType fuel prog bound selfRec .erased false ctx ty (.space n) →
       (stage = .runtime → n = 0) →
       eval fuel prog ctx.env ty = .ok tyVal →
-      HasType fuel prog bound stage allowCap ctx term tyVal →
-      HasType fuel prog bound stage allowCap ctx (.ann term ty) tyVal
+      HasType fuel prog bound selfRec stage allowCap ctx term tyVal →
+      HasType fuel prog bound selfRec stage allowCap ctx (.ann term ty) tyVal
     | annCap {ctx : CheckCtx} {term ty : Term} {tyVal : Val} :
-      HasType fuel prog bound .erased false ctx ty .cap →
+      HasType fuel prog bound selfRec .erased false ctx ty .cap →
       eval fuel prog ctx.env ty = .ok tyVal →
-      HasType fuel prog bound .runtime true ctx term tyVal →
-      HasType fuel prog bound .runtime true ctx (.ann term ty) tyVal
+      HasType fuel prog bound selfRec .runtime true ctx term tyVal →
+      HasType fuel prog bound selfRec .runtime true ctx (.ann term ty) tyVal
     | annProp {allowCap : Bool} {ctx : CheckCtx}
         {term ty : Term} {tyVal : Val} :
-      HasType fuel prog bound .erased false ctx ty .prop →
+      HasType fuel prog bound selfRec .erased false ctx ty .prop →
       eval fuel prog ctx.env ty = .ok tyVal →
-      HasType fuel prog bound .erased false ctx term tyVal →
-      HasType fuel prog bound .erased allowCap ctx (.ann term ty) tyVal
+      HasType fuel prog bound selfRec .erased false ctx term tyVal →
+      HasType fuel prog bound selfRec .erased allowCap ctx (.ann term ty) tyVal
     | capRef {allowCap : Bool} {ctx : CheckCtx} {capId : Nat} :
       capId < prog.caps.size →
-      HasType fuel prog bound .erased allowCap ctx (.capRef capId) .cap
+      HasType fuel prog bound selfRec .erased allowCap ctx (.capRef capId) .cap
     | piPure {allowCap : Bool} {ctx : CheckCtx}
         {mult : Mult} {dom cod : Term}
         {n m : Nat} {domVal : Val} :
-      HasType fuel prog bound .erased false ctx dom (.space n) →
+      HasType fuel prog bound selfRec .erased false ctx dom (.space n) →
       eval fuel prog ctx.env dom = .ok domVal →
-      HasType fuel prog bound .erased false
+      HasType fuel prog bound selfRec .erased false
         (ctx.pushFresh mult domVal false) cod (.space m) →
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased allowCap ctx
         (.pi .pure mult dom cod) (.space (Nat.max n m))
     | piPureProp {allowCap : Bool} {ctx : CheckCtx}
         {mult : Mult} {dom cod : Term} {n : Nat} {domVal : Val} :
-      HasType fuel prog bound .erased false ctx dom (.space n) →
+      HasType fuel prog bound selfRec .erased false ctx dom (.space n) →
       eval fuel prog ctx.env dom = .ok domVal →
-      HasType fuel prog bound .erased false
+      HasType fuel prog bound selfRec .erased false
         (ctx.pushFresh mult domVal false) cod .prop →
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased allowCap ctx
         (.pi .pure mult dom cod) .prop
     | piCapSpace {allowCap : Bool} {ctx : CheckCtx}
         {mult : Mult} {dom cod : Term}
         {n : Nat} {domVal codSort : Val} :
-      HasType fuel prog bound .erased false ctx dom (.space n) →
+      HasType fuel prog bound selfRec .erased false ctx dom (.space n) →
       eval fuel prog ctx.env dom = .ok domVal →
-      HasType fuel prog bound .erased false
+      HasType fuel prog bound selfRec .erased false
         (ctx.pushFresh mult domVal false) cod codSort →
       IsCapCodSort codSort →
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased allowCap ctx
         (.pi .cap mult dom cod) .cap
     | piPropSpace {allowCap : Bool} {ctx : CheckCtx}
         {dom cod : Term} {m : Nat} {domVal : Val} :
-      HasType fuel prog bound .erased false ctx dom .prop →
+      HasType fuel prog bound selfRec .erased false ctx dom .prop →
       eval fuel prog ctx.env dom = .ok domVal →
-      HasType fuel prog bound .erased false
+      HasType fuel prog bound selfRec .erased false
         (ctx.pushFresh .zero domVal false) cod (.space m) →
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased allowCap ctx
         (.pi .pure .zero dom cod) (.space m)
     | piPropProp {allowCap : Bool} {ctx : CheckCtx}
         {dom cod : Term} {domVal : Val} :
-      HasType fuel prog bound .erased false ctx dom .prop →
+      HasType fuel prog bound selfRec .erased false ctx dom .prop →
       eval fuel prog ctx.env dom = .ok domVal →
-      HasType fuel prog bound .erased false
+      HasType fuel prog bound selfRec .erased false
         (ctx.pushFresh .zero domVal false) cod .prop →
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased allowCap ctx
         (.pi .pure .zero dom cod) .prop
     | piPropCap {allowCap : Bool} {ctx : CheckCtx}
         {dom cod : Term} {domVal codSort : Val} :
-      HasType fuel prog bound .erased false ctx dom .prop →
+      HasType fuel prog bound selfRec .erased false ctx dom .prop →
       eval fuel prog ctx.env dom = .ok domVal →
-      HasType fuel prog bound .erased false
+      HasType fuel prog bound selfRec .erased false
         (ctx.pushFresh .zero domVal false) cod codSort →
       IsCapCodSort codSort →
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased allowCap ctx
         (.pi .cap .zero dom cod) .cap
     | piCapCap {allowCap : Bool} {ctx : CheckCtx}
         {mult : Mult} {dom cod : Term}
         {domVal codSort : Val} :
       mult ≠ .zero →
-      HasType fuel prog bound .erased false ctx dom .cap →
+      HasType fuel prog bound selfRec .erased false ctx dom .cap →
       eval fuel prog ctx.env dom = .ok domVal →
-      HasType fuel prog bound .erased false
+      HasType fuel prog bound selfRec .erased false
         (ctx.pushFresh mult domVal true) cod codSort →
       IsCapCodSort codSort →
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased allowCap ctx
         (.pi .cap mult dom cod) .cap
     | lam {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {kind : PiKind} {mult : Mult} {domVal : Val} {codCl : Closure}
         {body : Term} {codTy : Val} :
       (kind = .cap → stage = .runtime ∧ allowCap = true) →
       applyClosure fuel prog codCl (.neu (.var ctx.lvl)) = .ok codTy →
-      HasType fuel prog bound stage
+      HasType fuel prog bound selfRec stage
         (if stage == .erased then false else kind == .cap && allowCap)
         (ctx.pushFresh mult domVal
           (match domVal with
             | .capRef _ | .pi .cap _ _ _ => true
             | _ => false))
         body codTy →
-      HasType fuel prog bound stage allowCap ctx
+      HasType fuel prog bound selfRec stage allowCap ctx
         (.lam body) (.pi kind mult domVal codCl)
     | app {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {fn arg : Term} {kind : PiKind} {mult : Mult} {domVal : Val}
         {codCl : Closure} {argVal resTy : Val} :
-      HasType fuel prog bound stage allowCap ctx fn
+      HasType fuel prog bound selfRec stage allowCap ctx fn
         (.pi kind mult domVal codCl) →
       (kind = .cap → stage = .runtime ∧ allowCap = true) →
-      HasType fuel prog bound
+      HasType fuel prog bound selfRec
         (if mult == .zero then .erased else stage)
         (if mult == .zero then false else allowCap)
         ctx arg domVal →
       eval fuel prog ctx.env arg = .ok argVal →
       applyClosure fuel prog codCl argVal = .ok resTy →
-      HasType fuel prog bound stage allowCap ctx (.app fn arg) resTy
+      HasType fuel prog bound selfRec stage allowCap ctx (.app fn arg) resTy
     | var {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {ix : Nat} {entry : CheckEntry} :
       ctx.entries[ix]? = some entry →
       (stage = .runtime → entry.mult ≠ .zero) →
       (entry.isCap = true → stage = .runtime ∧ allowCap = true) →
-      HasType fuel prog bound stage allowCap ctx (.var ix) entry.ty
+      HasType fuel prog bound selfRec stage allowCap ctx (.var ix) entry.ty
     | defRef {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {id : Nat} {d : CDef} {ty : Val} :
       id < bound →
@@ -295,64 +297,66 @@ mutual
       (d.piKind = .cap → stage = .runtime ∧ allowCap = true) →
       ((d.retTy == .space 0) = true → stage = .erased) →
       eval fuel prog [] (buildDefPi d.piKind d.params d.retTy) = .ok ty →
-      HasType fuel prog bound stage allowCap ctx (.defRef id) ty
+      HasType fuel prog bound selfRec stage allowCap ctx (.defRef id) ty
     | letSpace {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {mult : Mult} {ty val body : Term} {n : Nat}
         {tyVal valSem bodyTy : Val} :
-      HasType fuel prog bound .erased false ctx ty (.space n) →
+      HasType fuel prog bound selfRec .erased false ctx ty (.space n) →
       (stage = .runtime → mult ≠ .zero → n = 0) →
       eval fuel prog ctx.env ty = .ok tyVal →
-      HasType fuel prog bound
+      HasType fuel prog bound selfRec
         (if mult == .zero then .erased else stage)
         (if mult == .zero then false else allowCap)
         ctx val tyVal →
       eval fuel prog ctx.env val = .ok valSem →
-      HasType fuel prog bound stage allowCap
+      HasType fuel prog bound selfRec stage allowCap
         (ctx.push mult tyVal false valSem) body bodyTy →
-      HasType fuel prog bound stage allowCap ctx
+      HasType fuel prog bound selfRec stage allowCap ctx
         (.letIn mult ty val body) bodyTy
     | letCap {ctx : CheckCtx} {mult : Mult} {ty val body : Term}
         {tyVal valSem bodyTy : Val} :
       mult ≠ .zero →
-      HasType fuel prog bound .erased false ctx ty .cap →
+      HasType fuel prog bound selfRec .erased false ctx ty .cap →
       eval fuel prog ctx.env ty = .ok tyVal →
-      HasType fuel prog bound .runtime true ctx val tyVal →
+      HasType fuel prog bound selfRec .runtime true ctx val tyVal →
       eval fuel prog ctx.env val = .ok valSem →
-      HasType fuel prog bound .runtime true
+      HasType fuel prog bound selfRec .runtime true
         (ctx.push mult tyVal true valSem) body bodyTy →
-      HasType fuel prog bound .runtime true ctx
+      HasType fuel prog bound selfRec .runtime true ctx
         (.letIn mult ty val body) bodyTy
     | letProp {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {ty val body : Term} {tyVal valSem bodyTy : Val} :
-      HasType fuel prog bound .erased false ctx ty .prop →
+      HasType fuel prog bound selfRec .erased false ctx ty .prop →
       eval fuel prog ctx.env ty = .ok tyVal →
-      HasType fuel prog bound .erased false ctx val tyVal →
+      HasType fuel prog bound selfRec .erased false ctx val tyVal →
       eval fuel prog ctx.env val = .ok valSem →
-      HasType fuel prog bound stage allowCap
+      HasType fuel prog bound selfRec stage allowCap
         (ctx.push .zero tyVal false valSem) body bodyTy →
-      HasType fuel prog bound stage allowCap ctx
+      HasType fuel prog bound selfRec stage allowCap ctx
         (.letIn .zero ty val body) bodyTy
     | intLit {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         (v : IntVal) :
-      HasType fuel prog bound stage allowCap ctx (.intLit v) (.intTy v.ty)
+      HasType fuel prog bound selfRec stage allowCap ctx (.intLit v)
+        (.intTy v.ty)
     | primWrapping {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {op : CoreBinOp} (ty : IntType) {left right : Term} :
       IsIntBinOp op →
-      HasType fuel prog bound stage allowCap ctx left (.intTy ty) →
-      HasType fuel prog bound stage allowCap ctx right (.intTy ty) →
-      HasType fuel prog bound stage allowCap ctx
+      HasType fuel prog bound selfRec stage allowCap ctx left (.intTy ty) →
+      HasType fuel prog bound selfRec stage allowCap ctx right (.intTy ty) →
+      HasType fuel prog bound selfRec stage allowCap ctx
         (.primBin op ty left right) (.intTy ty)
     | primCmp {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {op : CoreBinOp} (ty : IntType) {left right : Term} :
       IsCmpBinOp op →
-      HasType fuel prog bound stage allowCap ctx left (.intTy ty) →
-      HasType fuel prog bound stage allowCap ctx right (.intTy ty) →
-      HasType fuel prog bound stage allowCap ctx
+      HasType fuel prog bound selfRec stage allowCap ctx left (.intTy ty) →
+      HasType fuel prog bound selfRec stage allowCap ctx right (.intTy ty) →
+      HasType fuel prog bound selfRec stage allowCap ctx
         (.primBin op ty left right) .boolTy
     | tupleTy {allowCap : Bool} {ctx : CheckCtx} {fs : List Term} :
       2 ≤ fs.length →
-      WellTypedTupleFields fuel prog bound ctx fs →
-      HasType fuel prog bound .erased allowCap ctx (.tupleTy fs) (.space 0)
+      WellTypedTupleFields fuel prog bound selfRec ctx fs →
+      HasType fuel prog bound selfRec .erased allowCap ctx (.tupleTy fs)
+        (.space 0)
     | tupleLit {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {es : List Term} {expected : Val} {baseOnly : Bool}
         {env : List Val} {fields : List Term} {elemVals : List Val}
@@ -361,195 +365,235 @@ mutual
       valSortIsSpace0 fuel prog ctx.tyEnv expected = .ok true →
       baseOfVal expected = .ok (.tupleTy baseOnly env fields) →
       fields.length = es.length →
-      WellTypedTupleElems fuel prog bound stage allowCap ctx env fields es
-        elemVals →
+      WellTypedTupleElems fuel prog bound selfRec stage allowCap ctx env fields
+        es elemVals →
       predOfVal fuel prog expected (.tupleLit elemVals) = .ok predTarget →
       clauseSubset fuel prog ctx.tyEnv .propTrue predTarget = .ok true →
-      HasType fuel prog bound stage allowCap ctx (.tupleLit es) expected
+      HasType fuel prog bound selfRec stage allowCap ctx (.tupleLit es) expected
     | tupleProj {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {ix arity : Nat} {tuple : Term} {tTy : Val} {baseOnly : Bool}
         {env : List Val} {fields : List Term} {tVal fieldTy resTy : Val} :
-      HasType fuel prog bound stage allowCap ctx tuple tTy →
+      HasType fuel prog bound selfRec stage allowCap ctx tuple tTy →
       baseOfVal tTy = .ok (.tupleTy baseOnly env fields) →
       fields.length = arity → 2 ≤ arity → ix < arity →
       eval fuel prog ctx.env tuple = .ok tVal →
       evalTupleFieldType fuel prog env fields 0 ix arity
         (unrefineVal tVal) = .ok fieldTy →
       baseOfVal fieldTy = .ok resTy →
-      HasType fuel prog bound stage allowCap ctx
+      HasType fuel prog bound selfRec stage allowCap ctx
         (.tupleProj ix arity tuple) resTy
     | refineTy {allowCap : Bool} {ctx : CheckCtx} {ty pred : Term}
         {tyVal : Val} :
-      HasType fuel prog bound .erased false ctx ty (.space 0) →
+      HasType fuel prog bound selfRec .erased false ctx ty (.space 0) →
       eval fuel prog ctx.env ty = .ok tyVal →
-      HasType fuel prog bound .erased false
+      HasType fuel prog bound selfRec .erased false
         (ctx.pushFresh .many tyVal false) pred .prop →
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased allowCap ctx
         (.refineTy ty pred) (.space 0)
     | baseOf {allowCap : Bool} {ctx : CheckCtx} {ty : Term} :
-      HasType fuel prog bound .erased false ctx ty (.space 0) →
-      HasType fuel prog bound .erased allowCap ctx (.baseOf ty) (.space 0)
+      HasType fuel prog bound selfRec .erased false ctx ty (.space 0) →
+      HasType fuel prog bound selfRec .erased allowCap ctx (.baseOf ty)
+        (.space 0)
     | refineMk {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {val proof : Term} {expected baseExp vVal predExp : Val} :
       valSortIsSpace0 fuel prog ctx.tyEnv expected = .ok true →
       baseOfVal expected = .ok baseExp →
-      HasType fuel prog bound stage allowCap ctx val baseExp →
+      HasType fuel prog bound selfRec stage allowCap ctx val baseExp →
       eval fuel prog ctx.env val = .ok vVal →
       predOfVal fuel prog expected (unrefineVal vVal) = .ok predExp →
-      HasType fuel prog bound .erased false ctx proof predExp →
-      HasType fuel prog bound stage allowCap ctx
+      HasType fuel prog bound selfRec .erased false ctx proof predExp →
+      HasType fuel prog bound selfRec stage allowCap ctx
         (.refineMk val proof) expected
     | unrefine {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {term : Term} {tTy resTy : Val} :
-      HasType fuel prog bound stage allowCap ctx term tTy →
+      HasType fuel prog bound selfRec stage allowCap ctx term tTy →
       valSortIsSpace0 fuel prog ctx.tyEnv tTy = .ok true →
       baseOfVal tTy = .ok resTy →
-      HasType fuel prog bound stage allowCap ctx (.unrefine term) resTy
+      HasType fuel prog bound selfRec stage allowCap ctx (.unrefine term) resTy
     | proofOf {allowCap : Bool} {ctx : CheckCtx} {term : Term}
         {tTy tVal resTy : Val} :
-      HasType fuel prog bound .erased false ctx term tTy →
+      HasType fuel prog bound selfRec .erased false ctx term tTy →
       valSortIsSpace0 fuel prog ctx.tyEnv tTy = .ok true →
       eval fuel prog ctx.env term = .ok tVal →
       predOfVal fuel prog tTy (unrefineVal tVal) = .ok resTy →
-      HasType fuel prog bound .erased allowCap ctx (.proofOf term) resTy
+      HasType fuel prog bound selfRec .erased allowCap ctx (.proofOf term) resTy
     | liftTy {allowCap : Bool} {ctx : CheckCtx}
         {delta : Nat} {ty : Term} {n : Nat} :
-      HasType fuel prog bound .erased false ctx ty (.space n) →
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased false ctx ty (.space n) →
+      HasType fuel prog bound selfRec .erased allowCap ctx
         (.liftTy delta ty) (.space (n + delta))
     | lift {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {delta : Nat} {v : Term} {innerTy : Val} :
-      HasType fuel prog bound stage allowCap ctx v innerTy →
-      HasType fuel prog bound stage allowCap ctx
+      HasType fuel prog bound selfRec stage allowCap ctx v innerTy →
+      HasType fuel prog bound selfRec stage allowCap ctx
         (.lift v) (.liftTy delta innerTy)
     | lower {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {delta : Nat} {v : Term} {innerTy : Val} :
-      HasType fuel prog bound stage allowCap ctx v (.liftTy delta innerTy) →
-      HasType fuel prog bound stage allowCap ctx (.lower v) innerTy
+      HasType fuel prog bound selfRec stage allowCap ctx v
+        (.liftTy delta innerTy) →
+      HasType fuel prog bound selfRec stage allowCap ctx (.lower v) innerTy
     | prop {allowCap : Bool} {ctx : CheckCtx} :
-      HasType fuel prog bound .erased allowCap ctx .prop (.space 1)
+      HasType fuel prog bound selfRec .erased allowCap ctx .prop (.space 1)
     | propTrue {allowCap : Bool} {ctx : CheckCtx} :
-      HasType fuel prog bound .erased allowCap ctx .propTrue .prop
+      HasType fuel prog bound selfRec .erased allowCap ctx .propTrue .prop
     | propAnd {allowCap : Bool} {ctx : CheckCtx} {left right : Term}
         {lVal : Val} :
-      HasType fuel prog bound .erased false ctx left .prop →
+      HasType fuel prog bound selfRec .erased false ctx left .prop →
       eval fuel prog ctx.env left = .ok lVal →
-      HasType fuel prog bound .erased false
+      HasType fuel prog bound selfRec .erased false
         (ctx.pushFresh .zero lVal false) right .prop →
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased allowCap ctx
         (.propAnd left right) .prop
     | predOf {allowCap : Bool} {ctx : CheckCtx} {ty val : Term}
         {tyVal bTy : Val} :
-      HasType fuel prog bound .erased false ctx ty (.space 0) →
+      HasType fuel prog bound selfRec .erased false ctx ty (.space 0) →
       eval fuel prog ctx.env ty = .ok tyVal →
       baseOfVal tyVal = .ok bTy →
-      HasType fuel prog bound .erased false ctx val bTy →
-      HasType fuel prog bound .erased allowCap ctx (.predOf ty val) .prop
+      HasType fuel prog bound selfRec .erased false ctx val bTy →
+      HasType fuel prog bound selfRec .erased allowCap ctx (.predOf ty val)
+        .prop
     | propAndIntro {allowCap : Bool} {ctx : CheckCtx} {l r : Term}
         {p : Val} {qCl : Closure} {lVal qTy : Val} :
-      HasType fuel prog bound .erased false ctx l p →
+      HasType fuel prog bound selfRec .erased false ctx l p →
       eval fuel prog ctx.env l = .ok lVal →
       applyClosure fuel prog qCl lVal = .ok qTy →
-      HasType fuel prog bound .erased false ctx r qTy →
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased false ctx r qTy →
+      HasType fuel prog bound selfRec .erased allowCap ctx
         (.propAndIntro l r) (.propAnd p qCl)
     | propWeaken {allowCap : Bool} {ctx : CheckCtx} {proof target : Term}
         {pTy tVal : Val} :
-      HasType fuel prog bound .erased false ctx proof pTy →
+      HasType fuel prog bound selfRec .erased false ctx proof pTy →
       isPropVal fuel prog ctx.tyEnv pTy = .ok true →
-      HasType fuel prog bound .erased false ctx target .prop →
+      HasType fuel prog bound selfRec .erased false ctx target .prop →
       eval fuel prog ctx.env target = .ok tVal →
       clauseSubset fuel prog ctx.tyEnv pTy tVal = .ok true →
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased allowCap ctx
         (.propWeaken proof target) tVal
     | liaProof {allowCap : Bool} {ctx : CheckCtx} (ty : IntType)
         {proof target : Term} (cert : LiaCert) {pTy tVal : Val} :
-      HasType fuel prog bound .erased false ctx proof pTy →
+      HasType fuel prog bound selfRec .erased false ctx proof pTy →
       isPropVal fuel prog ctx.tyEnv pTy = .ok true →
-      HasType fuel prog bound .erased false ctx target .prop →
+      HasType fuel prog bound selfRec .erased false ctx target .prop →
       eval fuel prog ctx.env target = .ok tVal →
       liaCheck fuel prog ctx.tyEnv ty pTy tVal cert = .ok true →
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased allowCap ctx
         (.liaProof ty proof target cert) tVal
     | intEqSubst {allowCap : Bool} {ctx : CheckCtx} (ty : IntType)
         {motive lhs rhs eqProof body : Term}
         {lhsVal rhsVal motiveLhs resTy : Val} :
-      HasType fuel prog bound .erased false
+      HasType fuel prog bound selfRec .erased false
         (ctx.pushFresh .many (.intTy ty) false) motive .prop →
-      HasType fuel prog bound .erased false ctx lhs (.intTy ty) →
+      HasType fuel prog bound selfRec .erased false ctx lhs (.intTy ty) →
       eval fuel prog ctx.env lhs = .ok lhsVal →
-      HasType fuel prog bound .erased false ctx rhs (.intTy ty) →
+      HasType fuel prog bound selfRec .erased false ctx rhs (.intTy ty) →
       eval fuel prog ctx.env rhs = .ok rhsVal →
-      HasType fuel prog bound .erased false ctx eqProof
+      HasType fuel prog bound selfRec .erased false ctx eqProof
         (.isTrue (evalPrimBin .eq ty lhsVal rhsVal)) →
       eval fuel prog (lhsVal :: ctx.env) motive = .ok motiveLhs →
-      HasType fuel prog bound .erased false ctx body motiveLhs →
+      HasType fuel prog bound selfRec .erased false ctx body motiveLhs →
       eval fuel prog (rhsVal :: ctx.env) motive = .ok resTy →
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased allowCap ctx
         (.intEqSubst ty motive lhs rhs eqProof body) resTy
     | isTrue {allowCap : Bool} {ctx : CheckCtx} {c : Term} :
-      HasType fuel prog bound .erased false ctx c .boolTy →
-      HasType fuel prog bound .erased allowCap ctx (.isTrue c) .prop
+      HasType fuel prog bound selfRec .erased false ctx c .boolTy →
+      HasType fuel prog bound selfRec .erased allowCap ctx (.isTrue c) .prop
     | trueIntro {allowCap : Bool} {ctx : CheckCtx} :
-      HasType fuel prog bound .erased allowCap ctx
+      HasType fuel prog bound selfRec .erased allowCap ctx
         .trueIntro (.isTrue (.boolLit true))
     | falseElim {allowCap : Bool} {ctx : CheckCtx} {p : Term} :
-      HasType fuel prog bound .erased false ctx p (.isTrue (.boolLit false)) →
-      HasType fuel prog bound .erased allowCap ctx (.falseElim p) .neverTy
+      HasType fuel prog bound selfRec .erased false ctx p
+        (.isTrue (.boolLit false)) →
+      HasType fuel prog bound selfRec .erased allowCap ctx (.falseElim p)
+        .neverTy
     | divUnchecked {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         (op : CoreDivOp) (ty : IntType) {l r nz noOv : Term}
         {lVal rVal : Val} :
-      HasType fuel prog bound stage allowCap ctx l (.intTy ty) →
-      HasType fuel prog bound stage allowCap ctx r (.intTy ty) →
+      HasType fuel prog bound selfRec stage allowCap ctx l (.intTy ty) →
+      HasType fuel prog bound selfRec stage allowCap ctx r (.intTy ty) →
       eval fuel prog ctx.env l = .ok lVal →
       eval fuel prog ctx.env r = .ok rVal →
-      HasType fuel prog bound .erased false ctx nz
+      HasType fuel prog bound selfRec .erased false ctx nz
         (.isTrue (neZeroVal ty rVal)) →
-      HasType fuel prog bound .erased false ctx noOv
+      HasType fuel prog bound selfRec .erased false ctx noOv
         (.isTrue (divNoOvVal ty lVal rVal)) →
-      HasType fuel prog bound stage allowCap ctx
+      HasType fuel prog bound selfRec stage allowCap ctx
         (.divUnchecked op ty l r nz noOv) (.intTy ty)
+    | recCall {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
+        {defId : Nat} {args : List Term} {decProof : Term}
+        {info : SelfRecInfo} {argEnv : List Val}
+        {nextMeasureVal resTy : Val} :
+      selfRec = some info →
+      defId = info.defId →
+      WellTypedRecArgs fuel prog bound selfRec stage ctx [] info.params args
+        argEnv →
+      eval fuel prog argEnv info.measureTerm = .ok nextMeasureVal →
+      HasType fuel prog bound selfRec .erased false ctx decProof
+        (.isTrue (evalPrimBin .lt info.measureTy nextMeasureVal
+          info.curMeasureVal)) →
+      eval fuel prog argEnv info.retTy = .ok resTy →
+      HasType fuel prog bound selfRec stage allowCap ctx
+        (.recCall defId args decProof) resTy
     | conv {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {t : Term} {actual expected : Val} :
-      HasType fuel prog bound stage allowCap ctx t actual →
+      HasType fuel prog bound selfRec stage allowCap ctx t actual →
       conv fuel prog ctx.tyEnv (.space 0) expected actual = .ok true →
-      HasType fuel prog bound stage allowCap ctx t expected
+      HasType fuel prog bound selfRec stage allowCap ctx t expected
 
   /-- Declarative well-typedness of tuple type field telescopes. -/
   public inductive WellTypedTupleFields (fuel : Nat) (prog : CProgram)
-      (bound : Nat) : CheckCtx → List Term → Prop where
-    | nil {ctx : CheckCtx} : WellTypedTupleFields fuel prog bound ctx []
+      (bound : Nat) (selfRec : Option SelfRecInfo) :
+      CheckCtx → List Term → Prop where
+    | nil {ctx : CheckCtx} : WellTypedTupleFields fuel prog bound selfRec ctx []
     | cons {ctx : CheckCtx} {f : Term} {rest : List Term} {fVal baseF : Val} :
-      HasType fuel prog bound .erased false ctx f (.space 0) →
+      HasType fuel prog bound selfRec .erased false ctx f (.space 0) →
       eval fuel prog ctx.env f = .ok fVal →
       baseOfVal fVal = .ok baseF →
-      WellTypedTupleFields fuel prog bound
+      WellTypedTupleFields fuel prog bound selfRec
         (ctx.pushFresh .many baseF false) rest →
-      WellTypedTupleFields fuel prog bound ctx (f :: rest)
+      WellTypedTupleFields fuel prog bound selfRec ctx (f :: rest)
 
   /-- Declarative well-typedness of tuple literal elements against base
       field types. -/
   public inductive WellTypedTupleElems (fuel : Nat) (prog : CProgram)
-      (bound : Nat) :
+      (bound : Nat) (selfRec : Option SelfRecInfo) :
       CheckStage → Bool → CheckCtx →
       List Val → List Term → List Term → List Val → Prop
     where
     | nil {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {env : List Val} :
-      WellTypedTupleElems fuel prog bound stage allowCap ctx env [] [] []
+      WellTypedTupleElems fuel prog bound selfRec stage allowCap ctx env
+        [] [] []
     | cons {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
         {env : List Val} {f : Term} {fRest : List Term}
         {e : Term} {eRest : List Term} {fTy baseF eVal : Val}
         {restVals : List Val} :
       eval fuel prog env f = .ok fTy →
       baseOfVal fTy = .ok baseF →
-      HasType fuel prog bound stage allowCap ctx e baseF →
+      HasType fuel prog bound selfRec stage allowCap ctx e baseF →
       eval fuel prog ctx.env e = .ok eVal →
-      WellTypedTupleElems fuel prog bound stage allowCap ctx
-        (unrefineVal eVal :: env) fRest eRest
-        restVals →
-      WellTypedTupleElems fuel prog bound stage allowCap ctx env
+      WellTypedTupleElems fuel prog bound selfRec stage allowCap ctx
+        (unrefineVal eVal :: env) fRest eRest restVals →
+      WellTypedTupleElems fuel prog bound selfRec stage allowCap ctx env
         (f :: fRest) (e :: eRest) (eVal :: restVals)
+
+  /-- Declarative well-typedness of self-recursive call arguments. -/
+  public inductive WellTypedRecArgs (fuel : Nat) (prog : CProgram)
+      (bound : Nat) (selfRec : Option SelfRecInfo) :
+      CheckStage → CheckCtx → List Val → List CParam → List Term →
+      List Val → Prop where
+    | nil {stage : CheckStage} {ctx : CheckCtx} {argEnv : List Val} :
+      WellTypedRecArgs fuel prog bound selfRec stage ctx argEnv [] [] argEnv
+    | cons {stage : CheckStage} {ctx : CheckCtx} {argEnv : List Val}
+        {p : CParam} {ps : List CParam} {a : Term} {as : List Term}
+        {pTy argVal : Val} {outEnv : List Val} :
+      eval fuel prog argEnv p.ty = .ok pTy →
+      HasType fuel prog bound selfRec
+        (if p.mult == .zero then .erased else stage) false ctx a pTy →
+      eval fuel prog ctx.env a = .ok argVal →
+      WellTypedRecArgs fuel prog bound selfRec stage ctx (argVal :: argEnv)
+        ps as outEnv →
+      WellTypedRecArgs fuel prog bound selfRec stage ctx argEnv (p :: ps)
+        (a :: as) outEnv
 end
 
 /-- Declarative well-typedness of a definition's parameter telescope. -/
@@ -560,7 +604,7 @@ public inductive WellTypedParams (fuel : Nat) (prog : CProgram)
     WellTypedParams fuel prog bound kind ctx [] ctx
   | consSpace {ctx ctxOut : CheckCtx} {p : CParam} {ps : List CParam}
       {n : Nat} {tyVal : Val} :
-    HasType fuel prog bound .erased false ctx p.ty (.space n) →
+    HasType fuel prog bound none .erased false ctx p.ty (.space n) →
     (p.mult ≠ .zero → n = 0) →
     eval fuel prog ctx.env p.ty = .ok tyVal →
     WellTypedParams fuel prog bound kind
@@ -570,7 +614,7 @@ public inductive WellTypedParams (fuel : Nat) (prog : CProgram)
       {tyVal : Val} :
     kind = .cap →
     p.mult ≠ .zero →
-    HasType fuel prog bound .erased false ctx p.ty .cap →
+    HasType fuel prog bound none .erased false ctx p.ty .cap →
     eval fuel prog ctx.env p.ty = .ok tyVal →
     WellTypedParams fuel prog bound kind
       (ctx.pushFresh p.mult tyVal true) ps ctxOut →
@@ -578,11 +622,30 @@ public inductive WellTypedParams (fuel : Nat) (prog : CProgram)
   | consProp {ctx ctxOut : CheckCtx} {p : CParam} {ps : List CParam}
       {tyVal : Val} :
     p.mult = .zero →
-    HasType fuel prog bound .erased false ctx p.ty .prop →
+    HasType fuel prog bound none .erased false ctx p.ty .prop →
     eval fuel prog ctx.env p.ty = .ok tyVal →
     WellTypedParams fuel prog bound kind
       (ctx.pushFresh .zero tyVal false) ps ctxOut →
     WellTypedParams fuel prog bound kind ctx (p :: ps) ctxOut
+
+/-- Well-formed `SelfRecInfo` specification matching `d.decreases`. -/
+public def WellTypedSelfRec (fuel : Nat) (prog : CProgram) (fid : Nat)
+    (d : CDef) (ctx : CheckCtx) (selfRec : Option SelfRecInfo) : Prop :=
+  (d.decreases = none ∧ selfRec = none) ∨
+  (∃ mTy mTerm curM,
+    d.decreases = some (mTy, mTerm) ∧
+    d.piKind = .pure ∧ d.unfold = false ∧ fid ≠ prog.mainId ∧
+    mTy.signed = false ∧
+    HasType fuel prog fid none .erased false ctx mTerm (.intTy mTy) ∧
+    eval fuel prog ctx.env mTerm = .ok curM ∧
+    selfRec = some {
+      defId := fid
+      params := d.params
+      retTy := d.retTy
+      measureTy := mTy
+      measureTerm := mTerm
+      curMeasureVal := curM
+    })
 
 /-- Declarative well-typedness of a top-level definition. -/
 public structure WellTypedDef (fuel : Nat) (prog : CProgram)
@@ -590,18 +653,21 @@ public structure WellTypedDef (fuel : Nat) (prog : CProgram)
   unfold_pure : d.unfold = true → d.piKind = .pure
   body_typed :
     ((d.retTy == .space 0) = true ∧ d.piKind = .pure ∧ fid ≠ prog.mainId ∧
+      d.decreases = none ∧
       (∀ p ∈ d.params, p.mult = .zero) ∧
       ∃ ctx : CheckCtx,
         WellTypedParams fuel prog fid .pure CheckCtx.empty d.params ctx ∧
-        HasType fuel prog fid .erased false ctx d.body (.space 0)) ∨
+        HasType fuel prog fid none .erased false ctx d.body (.space 0)) ∨
     ((d.retTy == .space 0) = false ∧
-      ∃ (ctx : CheckCtx) (retVal : Val),
+      ∃ (ctx : CheckCtx) (retVal : Val) (selfRec : Option SelfRecInfo),
         WellTypedParams fuel prog fid d.piKind CheckCtx.empty d.params ctx ∧
-        HasType fuel prog fid .erased false ctx d.retTy (.space 0) ∧
+        HasType fuel prog fid none .erased false ctx d.retTy (.space 0) ∧
         eval fuel prog ctx.env d.retTy = .ok retVal ∧
         (fid = prog.mainId →
           ∃ ty : IntType, baseOfVal retVal = .ok (.intTy ty)) ∧
-        HasType fuel prog fid .runtime (d.piKind == .cap) ctx d.body retVal)
+        WellTypedSelfRec fuel prog fid d ctx selfRec ∧
+        HasType fuel prog fid selfRec .runtime (d.piKind == .cap) ctx d.body
+          retVal)
 
 /-- Declarative well-typedness of a Core TT program. -/
 public structure WellTypedProgram (fuel : Nat) (prog : CProgram) : Prop where
@@ -784,17 +850,17 @@ local macro "unpack_guard" h:ident "=>" hg:ident : tactic => do
     obtain ⟨$hgp, $hp⟩ := htmp))
 
 private theorem checkTerm_other_eq {fuel : Nat} {prog : CProgram}
-    {bound : Nat} {stage : CheckStage} {allowCap : Bool}
-    {ctx : CheckCtx} {t : Term} {expected : Val}
+    {bound : Nat} {selfRec : Option SelfRecInfo} {stage : CheckStage}
+    {allowCap : Bool} {ctx : CheckCtx} {t : Term} {expected : Val}
     (hNotLam : ∀ b, t ≠ .lam b)
     (hNotLet : ∀ m ty v b, t ≠ .letIn m ty v b)
     (hNotTuple : ∀ es, t ≠ .tupleLit es)
     (hNotRefine : ∀ v p, t ≠ .refineMk v p)
     (hNotAnd : ∀ l r, t ≠ .propAndIntro l r)
     (hNotLift : ∀ v, t ≠ .lift v) :
-    checkTerm fuel prog bound stage allowCap ctx t expected =
+    checkTerm fuel prog bound selfRec stage allowCap ctx t expected =
       (do
-        let actual <- inferTerm fuel prog bound stage allowCap ctx t
+        let actual <- inferTerm fuel prog bound selfRec stage allowCap ctx t
         let ok <- conv fuel prog ctx.tyEnv (.space 0) expected actual
         if ok then .ok () else .error (.typeError "type mismatch")) := by
   cases t <;> first
@@ -807,22 +873,26 @@ private theorem checkTerm_other_eq {fuel : Nat} {prog : CProgram}
     | simp [checkTerm]
 
 private theorem inferTerm_intEqSubst_inv {fuel : Nat} {prog : CProgram}
-    {bound : Nat} {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
+    {bound : Nat} {selfRec : Option SelfRecInfo} {stage : CheckStage}
+    {allowCap : Bool} {ctx : CheckCtx}
     {ty : IntType} {motive lhs rhs eqProof body : Term} {resTy : Val}
-    (h : inferTerm fuel prog bound stage allowCap ctx
+    (h : inferTerm fuel prog bound selfRec stage allowCap ctx
       (.intEqSubst ty motive lhs rhs eqProof body) = .ok resTy) :
     ∃ lhsVal rhsVal motiveLhs,
       stage = .erased ∧
-      inferTerm fuel prog bound .erased false
+      inferTerm fuel prog bound selfRec .erased false
         (ctx.pushFresh .many (.intTy ty) false) motive = .ok .prop ∧
-      checkTerm fuel prog bound .erased false ctx lhs (.intTy ty) = .ok () ∧
+      checkTerm fuel prog bound selfRec .erased false ctx lhs (.intTy ty) =
+        .ok () ∧
       eval fuel prog ctx.env lhs = .ok lhsVal ∧
-      checkTerm fuel prog bound .erased false ctx rhs (.intTy ty) = .ok () ∧
+      checkTerm fuel prog bound selfRec .erased false ctx rhs (.intTy ty) =
+        .ok () ∧
       eval fuel prog ctx.env rhs = .ok rhsVal ∧
-      checkTerm fuel prog bound .erased false ctx eqProof
+      checkTerm fuel prog bound selfRec .erased false ctx eqProof
         (.isTrue (evalPrimBin .eq ty lhsVal rhsVal)) = .ok () ∧
       eval fuel prog (lhsVal :: ctx.env) motive = .ok motiveLhs ∧
-      checkTerm fuel prog bound .erased false ctx body motiveLhs = .ok () ∧
+      checkTerm fuel prog bound selfRec .erased false ctx body motiveLhs =
+        .ok () ∧
       eval fuel prog (rhsVal :: ctx.env) motive = .ok resTy := by
   erased_only h
   unpack_bind h => mSort, hM
@@ -842,10 +912,10 @@ private theorem inferTerm_intEqSubst_inv {fuel : Nat} {prog : CProgram}
 mutual
   /-- Soundness of bidirectional type inference against `HasType`. -/
   public theorem inferTerm_sound {fuel : Nat} {prog : CProgram}
-      {bound : Nat} {stage : CheckStage} {allowCap : Bool}
-      {ctx : CheckCtx} {t : Term} {ty : Val}
-      (hOk : inferTerm fuel prog bound stage allowCap ctx t = .ok ty) :
-      HasType fuel prog bound stage allowCap ctx t ty := by
+      {bound : Nat} {selfRec : Option SelfRecInfo} {stage : CheckStage}
+      {allowCap : Bool} {ctx : CheckCtx} {t : Term} {ty : Val}
+      (hOk : inferTerm fuel prog bound selfRec stage allowCap ctx t = .ok ty) :
+      HasType fuel prog bound selfRec stage allowCap ctx t ty := by
     match hTerm : t with
     | .space lvl => subst hTerm; erased_only hOk; finish_ok hOk (.space lvl)
     | .cap => subst hTerm; simp [inferTerm] at hOk
@@ -1217,6 +1287,22 @@ mutual
       finish_ok hOk (.divUnchecked op ty (checkTerm_sound hL)
         (checkTerm_sound hR) hLEv hREv (checkTerm_sound hNz)
         (checkTerm_sound hNoOv))
+    | .recCall defId args decProof =>
+      subst hTerm
+      unfold inferTerm at hOk
+      cases hSelf : selfRec with
+      | none => rw [hSelf] at hOk; simp at hOk
+      | some info =>
+        rw [hSelf] at hOk
+        dsimp only at hOk
+        unpack_guard hOk => hDefId
+        have hIdEq : defId = info.defId := by
+          simpa [bne_iff_ne, ne_eq] using hDefId
+        unpack_bind hOk => argEnv, hArgs
+        unpack_bind hOk => nextMeasureVal, hNext
+        unpack_unit hOk => hDec
+        exact .recCall rfl hIdEq (checkRecArgs_sound hArgs) hNext
+          (checkTerm_sound hDec) hOk
   termination_by (termSize t, (0 : Nat))
   decreasing_by
     all_goals
@@ -1228,9 +1314,10 @@ mutual
         | exact Prod.Lex.left _ _ (by omega)
 
   private theorem checkTupleFields_sound {fuel : Nat} {prog : CProgram}
-      {bound : Nat} {ctx : CheckCtx} {fs : List Term}
-      (hOk : checkTupleFields fuel prog bound ctx fs = .ok ()) :
-      WellTypedTupleFields fuel prog bound ctx fs := by
+      {bound : Nat} {selfRec : Option SelfRecInfo} {ctx : CheckCtx}
+      {fs : List Term}
+      (hOk : checkTupleFields fuel prog bound selfRec ctx fs = .ok ()) :
+      WellTypedTupleFields fuel prog bound selfRec ctx fs := by
     match fs with
     | [] => exact .nil
     | f :: rest =>
@@ -1261,12 +1348,13 @@ mutual
           | succ _ => exact Prod.Lex.left _ _ (by omega))
 
   private theorem checkTupleElems_sound {fuel : Nat} {prog : CProgram}
-      {bound : Nat} {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
+      {bound : Nat} {selfRec : Option SelfRecInfo} {stage : CheckStage}
+      {allowCap : Bool} {ctx : CheckCtx}
       {env : List Val} {fields es : List Term} {elemVals : List Val}
-      (hOk : checkTupleElems fuel prog bound stage allowCap ctx env
+      (hOk : checkTupleElems fuel prog bound selfRec stage allowCap ctx env
         fields es = .ok elemVals) :
-      WellTypedTupleElems fuel prog bound stage allowCap ctx env fields es
-        elemVals := by
+      WellTypedTupleElems fuel prog bound selfRec stage allowCap ctx env
+        fields es elemVals := by
     match fields, es with
     | [], [] =>
       simp only [checkTupleElems, Except.ok.injEq] at hOk
@@ -1294,14 +1382,47 @@ mutual
           | zero => exact Prod.Lex.right _ (by omega)
           | succ _ => exact Prod.Lex.left _ _ (by omega))
 
+  private theorem checkRecArgs_sound {fuel : Nat} {prog : CProgram}
+      {bound : Nat} {selfRec : Option SelfRecInfo} {stage : CheckStage}
+      {ctx : CheckCtx} {argEnv outEnv : List Val} {params : List CParam}
+      {args : List Term}
+      (hOk : checkRecArgs fuel prog bound selfRec stage ctx argEnv params args =
+        .ok outEnv) :
+      WellTypedRecArgs fuel prog bound selfRec stage ctx argEnv params args
+        outEnv := by
+    match params, args with
+    | [], [] =>
+      simp only [checkRecArgs, Except.ok.injEq] at hOk
+      subst hOk; exact .nil
+    | [], _ :: _ | _ :: _, [] => simp [checkRecArgs] at hOk
+    | p :: ps, a :: as =>
+      have _hA : 0 < termSize a := termSize_pos a
+      unfold checkRecArgs at hOk
+      unpack_bind hOk => pTy, hPTy
+      unpack_unit hOk => hA
+      unpack_bind hOk => argVal, hAEv
+      exact .cons hPTy (checkTerm_sound hA) hAEv (checkRecArgs_sound hOk)
+  termination_by (termListSize args, (3 : Nat))
+  decreasing_by
+    all_goals
+      (try clear hOk)
+      (try dsimp only [termSize, termListSize])
+      first
+        | exact Prod.Lex.left _ _ (by omega)
+        | exact Prod.Lex.right _ (by omega)
+        | (cases hRest : termListSize as with
+          | zero => exact Prod.Lex.right _ (by omega)
+          | succ _ => exact Prod.Lex.left _ _ (by omega))
+
   private theorem checkLetHeader_sound {fuel : Nat} {prog : CProgram}
-      {bound : Nat} {stage : CheckStage} {allowCap : Bool}
-      {ctx ctx' : CheckCtx} {mult : Mult} {ty val body : Term}
-      {bodyTy : Val}
-      (hOk : checkLetHeader fuel prog bound stage allowCap ctx mult ty val =
-        .ok ctx')
-      (hBody : HasType fuel prog bound stage allowCap ctx' body bodyTy) :
-      HasType fuel prog bound stage allowCap ctx
+      {bound : Nat} {selfRec : Option SelfRecInfo} {stage : CheckStage}
+      {allowCap : Bool} {ctx ctx' : CheckCtx} {mult : Mult}
+      {ty val body : Term} {bodyTy : Val}
+      (hOk : checkLetHeader fuel prog bound selfRec stage allowCap ctx
+        mult ty val = .ok ctx')
+      (hBody : HasType fuel prog bound selfRec stage allowCap ctx' body
+        bodyTy) :
+      HasType fuel prog bound selfRec stage allowCap ctx
         (.letIn mult ty val body) bodyTy := by
     have _hTyPos : 0 < termSize ty := termSize_pos ty
     have _hValPos : 0 < termSize val := termSize_pos val
@@ -1346,11 +1467,11 @@ mutual
 
   /-- Soundness of bidirectional type checking against `HasType`. -/
   public theorem checkTerm_sound {fuel : Nat} {prog : CProgram}
-      {bound : Nat} {stage : CheckStage} {allowCap : Bool}
-      {ctx : CheckCtx} {t : Term} {expected : Val}
-      (hOk : checkTerm fuel prog bound stage allowCap ctx t expected =
+      {bound : Nat} {selfRec : Option SelfRecInfo} {stage : CheckStage}
+      {allowCap : Bool} {ctx : CheckCtx} {t : Term} {expected : Val}
+      (hOk : checkTerm fuel prog bound selfRec stage allowCap ctx t expected =
         .ok ()) :
-      HasType fuel prog bound stage allowCap ctx t expected := by
+      HasType fuel prog bound selfRec stage allowCap ctx t expected := by
     by_cases hLam : ∃ body, t = .lam body
     · obtain ⟨body, hEq⟩ := hLam
       have _hBodySz : termSize body < termSize t := by
@@ -1511,6 +1632,19 @@ public theorem checkDef_sound {fuel : Nat} {prog : CProgram}
   have hUnfPure : d.unfold = true → d.piKind = .pure := by
     intro hUnf
     cases hk : d.piKind <;> simp [hUnf, hk, BEq.beq] at hUnfCap ⊢
+  unpack_guard hOk => hDecGuard
+  have hDecCond : ∀ mTy mTerm, d.decreases = some (mTy, mTerm) →
+      d.piKind = .pure ∧ d.unfold = false ∧ fid ≠ prog.mainId ∧
+        (d.retTy == .space 0) = false := by
+    intro mTy mTerm hDec
+    rw [hDec] at hDecGuard
+    simp only [Option.isSome_some, Bool.true_and,
+      Bool.or_eq_false_iff] at hDecGuard
+    have hP : d.piKind = .pure := by
+      cases hk : d.piKind <;> simp [hk, bne, BEq.beq] at hDecGuard ⊢
+    have hNM : fid ≠ prog.mainId := by
+      intro hEq; subst hEq; simp at hDecGuard
+    exact ⟨hP, hDecGuard.1.1.2, hNM, hDecGuard.2⟩
   unpack_bind hOk => ctx, hParams
   cases hRetTy : (d.retTy == .space 0) with
   | true =>
@@ -1527,10 +1661,16 @@ public theorem checkDef_sound {fuel : Nat} {prog : CProgram}
       have hAny : d.params.any (fun p => p.mult != .zero) = false := hParamsZ
       have := List.any_eq_false.mp hAny p hp
       cases hm : p.mult <;> simp [hm, bne, BEq.beq] at this ⊢
+    have hDecNone : d.decreases = none := by
+      cases hDec : d.decreases with
+      | none => rfl
+      | some p =>
+        have hFalse := (hDecCond p.1 p.2 hDec).2.2.2
+        rw [hRetTy] at hFalse; cases hFalse
     rw [hPure'] at hParams
     exact
       { unfold_pure := hUnfPure
-        body_typed := Or.inl ⟨hRetTy, hPure', hNotMain', hParamsZ',
+        body_typed := Or.inl ⟨hRetTy, hPure', hNotMain', hDecNone, hParamsZ',
           ctx, checkParams_sound hParams, checkTerm_sound hOk⟩ }
   | false =>
     simp only [hRetTy, Bool.false_eq_true, ↓reduceIte] at hOk
@@ -1543,27 +1683,84 @@ public theorem checkDef_sound {fuel : Nat} {prog : CProgram}
         | succ _ => simp at hOk
         | zero =>
           unpack_bind hOk => retVal, hRetEv
+          have hBodyHelper :
+              (((do
+                  let selfRec ← match d.decreases with
+                    | none => Except.ok none
+                    | some (mTy, mTerm) =>
+                      if mTy.signed then
+                        let msg :=
+                          "decreases measure must have unsigned integer type"
+                        Except.error (CoreError.typeError msg)
+                      else do
+                        checkTerm fuel prog fid none .erased false ctx mTerm
+                          (.intTy mTy)
+                        let curMeasureVal ← eval fuel prog ctx.env mTerm
+                        Except.ok (some {
+                          defId := fid
+                          params := d.params
+                          retTy := d.retTy
+                          measureTy := mTy
+                          measureTerm := mTerm
+                          curMeasureVal := curMeasureVal
+                        })
+                  checkTerm fuel prog fid selfRec .runtime
+                    (d.piKind == PiKind.cap) ctx d.body retVal) :
+                Except CoreError Unit) = .ok ()) →
+                ∃ selfRec, WellTypedSelfRec fuel prog fid d ctx selfRec ∧
+                  HasType fuel prog fid selfRec .runtime (d.piKind == .cap)
+                    ctx d.body retVal := by
+            intro hSub
+            cases hD : d.decreases with
+            | none =>
+              rw [hD] at hSub
+              dsimp only at hSub
+              simp only [Bind.bind, Except.bind] at hSub
+              exact ⟨none, Or.inl ⟨hD, rfl⟩, checkTerm_sound hSub⟩
+            | some p =>
+              rcases p with ⟨mTy, mTerm⟩
+              rw [hD] at hSub
+              dsimp only at hSub
+              simp only [Bind.bind, Except.bind] at hSub
+              unpack_guard hSub => hSigned
+              have hUnsigned : mTy.signed = false := hSigned
+              unpack_unit hSub => hMTerm
+              unpack_bind hSub => curM, hMEv
+              obtain ⟨hPure', hUnf', hNotMain', _⟩ := hDecCond mTy mTerm hD
+              exact ⟨some {
+                defId := fid
+                params := d.params
+                retTy := d.retTy
+                measureTy := mTy
+                measureTerm := mTerm
+                curMeasureVal := curM
+              }, Or.inr ⟨mTy, mTerm, curM, hD, hPure', hUnf', hNotMain',
+                hUnsigned, checkTerm_sound hMTerm, hMEv, rfl⟩,
+                checkTerm_sound hSub⟩
           by_cases hMain : fid = prog.mainId
           · simp only [beq_iff_eq.mpr hMain, ↓reduceIte] at hOk
             unpack_bind hOk => baseRet, hBaseRet
             cases hBase : baseRet with
             | intTy ty =>
-              simp only [hBase, Bind.bind, Except.bind] at hOk
               rw [hBase] at hBaseRet
+              simp only [hBase] at hOk
+              obtain ⟨selfRec, hSelfRec, hBody⟩ := hBodyHelper hOk
               exact
                 { unfold_pure := hUnfPure
-                  body_typed := Or.inr ⟨hRetTy, ctx, retVal,
+                  body_typed := Or.inr ⟨hRetTy, ctx, retVal, selfRec,
                     checkParams_sound hParams, inferTerm_sound hRetSort, hRetEv,
-                    fun _ => ⟨ty, hBaseRet⟩, checkTerm_sound hOk⟩ }
+                    fun _ => ⟨ty, hBaseRet⟩, hSelfRec, hBody⟩ }
             | _ =>
               simp [hBase, Bind.bind, Except.bind] at hOk
           · simp only [beq_false_of_ne hMain, Bool.false_eq_true,
               ↓reduceIte] at hOk
+            obtain ⟨selfRec, hSelfRec, hBody⟩ := hBodyHelper hOk
             exact
               { unfold_pure := hUnfPure
-                body_typed := Or.inr ⟨hRetTy, ctx, retVal,
+                body_typed := Or.inr ⟨hRetTy, ctx, retVal, selfRec,
                   checkParams_sound hParams, inferTerm_sound hRetSort, hRetEv,
-                  fun hEq => absurd hEq hMain, checkTerm_sound hOk⟩ })
+                  fun hEq => absurd hEq hMain,
+                  hSelfRec, hBody⟩ })
 
 private theorem checkDefsAux_sound {fuel : Nat} {prog : CProgram} :
     ∀ (n idx : Nat),
@@ -1609,15 +1806,16 @@ public theorem checkProgram_sound {fuel : Nat} {prog : CProgram}
             (Nat.zero_le _) hFid }
 
 private theorem hasType_pure_aux {fuel : Nat} {prog : CProgram} {bound : Nat}
-    {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
-    {t : Term} {ty : Val}
-    (h : HasType fuel prog bound stage allowCap ctx t ty)
+    {selfRec : Option SelfRecInfo} {stage : CheckStage} {allowCap : Bool}
+    {ctx : CheckCtx} {t : Term} {ty : Val}
+    (h : HasType fuel prog bound selfRec stage allowCap ctx t ty)
     (hPure : allowCap = false) : CoreNoCapTerm t := by
   revert hPure
   induction h using HasType.rec
       (motive_2 := fun _ fs _ => ∀ f ∈ fs, CoreNoCapTerm f)
       (motive_3 := fun _ allowCap _ _ _ es _ _ =>
-        allowCap = false → ∀ e ∈ es, CoreNoCapTerm e) with
+        allowCap = false → ∀ e ∈ es, CoreNoCapTerm e)
+      (motive_4 := fun _ _ _ _ args _ _ => ∀ a ∈ args, CoreNoCapTerm a) with
   | trapAbort _ _ _ | annCap _ _ _ | letCap _ _ _ _ _ _ =>
     intro hPure; cases hPure
   | unitRec _ _ _ _ _ _ _ ihM ihS ihB =>
@@ -1700,6 +1898,9 @@ private theorem hasType_pure_aux {fuel : Nat} {prog : CProgram} {bound : Nat}
   | divUnchecked op ty _ _ _ _ _ _ ihL ihR ihNz ihNoOv =>
     intro hPure
     exact .divUnchecked op ty (ihL hPure) (ihR hPure) (ihNz rfl) (ihNoOv rfl)
+  | recCall _ _ _ _ _ _ ihArgs ihDec =>
+    intro _
+    exact .recCall _ ihArgs (ihDec rfl)
   | conv _ _ ihT => intro hPure; exact ihT hPure
   | space lvl => intro _; exact .space lvl
   | intTy ty => intro _; exact .intTy ty
@@ -1724,16 +1925,18 @@ private theorem hasType_pure_aux {fuel : Nat} {prog : CProgram} {bound : Nat}
         · first
             | exact ‹_ → CoreNoCapTerm _› rfl
             | exact ‹_ → CoreNoCapTerm _› ‹_ = false›
+            | exact ‹CoreNoCapTerm _›
         · first
             | exact ‹∀ f ∈ _, CoreNoCapTerm f› _ hMem
             | exact ‹_ → ∀ e ∈ _, CoreNoCapTerm e› ‹_ = false› _ hMem
-            | exact ‹_ → ∀ e ∈ _, CoreNoCapTerm e› rfl _ hMem)
+            | exact ‹_ → ∀ e ∈ _, CoreNoCapTerm e› rfl _ hMem
+            | exact ‹∀ a ∈ _, CoreNoCapTerm a› _ hMem)
 
 /-- Terms typed without capability permission avoid capability ops. -/
 public theorem hasType_pure_is_coreNoCapTerm {fuel : Nat} {prog : CProgram}
-    {bound : Nat} {stage : CheckStage} {ctx : CheckCtx}
-    {t : Term} {ty : Val}
-    (h : HasType fuel prog bound stage false ctx t ty) :
+    {bound : Nat} {selfRec : Option SelfRecInfo} {stage : CheckStage}
+    {ctx : CheckCtx} {t : Term} {ty : Val}
+    (h : HasType fuel prog bound selfRec stage false ctx t ty) :
     CoreNoCapTerm t :=
   hasType_pure_aux h rfl
 
@@ -1745,7 +1948,7 @@ public theorem wellTyped_unfold_def_pure {fuel : Nat} {prog : CProgram}
     d.piKind = .pure ∧ CoreNoCapTerm d.body := by
   have hPureKind : d.piKind = .pure := hDef.unfold_pure hUnf
   rcases hDef.body_typed with
-    ⟨_, _, _, _, _, _, hBody⟩ | ⟨_, _, _, _, _, _, _, hBody⟩
+    ⟨_, _, _, _, _, _, _, hBody⟩ | ⟨_, _, _, _, _, _, _, _, _, hBody⟩
   · exact ⟨hPureKind, hasType_pure_is_coreNoCapTerm hBody⟩
   · rw [hPureKind] at hBody
     have hFalse : (PiKind.pure == PiKind.cap) = false := by decide
@@ -1764,7 +1967,7 @@ public theorem wellTyped_pure_program_corePure {fuel : Nat} {prog : CProgram}
   refine ⟨fun fid hFid => ?_⟩
   have hDef := hWT.defs_wt fid hFid
   rcases hDef.body_typed with
-    ⟨_, _, _, _, _, _, hBody⟩ | ⟨_, _, _, _, _, _, _, hBody⟩
+    ⟨_, _, _, _, _, _, _, hBody⟩ | ⟨_, _, _, _, _, _, _, _, _, hBody⟩
   · exact coreNoCapTerm_noDivUnchecked_is_corePureTerm
       (hasType_pure_is_coreNoCapTerm hBody) (hNoDiv fid hFid)
   · rw [hPure fid hFid] at hBody
@@ -1783,22 +1986,30 @@ public theorem checkProgram_pure_trap_freedom {fuel : Nat} {prog : CProgram}
     (hNoDiv : ∀ (fid : Nat) (h : fid < prog.defs.size),
       noDivUnchecked (prog.defs[fid]).body = true)
     (hErase : eraseProgram prog = .ok rProg) :
-    ∃ v : Fun.Runtime.Value, Fun.Runtime.eval rProg = .ok v :=
-  (eraseProgram_pure_trap_freedom
+    ∀ t : Fun.Runtime.Trap,
+      ¬ Proof.Runtime.Steps rProg
+        (Proof.Runtime.initState rProg (eraseProgram_main_lt hErase))
+        (Proof.Runtime.finalState (.error t)) :=
+  eraseProgram_pure_trap_freedom
     (wellTyped_pure_program_corePure (checkProgram_sound hCheck) hPure hNoDiv)
-    hErase).1
+    hErase
 
 /-- Fuel monotonicity for declarative Core TT typing. -/
 public theorem hasType_fuel_mono {f1 f2 : Nat} {prog : CProgram}
-    {bound : Nat} {stage : CheckStage} {allowCap : Bool}
-    {ctx : CheckCtx} {t : Term} {ty : Val}
+    {bound : Nat} {selfRec : Option SelfRecInfo} {stage : CheckStage}
+    {allowCap : Bool} {ctx : CheckCtx} {t : Term} {ty : Val}
     (hle : f1 ≤ f2)
-    (h : HasType f1 prog bound stage allowCap ctx t ty) :
-    HasType f2 prog bound stage allowCap ctx t ty := by
+    (h : HasType f1 prog bound selfRec stage allowCap ctx t ty) :
+    HasType f2 prog bound selfRec stage allowCap ctx t ty := by
   induction h using HasType.rec
-      (motive_2 := fun ctx fs _ => WellTypedTupleFields f2 prog bound ctx fs)
+      (motive_2 := fun ctx fs _ =>
+        WellTypedTupleFields f2 prog bound selfRec ctx fs)
       (motive_3 := fun stage allowCap ctx env fs es vs _ =>
-        WellTypedTupleElems f2 prog bound stage allowCap ctx env fs es vs) with
+        WellTypedTupleElems f2 prog bound selfRec stage allowCap ctx env fs es
+          vs)
+      (motive_4 := fun stage ctx argEnv ps args outEnv _ =>
+        WellTypedRecArgs f2 prog bound selfRec stage ctx argEnv ps args
+          outEnv) with
   | space lvl => exact .space lvl
   | intTy ty => exact .intTy ty
   | unitTy => exact .unitTy
@@ -1908,6 +2119,9 @@ public theorem hasType_fuel_mono {f1 f2 : Nat} {prog : CProgram}
   | divUnchecked op ty _ _ hLE hRE _ _ ihL ihR ihNz ihNoOv =>
     exact .divUnchecked op ty ihL ihR (eval_fuel_mono hle hLE)
       (eval_fuel_mono hle hRE) ihNz ihNoOv
+  | recCall hSelf hEq _ hNext _ hRet ihArgs ihDec =>
+    exact .recCall hSelf hEq ihArgs (eval_fuel_mono hle hNext) ihDec
+      (eval_fuel_mono hle hRet)
   | conv _ hConv ihT =>
     exact .conv ihT (conv_fuel_mono hle hConv)
   | _ =>
@@ -1915,15 +2129,17 @@ public theorem hasType_fuel_mono {f1 f2 : Nat} {prog : CProgram}
     first
       | exact .nil
       | exact .cons ‹_› (eval_fuel_mono hle ‹_›) ‹_› ‹_›
+      | exact .cons (eval_fuel_mono hle ‹_›) ‹_› (eval_fuel_mono hle ‹_›) ‹_›
       | exact .cons (eval_fuel_mono hle ‹_›) ‹_› ‹_›
           (eval_fuel_mono hle ‹_›) ‹_›
 
 /-- Fuel monotonicity for tuple field telescope typing. -/
 public theorem wellTypedTupleFields_fuel_mono {f1 f2 : Nat} {prog : CProgram}
-    {bound : Nat} {ctx : CheckCtx} {fs : List Term}
+    {bound : Nat} {selfRec : Option SelfRecInfo} {ctx : CheckCtx}
+    {fs : List Term}
     (hle : f1 ≤ f2)
-    (h : WellTypedTupleFields f1 prog bound ctx fs) :
-    WellTypedTupleFields f2 prog bound ctx fs := by
+    (h : WellTypedTupleFields f1 prog bound selfRec ctx fs) :
+    WellTypedTupleFields f2 prog bound selfRec ctx fs := by
   induction fs generalizing ctx with
   | nil => cases h; exact .nil
   | cons f rest ih =>
@@ -1934,11 +2150,14 @@ public theorem wellTypedTupleFields_fuel_mono {f1 f2 : Nat} {prog : CProgram}
 
 /-- Fuel monotonicity for tuple element typing. -/
 public theorem wellTypedTupleElems_fuel_mono {f1 f2 : Nat} {prog : CProgram}
-    {bound : Nat} {stage : CheckStage} {allowCap : Bool} {ctx : CheckCtx}
+    {bound : Nat} {selfRec : Option SelfRecInfo} {stage : CheckStage}
+    {allowCap : Bool} {ctx : CheckCtx}
     {env : List Val} {fs es : List Term} {vs : List Val}
     (hle : f1 ≤ f2)
-    (h : WellTypedTupleElems f1 prog bound stage allowCap ctx env fs es vs) :
-    WellTypedTupleElems f2 prog bound stage allowCap ctx env fs es vs := by
+    (h : WellTypedTupleElems f1 prog bound selfRec stage allowCap ctx env fs es
+      vs) :
+    WellTypedTupleElems f2 prog bound selfRec stage allowCap ctx env fs es
+      vs := by
   induction fs generalizing env es vs with
   | nil => cases h; exact .nil
   | cons f fRest ih =>
@@ -1963,6 +2182,18 @@ public theorem wellTypedParams_fuel_mono {f1 f2 : Nat} {prog : CProgram}
     | exact .consProp ‹_› (hasType_fuel_mono hle ‹_›)
         (eval_fuel_mono hle ‹_›) ‹_›
 
+/-- Fuel monotonicity for `WellTypedSelfRec`. -/
+public theorem wellTypedSelfRec_fuel_mono {f1 f2 : Nat} {prog : CProgram}
+    {fid : Nat} {d : CDef} {ctx : CheckCtx} {selfRec : Option SelfRecInfo}
+    (hle : f1 ≤ f2)
+    (h : WellTypedSelfRec f1 prog fid d ctx selfRec) :
+    WellTypedSelfRec f2 prog fid d ctx selfRec := by
+  rcases h with ⟨h1, h2⟩ |
+    ⟨mTy, mTerm, curM, hDec, hP, hU, hNM, hS, hT, hE, hSR⟩
+  · exact Or.inl ⟨h1, h2⟩
+  · exact Or.inr ⟨mTy, mTerm, curM, hDec, hP, hU, hNM, hS,
+      hasType_fuel_mono hle hT, eval_fuel_mono hle hE, hSR⟩
+
 /-- Fuel monotonicity for top-level definition typing. -/
 public theorem wellTypedDef_fuel_mono {f1 f2 : Nat} {prog : CProgram}
     {fid : Nat} {d : CDef}
@@ -1970,17 +2201,18 @@ public theorem wellTypedDef_fuel_mono {f1 f2 : Nat} {prog : CProgram}
     (h : WellTypedDef f1 prog fid d) :
     WellTypedDef f2 prog fid d := by
   rcases h.body_typed with
-    ⟨hTy0, hPure, hNotMain, hZero, ctx, hParams, hBody⟩ |
-    ⟨hNotTy0, ctx, retVal, hParams, hRet, hRetEv, hMainRet, hBody⟩
+    ⟨hTy0, hPure, hNotMain, hDec, hZero, ctx, hParams, hBody⟩ |
+    ⟨hNotTy0, ctx, retVal, selfRec, hParams, hRet, hRetEv, hMainRet, hSR, hBody⟩
   · exact
       { unfold_pure := h.unfold_pure
-        body_typed := Or.inl ⟨hTy0, hPure, hNotMain, hZero, ctx,
+        body_typed := Or.inl ⟨hTy0, hPure, hNotMain, hDec, hZero, ctx,
           wellTypedParams_fuel_mono hle hParams, hasType_fuel_mono hle hBody⟩ }
   · exact
       { unfold_pure := h.unfold_pure
-        body_typed := Or.inr ⟨hNotTy0, ctx, retVal,
+        body_typed := Or.inr ⟨hNotTy0, ctx, retVal, selfRec,
           wellTypedParams_fuel_mono hle hParams, hasType_fuel_mono hle hRet,
-          eval_fuel_mono hle hRetEv, hMainRet, hasType_fuel_mono hle hBody⟩ }
+          eval_fuel_mono hle hRetEv, hMainRet,
+          wellTypedSelfRec_fuel_mono hle hSR, hasType_fuel_mono hle hBody⟩ }
 
 /-- Fuel monotonicity for whole-program typing. -/
 public theorem wellTypedProgram_fuel_mono {f1 f2 : Nat} {prog : CProgram}

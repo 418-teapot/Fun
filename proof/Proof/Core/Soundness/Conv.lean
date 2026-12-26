@@ -1112,6 +1112,155 @@ public theorem nonPropEq0_of_base_pred {prog : CProgram}
                     (hBij.valRelIff a1 a2 ha c).mpr hA2⟩)
           simpa [Eq0, h1, h2] using hEqRef
 
+private def RecTel.MatchCons {prog : CProgram} :
+    {n : Nat} → {s : TySort} → RecTel prog (n + 1) s →
+    List (Σ T : SemTy prog, SemVal T) → SortedCode prog .s0 → Prop
+  | _, _, .pi A rest => fun vs ret =>
+    ∃ (a : SemVal (SemTy.ofSorted A))
+      (vs' : List (Σ T : SemTy prog, SemVal T)),
+      vs = ⟨SemTy.ofSorted A, a⟩ :: vs' ∧ RecTelValMatch prog (rest a) vs' ret
+
+private theorem recTelValMatch_matchCons {prog : CProgram} :
+    ∀ {m : Nat} {s : TySort} {t : RecTel prog m s}
+      {vs : List (Σ T : SemTy prog, SemVal T)} {ret : SortedCode prog .s0},
+      RecTelValMatch prog t vs ret →
+      match m, t with
+      | 0, _ => True
+      | _ + 1, t' => RecTel.MatchCons t' vs ret
+  | _, _, _, _, _, .nil _ => trivial
+  | _, _, _, _, _, .cons h => ⟨_, _, rfl, h⟩
+
+private theorem recTelValMatch_not_prop {prog : CProgram} :
+    ∀ {n : Nat} {s : TySort} {tel : RecTel prog n s}
+      {vs : List (Σ T : SemTy prog, SemVal T)} {ret : SortedCode prog .s0},
+      RecTelValMatch prog tel vs ret →
+      ¬ IsPropTy (SemTy.ofSorted ret) →
+      ¬ IsPropTy (SemTy.ofSorted tel.toSortedCode)
+  | _, _, _, _, _, .nil _, hNot => hNot
+  | _, _, _, _, _, .cons (A := A) (rest := rest) (a := a0) hRest, hNot =>
+    not_isPropTy_pi A (fun a => (rest a).toSortedCode) a0
+      (recTelValMatch_not_prop hRest hNot)
+
+public theorem neutralType_foldl_app_base {prog : CProgram}
+    {tyEnv : List Val} :
+    ∀ (args : List Val) {init : Neutral} {fuel : Nat} {outTy : Val},
+      neutralType fuel prog tyEnv (args.foldl Neutral.app init) =
+        .ok (some outTy) →
+      args.length < fuel ∧
+        ∃ initTy, neutralType (fuel - args.length) prog tyEnv init =
+          .ok (some initTy)
+  | [], init, fuel, outTy, h => by
+    cases fuel with
+    | zero => simp [neutralType] at h
+    | succ _ => exact ⟨Nat.zero_lt_succ _, outTy, h⟩
+  | a :: as, init, fuel, outTy, h => by
+    obtain ⟨hLt, ty1, hApp⟩ := neutralType_foldl_app_base as h
+    have hFuel : fuel - as.length = (fuel - (as.length + 1)) + 1 := by omega
+    rw [hFuel] at hApp
+    unfold neutralType at hApp
+    obtain ⟨opt, hInit, h1⟩ := except_bind_ok hApp
+    cases opt with
+    | none => cases h1
+    | some ty0 =>
+      cases hSub : fuel - (as.length + 1) with
+      | zero => rw [hSub] at hInit; simp [neutralType] at hInit
+      | succ _ =>
+        exact ⟨by simp only [List.length_cons]; omega, ty0, hSub ▸ hInit⟩
+
+public theorem neutralType_foldl_app_recTel {prog : CProgram}
+    {Δ : DefTable prog} (hDefValid : DefTableValid prog Δ)
+    {lvl : Nat} {ρ : Nat → SemEntry prog} {tyEnv : List Val} :
+    ∀ {n : Nat} {s : TySort} (tel : RecTel prog n s)
+      {args : List Val} {sArgs : List (SemEntry prog)}
+      {ret : SortedCode prog .s0},
+      RecTelValMatch prog tel (semEnvVals sArgs) ret →
+      ∀ {init : Neutral} {fuel : Nat} {initTy outTy : Val},
+      args.length = n →
+      args.length < fuel →
+      EvalValListSem prog Δ lvl ρ args sArgs →
+      neutralType (fuel - args.length) prog tyEnv init = .ok (some initTy) →
+      EvalTySem prog Δ lvl ρ initTy (SemTy.ofSorted tel.toSortedCode) →
+      neutralType fuel prog tyEnv (args.foldl Neutral.app init) =
+        .ok (some outTy) →
+      ¬ IsPropTy (SemTy.ofSorted ret) →
+      EvalTySem prog Δ lvl ρ outTy (SemTy.ofSorted ret)
+  | _, _, .nil ret, [], [], _, hM, init, fuel, initTy, outTy,
+      _, _, _, hInitNT, hInitTy, hNT, _ => by
+    cases hM
+    simp only [List.length_nil, Nat.sub_zero, List.foldl_nil] at hInitNT hNT
+    rw [hInitNT] at hNT
+    cases hNT
+    exact hInitTy
+  | _, _, .nil _, _ :: _, _, _, _, _, _, _, _, hLen, _, _, _, _, _, _ => by
+    simp at hLen
+  | _, _, .nil _, _, _ :: _, _, hMatch, _, _, _, _, _, _, _, _, _, _, _ => by
+    cases hMatch
+  | _, _, .pi A rest, [], _, _, hMatch, _, _, _, _, hLen, _, _, _, _, _, _ => by
+    simp at hLen
+  | _, _, .pi A rest, _ :: _, [], _, _, _, _, _, _, _, _, hArgs, _, _, _,
+      _ => by
+    cases hArgs
+  | _, _, .pi A rest, arg :: restArgs, eA :: sRest, ret, hMatch,
+      init, fuel, initTy, outTy, hLen, hLt, hArgs, hInitNT, hInitTy, hNT,
+      hNotRet => by
+    obtain ⟨a0, restVs, hEqVs, hMatchRest⟩ :=
+      recTelValMatch_matchCons hMatch
+    rcases eA with ⟨eTy, eSv, eC, eRel⟩
+    simp only [semEnvVals, List.map_cons, List.cons.injEq] at hEqVs
+    obtain ⟨hHeadEq, hTailEq⟩ := hEqVs
+    have hETy : eTy = SemTy.ofSorted A := congrArg Sigma.fst hHeadEq
+    subst hETy
+    have hESv : eSv = a0 := eq_of_heq (Sigma.ext_iff.mp hHeadEq).2
+    subst hESv
+    rw [← hTailEq] at hMatchRest
+    cases hArgs with
+    | cons hArg hTa0 hVa0 _ hArgsRest =>
+      have hNotPi : ¬ IsPropTy (SemTy.ofSorted
+          (SortedCode.mkPi A (fun a => (rest a).toSortedCode))) :=
+        not_isPropTy_pi A _ eSv (recTelValMatch_not_prop hMatchRest hNotRet)
+      obtain ⟨hRestLt, stepTy, hStepNT⟩ :=
+        neutralType_foldl_app_base restArgs hNT
+      have hStepNT' := hStepNT
+      have hFuelEq :
+          fuel - restArgs.length = (fuel - (arg :: restArgs).length) + 1 := by
+        simp only [List.length_cons]; omega
+      rw [hFuelEq] at hStepNT'
+      unfold neutralType at hStepNT'; dsimp only at hStepNT'
+      rw [hInitNT] at hStepNT'
+      simp only [bind, Except.bind] at hStepNT'
+      cases hStr : stripRefineTyVal initTy with
+      | pi k m domTy codCl =>
+        rw [hStr] at hStepNT'
+        obtain ⟨cod, hCodApp, hOk⟩ := except_bind_ok hStepNT'
+        simp only [Except.ok.injEq, Option.some.injEq] at hOk; subst hOk
+        obtain ⟨_, hPiSem, hPiEq⟩ :=
+          evalTySem_stripRefineTyVal_pi hInitTy hStr
+            (Or.inl (SemTyEquiv.refl _)) hNotPi
+        rcases codCl with ⟨clEnv, codBody⟩
+        obtain ⟨_, sAs, sBs, As, Bs, sEnvS, _, _, _, hES, hCS, hPiSEq⟩ :=
+          evalTySem_inv_pi hPiSem
+        have hPiS1 := SemTyEquiv.trans hPiSEq hPiEq
+        have hNotPiS :
+            ¬ IsPropTy (SemTy.ofSorted (SortedCode.mkPi As Bs)) :=
+          fun hp => hNotPi (hp.of_equiv hPiS1)
+        obtain ⟨hDomS1, hCodS1⟩ :=
+          SortedCode.mkPi_equiv_inv hNotPiS hPiS1
+        have hDom1S := SemTyEquiv.symm hDomS1
+        let aS := hDom1S.transport eSv
+        have hAS : SemValEquiv (SemTy.ofSorted A) (SemTy.ofSorted As) eSv aS :=
+          hDom1S.transport_spec eSv
+        have hEvAS := EvalValSem.cast ⟨_, _, hArg, hTa0, hVa0⟩ hDom1S hAS
+        have hCodEv := applyClosure_sound_sem hDefValid
+          hEvAS.toEvalVal.2 hCodApp hES hEvAS
+          (hCS aS eC hEvAS.toEvalVal.2)
+        have hStepTy : EvalTySem prog Δ lvl ρ cod
+            (SemTy.ofSorted (rest eSv).toSortedCode) :=
+          .sort hCodEv (SemTyEquiv.trans (SortedCode.unpack_pack (Bs aS))
+            (hCodS1 aS eSv (SemValEquiv.symm hDom1S hAS)))
+        exact neutralType_foldl_app_recTel hDefValid (rest eSv) hMatchRest
+          (by simpa using hLen) hRestLt hArgsRest hStepNT hStepTy hNT hNotRet
+      | _ => rw [hStr] at hStepNT'; cases hStepNT'
+
 public theorem neutralType_sound {fuel : Nat} {prog : CProgram}
     {Δ : DefTable prog} (hDefValid : DefTableValid prog Δ) :
     ∀ {lvl : Nat} {ρ : Nat → SemEntry prog} {tyEnv : List Val}
@@ -1139,13 +1288,38 @@ public theorem neutralType_sound {fuel : Nat} {prog : CProgram}
       obtain ⟨ty, hTyEv, hOk⟩ := except_bind_ok hNT
       simp only [Except.ok.injEq, Option.some.injEq] at hOk; subst hOk
       obtain ⟨d', hDef', _, _, s, tySv, tyC, hTySEv, hTyEq⟩ :=
-        hDefValid id e hDelta
+        hDefValid.1 id e hDelta
       have hD'Eq : d' = d := Option.some.inj (hDef'.symm.trans hDef)
       have hPure' : d'.piKind = .pure := hD'Eq ▸ hPure
       rw [← hD'Eq, hPure'] at hTyEv
       rw [hPure'] at hTySEv
       exact Or.inr (Or.inr (.sort (eval_sound_sem hDefValid hTyEv
         (EvalValListSem.nil (lvl := lvl) (ρ := ρ)) hTySEv) hTyEq))
+    | @recApp r _ args sArgs ret _ _ _ _
+        hMatch hEq hRec hLen hArgs _ _ _ _ _ _ _ =>
+      subst hEq
+      by_cases hPropOut : IsPropTy (SemTy.ofSorted ret)
+      · exact Or.inl hPropOut
+      · obtain ⟨hLtFuel, initTy, hDefNT⟩ :=
+          neutralType_foldl_app_base args hNT
+        have hSubEq :
+            fuel' + 1 - args.length = (fuel' - args.length) + 1 := by
+          omega
+        have hDefNT' := hDefNT
+        rw [hSubEq] at hDefNT'
+        unfold neutralType at hDefNT'; dsimp only at hDefNT'
+        rw [r.hDef] at hDefNT'; dsimp only at hDefNT'
+        obtain ⟨defTy, hEvalDefTy, hOk⟩ := except_bind_ok hDefNT'
+        simp only [Except.ok.injEq, Option.some.injEq] at hOk; subst hOk
+        obtain ⟨_, cTy, hDefPiSEv⟩ := hDefValid.2 r hRec
+        rw [r.hPure] at hEvalDefTy
+        have hInitTy : EvalTySem prog Δ lvl ρ defTy
+            (SemTy.ofSorted r.tel.toSortedCode) :=
+          .sort (eval_sound_sem hDefValid hEvalDefTy
+            (EvalValListSem.nil (lvl := lvl) (ρ := ρ)) hDefPiSEv)
+            (SortedCode.unpack_pack _)
+        exact Or.inr (Or.inr (neutralType_foldl_app_recTel hDefValid r.tel
+          hMatch hLen hLtFuel hArgs hDefNT hInitTy hNT hPropOut))
     | @app _ _ A B fn arg _ _ _ _ _ a _ cA _
         hFn hBf hArg hTa hVa _ =>
       by_cases hPropOut : IsPropTy (SemTy.ofSorted (B a))
@@ -1732,6 +1906,10 @@ public theorem clausesOf_sound {fuel : Nat} {prog : CProgram}
                   obtain ⟨c, hcMem, Q, hQ, hNQ⟩ := hIH
                   exact ⟨fun hH => False.elim (by cases hEqP.1.mpr hH),
                     fun _ => ⟨c, List.mem_append_left _ hcMem, Q, hQ, hNQ⟩⟩
+                | recApp _ hEq _ _ _ _ _ _ _ _ _ _ =>
+                  exfalso
+                  exact foldl_app_head_ne hEq (fun _ _ h => by cases h)
+                    (fun h => by cases h)
               · simp only [Except.ok.injEq] at hMatch; subst hMatch
                 exact ⟨fun hH => ⟨[P], ⟨⟨hTy, hH⟩, trivial⟩,
                     fun cv => ⟨fun hc _ h => (by
@@ -2460,6 +2638,10 @@ private theorem baseOfVal_neu_inv {prog : CProgram} {Δ : DefTable prog}
       | baseOf hM hTm _ _ =>
         exact ⟨m, _, _, _, rfl, hM, Or.inl ⟨(SemTyEquiv.sortTy_eq hT0).symm,
           hTm⟩⟩
+      | recApp _ hEq _ _ _ _ _ _ _ _ _ _ =>
+        exfalso
+        exact foldl_app_head_ne hEq (fun _ _ h => by cases h) (fun h => by
+          cases h)
     | var _ | defRef _ | app _ _ | primBin _ _ _ _ | unitRec _ _ _
     | boolRec _ _ _ _ | neverRec _ _ | trapAbort _ _ | tupleProj _ _ _
     | predOf _ _ | unrefine _ | proofOf _ | lower _ | falseElim _
@@ -4969,6 +5151,10 @@ private theorem conv_sound_val_step {fuel : Nat} {prog : CProgram} {Δ : DefTabl
                               ((SemTyEquiv.symm hS2).transport_spec sv1),
                             hS2, hQ2, hV2.cast (SemTyEquiv.symm hS2)
                               ((SemTyEquiv.symm hS2).transport_spec sv2)⟩
+                        | recApp _ hEq _ _ _ _ _ _ _ _ _ _ =>
+                          exact hNonBaseNeuCase hNoB1 (fun m2 hEqB =>
+                            foldl_app_head_ne (hEqB.symm.trans hEq)
+                              (fun _ _ h => by cases h) (fun h => by cases h))
                         | _ =>
                           exact hNonBaseNeuCase hNoB1
                             (fun m2 hEq => by cases hEq)
@@ -4993,6 +5179,10 @@ private theorem conv_sound_val_step {fuel : Nat} {prog : CProgram} {Δ : DefTabl
                             ((SemTyEquiv.symm hS1).transport_spec sv1),
                           hS1, hQ2, hV2.cast (SemTyEquiv.symm hS1)
                             ((SemTyEquiv.symm hS1).transport_spec sv2)⟩
+                      | recApp _ hEq _ _ _ _ _ _ _ _ _ _ =>
+                        exact hRest1 (fun m1 hEqB =>
+                          foldl_app_head_ne (hEqB.symm.trans hEq)
+                            (fun _ _ h => by cases h) (fun h => by cases h))
                       | _ => exact hRest1 (fun m1 hEq => by cases hEq)
                   · subst hV1Eq
                     let q1 := (SemTyEquiv.symm hT2).transport sv1
@@ -6094,6 +6284,378 @@ private theorem conv_sound_val_step {fuel : Nat} {prog : CProgram} {Δ : DefTabl
               (SemValEquiv.symm hLiftSym hX2))
       | _ => exact hWildcard hRest
 
+private theorem list_snoc_ind {α : Type _} {P : List α → Prop}
+    (nil : P []) (snoc : ∀ xs x, P xs → P (xs ++ [x])) : ∀ xs, P xs := by
+  intro xs
+  suffices ∀ rev : List α, P rev.reverse by simpa using this xs.reverse
+  intro rev
+  induction rev with
+  | nil => simpa using nil
+  | cons x xs ih => simpa [List.reverse_cons] using snoc xs.reverse x ih
+
+private theorem foldl_app_head_or_app_eq {n : Neutral} {args : List Val}
+    {init : Neutral} (hEq : n = args.foldl Neutral.app init) :
+    n = init ∨ ∃ f a, n = .app f a := by
+  rcases foldl_app_head_or_app args init with h0 | ⟨f, a, h0⟩
+  · exact Or.inl (hEq.trans h0)
+  · exact Or.inr ⟨f, a, hEq.trans h0⟩
+
+private theorem foldl_app_eq_app {args : List Val} {id : Nat} {fn : Neutral}
+    {a : Val} (h : Neutral.app fn a = args.foldl Neutral.app (.defRef id)) :
+    ∃ init, args = init ++ [a] ∧ fn = init.foldl Neutral.app (.defRef id) := by
+  induction args using list_snoc_ind with
+  | nil => cases h
+  | snoc init last _ =>
+    simp only [List.foldl_append, List.foldl_cons, List.foldl_nil,
+      Neutral.app.injEq] at h
+    exact ⟨init, h.2 ▸ rfl, h.1⟩
+
+private theorem foldl_app_inj {id : Nat} :
+    ∀ {xs ys : List Val},
+      xs.foldl Neutral.app (.defRef id) =
+        ys.foldl Neutral.app (.defRef id) →
+      xs = ys := by
+  intro xs
+  induction xs using list_snoc_ind with
+  | nil =>
+    intro ys h
+    induction ys using list_snoc_ind with
+    | nil => rfl
+    | snoc _ _ _ => simp at h
+  | snoc xs' x ih =>
+    intro ys h
+    induction ys using list_snoc_ind with
+    | nil => simp at h
+    | snoc ys' y _ =>
+      simp only [List.foldl_append, List.foldl_cons, List.foldl_nil,
+        Neutral.app.injEq] at h
+      rw [ih h.1, h.2]
+
+private theorem evalNeuSem_defRef_spine_ge {prog : CProgram} {Δ : DefTable prog}
+    {lvl : Nat} {ρ : Nat → SemEntry prog} :
+    ∀ {n : Neutral} {T : SemTy prog} {sv : SemVal T} {c : CVal},
+      EvalNeuSem prog Δ lvl ρ n T sv c →
+      ∀ {r : SelfRecSem prog}, Δ.recHyp = some r →
+      Δ.defs r.defId = none →
+      ∀ {args : List Val},
+        n = args.foldl Neutral.app (.defRef r.defId) →
+        r.d.params.length ≤ args.length
+  | _, _, _, _, .var _, _, _, _, _, hEq =>
+    False.elim (foldl_app_head_ne hEq (fun _ _ h => by cases h)
+      (fun h => by cases h))
+  | _, _, _, _, .primBinInt _ _ _ _ _, _, _, _, _, hEq
+  | _, _, _, _, .primBinCmp _ _ _ _ _, _, _, _, _, hEq
+  | _, _, _, _, .divUnchecked _ _ _ _ _ _ _ _ _ _ _ _, _, _, _, _, hEq
+  | _, _, _, _, .unitRec _ _ _ _ _ _ _, _, _, _, _, hEq
+  | _, _, _, _, .boolRecTrue _ _ _ _ _ _, _, _, _, _, hEq
+  | _, _, _, _, .boolRecFalse _ _ _ _ _ _, _, _, _, _, hEq
+  | _, _, _, _, .tupleProj _ _ _ _ _ _, _, _, _, _, hEq
+  | _, _, _, _, .baseOf _ _ _ _, _, _, _, _, hEq
+  | _, _, _, _, .predOf _ _ _ _ _ _ _, _, _, _, _, hEq
+  | _, _, _, _, .unrefine _ _ _, _, _, _, _, hEq
+  | _, _, _, _, .proofOf _ _ _, _, _, _, _, hEq
+  | _, _, _, _, .lower _ _, _, _, _, _, hEq =>
+    False.elim (foldl_app_head_ne hEq (fun _ _ h => by cases h)
+      (fun h => by cases h))
+  | _, _, _, _, .defRef _ _ hDelta _, _, _, hNoDef, _, hEq =>
+    False.elim (foldl_app_head_ne hEq (fun _ _ h => by cases h) (fun h => by
+      cases h; rw [hNoDef] at hDelta; cases hDelta))
+  | _, _, _, _, .recApp (r := r') _ hEq' hRec' hLen' _ _ _ _ _ _ _ _,
+      r, hRec, _, args, hEq => by
+    have hREq : r' = r := Option.some.inj (hRec'.symm.trans hRec)
+    subst hREq
+    have hArgsEq := foldl_app_inj (hEq'.symm.trans hEq)
+    subst hArgsEq
+    omega
+  | _, _, _, _, .app hFn _ _ _ _ _, r, hRec, hNoDef, args, hEq => by
+    obtain ⟨init, rfl, hFnEq⟩ := foldl_app_eq_app hEq
+    exact Nat.le_trans
+      (evalNeuSem_defRef_spine_ge hFn hRec hNoDef hFnEq) (by simp)
+  | _, _, _, _, .appTrueIntro hFn _ _ _ _ _, r, hRec, hNoDef, args, hEq => by
+    obtain ⟨init, rfl, hFnEq⟩ := foldl_app_eq_app hEq
+    exact Nat.le_trans
+      (evalNeuSem_defRef_spine_ge hFn hRec hNoDef hFnEq) (by simp)
+termination_by n _ _ _ _ _ _ _ _ _ => sizeOf n
+
+private theorem convNeutral_foldl_app_base {prog : CProgram}
+    {tyEnv : List Val} :
+    ∀ {args1 args2 : List Val} {init1 init2 : Neutral} {fuel : Nat}
+      {outTy : Val},
+      args1.length = args2.length →
+      convNeutral fuel prog tyEnv (args1.foldl Neutral.app init1)
+        (args2.foldl Neutral.app init2) = .ok (some outTy) →
+      args1.length < fuel ∧
+        ∃ initTy,
+          convNeutral (fuel - args1.length) prog tyEnv init1 init2 =
+            .ok (some initTy)
+  | [], [], init1, init2, fuel, outTy, _, h => by
+    cases fuel with
+    | zero => simp [convNeutral] at h
+    | succ _ => exact ⟨Nat.zero_lt_succ _, outTy, h⟩
+  | [], _ :: _, _, _, _, _, hLen, _ => by simp at hLen
+  | _ :: _, [], _, _, _, _, hLen, _ => by simp at hLen
+  | a1 :: r1, a2 :: r2, init1, init2, fuel, outTy, hLen, h => by
+    obtain ⟨hLt, stepTy, hStep⟩ :=
+      convNeutral_foldl_app_base (args1 := r1) (args2 := r2)
+        (init1 := .app init1 a1) (init2 := .app init2 a2)
+        (by simpa using hLen) h
+    have hFuel : fuel - r1.length = (fuel - (r1.length + 1)) + 1 := by omega
+    rw [hFuel] at hStep
+    unfold convNeutral at hStep
+    obtain ⟨opt, hInit, h1⟩ := except_bind_ok hStep
+    cases opt with
+    | none => cases h1
+    | some initTy =>
+      cases hSub : fuel - (r1.length + 1) with
+      | zero => rw [hSub] at hInit; simp [convNeutral] at hInit
+      | succ _ =>
+        exact ⟨by simp only [List.length_cons]; omega, initTy, hSub ▸ hInit⟩
+termination_by args1 _ _ _ _ _ _ _ => args1.length
+
+private theorem convNeutral_foldl_app_left {prog : CProgram} {tyEnv : List Val}
+    {id : Nat} :
+    ∀ {args1 : List Val} {n2 : Neutral} {fuel : Nat} {outTy : Val},
+      convNeutral fuel prog tyEnv (args1.foldl Neutral.app (.defRef id)) n2 =
+        .ok (some outTy) →
+      ∃ args2 : List Val, args2.length = args1.length ∧
+        n2 = args2.foldl Neutral.app (.defRef id) := by
+  intro args1
+  induction args1 using list_snoc_ind with
+  | nil =>
+    intro n2 fuel outTy h
+    simp only [List.foldl_nil] at h
+    cases fuel with
+    | zero => simp [convNeutral] at h
+    | succ _ =>
+      cases n2 with
+      | defRef id2 =>
+        unfold convNeutral at h; dsimp only at h
+        split at h
+        · cases h
+        · rename_i hNe
+          simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hNe
+          subst hNe
+          exact ⟨[], rfl, rfl⟩
+      | _ => simp [convNeutral] at h
+  | snoc init1 a1 ih =>
+    intro n2 fuel outTy h
+    cases fuel with
+    | zero => simp [convNeutral] at h
+    | succ _ =>
+      simp only [List.foldl_append, List.foldl_cons, List.foldl_nil] at h
+      cases n2 with
+      | app f2 a2 =>
+        unfold convNeutral at h
+        obtain ⟨opt, hFn, h1⟩ := except_bind_ok h
+        cases opt with
+        | none => cases h1
+        | some _ =>
+          obtain ⟨init2, hLen, rfl⟩ := ih hFn
+          exact ⟨init2 ++ [a2], by simp [hLen], by simp [List.foldl_append]⟩
+      | _ => simp [convNeutral] at h
+
+private theorem convNeutral_foldl_app_right {prog : CProgram}
+    {tyEnv : List Val} {id : Nat} :
+    ∀ {args2 : List Val} {n1 : Neutral} {fuel : Nat} {outTy : Val},
+      convNeutral fuel prog tyEnv n1 (args2.foldl Neutral.app (.defRef id)) =
+        .ok (some outTy) →
+      ∃ args1 : List Val, args1.length = args2.length ∧
+        n1 = args1.foldl Neutral.app (.defRef id) := by
+  intro args2
+  induction args2 using list_snoc_ind with
+  | nil =>
+    intro n1 fuel outTy h
+    simp only [List.foldl_nil] at h
+    cases fuel with
+    | zero => simp [convNeutral] at h
+    | succ _ =>
+      cases n1 with
+      | defRef id1 =>
+        unfold convNeutral at h; dsimp only at h
+        split at h
+        · cases h
+        · rename_i hNe
+          simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hNe
+          subst hNe
+          exact ⟨[], rfl, rfl⟩
+      | _ => simp [convNeutral] at h
+  | snoc init2 a2 ih =>
+    intro n1 fuel outTy h
+    cases fuel with
+    | zero => simp [convNeutral] at h
+    | succ _ =>
+      simp only [List.foldl_append, List.foldl_cons, List.foldl_nil] at h
+      cases n1 with
+      | app f1 a1 =>
+        unfold convNeutral at h
+        obtain ⟨opt, hFn, h1⟩ := except_bind_ok h
+        cases opt with
+        | none => cases h1
+        | some _ =>
+          obtain ⟨init1, hLen, rfl⟩ := ih hFn
+          exact ⟨init1 ++ [a1], by simp [hLen], by simp [List.foldl_append]⟩
+      | _ => simp [convNeutral] at h
+
+private theorem convNeutral_foldl_app_recTel {fuelBound : Nat}
+    {prog : CProgram} {Δ : DefTable prog} (hDefValid : DefTableValid prog Δ)
+    (ih : ConvFuelHyp fuelBound prog Δ)
+    {lvl : Nat} {ρ : Nat → SemEntry prog} {tyEnv : List Val}
+    (hEnv : SEnvValid prog Δ lvl ρ tyEnv) :
+    ∀ {n : Nat} {s : TySort} (tel : RecTel prog n s)
+      {args1 args2 : List Val} {sArgs1 sArgs2 : List (SemEntry prog)}
+      {ret1 ret2 : SortedCode prog .s0},
+      RecTelValMatch prog tel (semEnvVals sArgs1) ret1 →
+      RecTelValMatch prog tel (semEnvVals sArgs2) ret2 →
+      ∀ {init1 init2 : Neutral} {fuel : Nat} {initTy outTy : Val},
+      fuel ≤ fuelBound →
+      args1.length = n →
+      args2.length = n →
+      args1.length < fuel →
+      EvalValListSem prog Δ lvl ρ args1 sArgs1 →
+      EvalValListSem prog Δ lvl ρ args2 sArgs2 →
+      convNeutral (fuel - args1.length) prog tyEnv init1 init2 =
+        .ok (some initTy) →
+      EvalTySem prog Δ lvl ρ initTy (SemTy.ofSorted tel.toSortedCode) →
+      convNeutral fuel prog tyEnv (args1.foldl Neutral.app init1)
+        (args2.foldl Neutral.app init2) = .ok (some outTy) →
+      ¬ IsPropTy (SemTy.ofSorted ret1) →
+      EvalTySem prog Δ lvl ρ outTy (SemTy.ofSorted ret1) ∧
+        semEnvVals sArgs1 = semEnvVals sArgs2 ∧ ret1 = ret2
+  | _, _, .nil ret1, [], [], [], [], _, ret2, hM1, hM2,
+      init1, init2, fuel, initTy, outTy, _, _, _, _, _, _,
+      hInitCN, hInitTy, hCN, _ => by
+    cases hM1
+    cases hM2
+    simp only [List.length_nil, Nat.sub_zero, List.foldl_nil] at hInitCN hCN
+    rw [hInitCN] at hCN
+    cases hCN
+    exact ⟨hInitTy, rfl, rfl⟩
+  | _, _, .nil _, _ :: _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+      hLen1, _, _, _, _, _, _, _, _ => by simp at hLen1
+  | _, _, .nil _, _, _ :: _, _, _, _, _, _, _, _, _, _, _, _, _,
+      _, hLen2, _, _, _, _, _, _, _ => by simp at hLen2
+  | _, _, .nil _, _, _, _ :: _, _, _, _, hM1, _, _, _, _, _, _, _,
+      _, _, _, _, _, _, _, _, _ => by cases hM1
+  | _, _, .nil _, _, _, _, _ :: _, _, _, _, hM2, _, _, _, _, _, _,
+      _, _, _, _, _, _, _, _, _ => by cases hM2
+  | _, _, .pi _ _, [], _, _, _, _, _, _, _, _, _, _, _, _, _,
+      hLen1, _, _, _, _, _, _, _, _ => by simp at hLen1
+  | _, _, .pi _ _, _, [], _, _, _, _, _, _, _, _, _, _, _, _,
+      _, hLen2, _, _, _, _, _, _, _ => by simp at hLen2
+  | _, _, .pi _ _, _ :: _, _ :: _, [], _, _, _, _, _, _, _, _, _, _, _,
+      _, _, _, hA1, _, _, _, _, _ => by cases hA1
+  | _, _, .pi _ _, _ :: _, _ :: _, _, [], _, _, _, _, _, _, _, _, _, _,
+      _, _, _, _, hA2, _, _, _, _ => by cases hA2
+  | _, _, .pi A rest, arg1 :: rest1, arg2 :: rest2, e1 :: sRest1, e2 :: sRest2,
+      ret1, ret2, hMatch1, hMatch2, init1, init2, fuel, initTy, outTy,
+      hFuelBound, hLen1, hLen2, hLt, hArgs1, hArgs2, hInitCN, hInitTy, hCN,
+      hNotRet => by
+    obtain ⟨a10, restVs1, hEqVs1, hM1Rest⟩ :=
+      recTelValMatch_matchCons hMatch1
+    obtain ⟨a20, restVs2, hEqVs2, hM2Rest⟩ :=
+      recTelValMatch_matchCons hMatch2
+    rcases e1 with ⟨eTy1, eSv1, eC1, eRel1⟩
+    rcases e2 with ⟨eTy2, eSv2, eC2, eRel2⟩
+    simp only [semEnvVals, List.map_cons, List.cons.injEq] at hEqVs1 hEqVs2
+    obtain ⟨hHeadEq1, hTailEq1⟩ := hEqVs1
+    obtain ⟨hHeadEq2, hTailEq2⟩ := hEqVs2
+    have hETy1 : eTy1 = SemTy.ofSorted A := congrArg Sigma.fst hHeadEq1
+    subst hETy1
+    have hESv1 : eSv1 = a10 := eq_of_heq (Sigma.ext_iff.mp hHeadEq1).2
+    subst hESv1
+    have hETy2 : eTy2 = SemTy.ofSorted A := congrArg Sigma.fst hHeadEq2
+    subst hETy2
+    have hESv2 : eSv2 = a20 := eq_of_heq (Sigma.ext_iff.mp hHeadEq2).2
+    subst hESv2
+    rw [← hTailEq1] at hM1Rest
+    rw [← hTailEq2] at hM2Rest
+    cases hArgs1 with
+    | cons hArg1 hTa1 hVa1 _ hArgs1Rest =>
+      cases hArgs2 with
+      | cons hArg2 hTa2 hVa2 _ hArgs2Rest =>
+        have hNotPi : ¬ IsPropTy (SemTy.ofSorted
+            (SortedCode.mkPi A (fun a => (rest a).toSortedCode))) :=
+          not_isPropTy_pi A _ eSv1 (recTelValMatch_not_prop hM1Rest hNotRet)
+        have hRestLen : rest1.length = rest2.length := by
+          simp only [List.length_cons] at hLen1 hLen2; omega
+        obtain ⟨hRestLt, stepTy, hStepCN⟩ :=
+          convNeutral_foldl_app_base hRestLen hCN
+        have hStepCN' := hStepCN
+        have hFuelEq :
+            fuel - rest1.length = (fuel - (arg1 :: rest1).length) + 1 := by
+          simp only [List.length_cons]; omega
+        rw [hFuelEq] at hStepCN'
+        unfold convNeutral at hStepCN'; dsimp only at hStepCN'
+        obtain ⟨opt, hInitCN', h1⟩ := except_bind_ok hStepCN'
+        rw [hInitCN] at hInitCN'
+        simp only [Except.ok.injEq] at hInitCN'
+        subst hInitCN'
+        dsimp only at h1
+        cases hStr : stripRefineTyVal initTy with
+        | pi k m domTy codCl =>
+          rw [hStr] at h1; dsimp only at h1
+          obtain ⟨argOk, hArgConv, h2⟩ := except_bind_ok h1
+          cases argOk
+          · cases h2
+          · obtain ⟨cod, hCodApp, hOk⟩ := except_bind_ok h2
+            simp only [Except.ok.injEq, Option.some.injEq] at hOk
+            subst hOk
+            obtain ⟨_, hPiSem, hPiEq⟩ :=
+              evalTySem_stripRefineTyVal_pi hInitTy hStr
+                (Or.inl (SemTyEquiv.refl _)) hNotPi
+            rcases codCl with ⟨clEnv, codBody⟩
+            obtain ⟨_, sAs, sBs, As, Bs, sEnvS, _, _, hDomS, hES, hCS,
+                hPiSEq'⟩ :=
+              evalTySem_inv_pi hPiSem
+            have hPiS1 := SemTyEquiv.trans hPiSEq' hPiEq
+            have hNotPiS :
+                ¬ IsPropTy (SemTy.ofSorted (SortedCode.mkPi As Bs)) :=
+              fun hp => hNotPi (hp.of_equiv hPiS1)
+            obtain ⟨hDomS1, hCodS1⟩ :=
+              SortedCode.mkPi_equiv_inv hNotPiS hPiS1
+            have hDom1S := SemTyEquiv.symm hDomS1
+            let a1s := hDom1S.transport eSv1
+            let a2s := hDom1S.transport eSv2
+            have hA1s :
+                SemValEquiv (SemTy.ofSorted A) (SemTy.ofSorted As) eSv1 a1s :=
+              hDom1S.transport_spec eSv1
+            have hA2s :
+                SemValEquiv (SemTy.ofSorted A) (SemTy.ofSorted As) eSv2 a2s :=
+              hDom1S.transport_spec eSv2
+            have hEvA1s := EvalValSem.cast ⟨_, _, hArg1, hTa1, hVa1⟩
+              hDom1S hA1s
+            have hEvA2s := EvalValSem.cast ⟨_, _, hArg2, hTa2, hVa2⟩
+              hDom1S hA2s
+            have hDomTySem : EvalTySem prog Δ lvl ρ domTy
+                (SemTy.ofSorted As) :=
+              .sort hDomS (SortedCode.unpack_pack As)
+            have hLtBound : fuel - (arg1 :: rest1).length < fuelBound := by
+              simp only [List.length_cons]; omega
+            have hA12s := ih.val hLtBound hDefValid hEnv hArgConv
+              (Or.inr hDomTySem) hEvA1s hEvA2s
+            have hA12 : SemValEquiv (SemTy.ofSorted A) (SemTy.ofSorted A)
+                eSv1 eSv2 :=
+              SemValEquiv.trans hDom1S hDomS1 hA1s
+                (SemValEquiv.trans (SemTyEquiv.refl _) hDomS1 hA12s
+                  (SemValEquiv.symm hDom1S hA2s))
+            have hA12Eq : eSv1 = eSv2 := SemValEquiv.eq_of_same hA12
+            subst hA12Eq
+            have hCodEv := applyClosure_sound_sem hDefValid
+              hEvA1s.toEvalVal.2 hCodApp hES hEvA1s
+              (hCS a1s eC1 hEvA1s.toEvalVal.2)
+            have hStepTy : EvalTySem prog Δ lvl ρ cod
+                (SemTy.ofSorted (rest eSv1).toSortedCode) :=
+              .sort hCodEv
+                (SemTyEquiv.trans (SortedCode.unpack_pack (Bs a1s))
+                  (hCodS1 a1s eSv1 (SemValEquiv.symm hDom1S hA1s)))
+            obtain ⟨hOutTy, hTailVals, hRetEq⟩ :=
+              convNeutral_foldl_app_recTel hDefValid ih hEnv (rest eSv1)
+                hM1Rest hM2Rest hFuelBound (by simpa using hLen1)
+                (by simpa using hLen2) hRestLt hArgs1Rest hArgs2Rest
+                hStepCN hStepTy hCN hNotRet
+            exact ⟨hOutTy, by simpa [semEnvVals] using hTailVals, hRetEq⟩
+        | _ => rw [hStr] at h1; cases h1
+
 set_option linter.constructorNameAsVariable false in
 private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
     {Δ : DefTable
@@ -6128,6 +6690,9 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
           cases hConv
           exact Or.inr ⟨SemTyEquiv.refl _, SemValEquiv.refl _ _,
             hValid.elim Or.inl (fun h => Or.inr (Or.inl h))⟩
+      | recApp _ hEq2 _ _ _ _ _ _ _ _ _ _ =>
+        rcases foldl_app_head_or_app_eq hEq2 with rfl | ⟨_, _, rfl⟩ <;>
+          simp [convNeutral] at hConv
       | _ => simp [convNeutral] at hConv
     | @defRef id1 d1 e1 hDef1 hPure1 hDelta1 _ =>
       cases hN2 with
@@ -6145,7 +6710,7 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
           obtain ⟨ty, hTyEv, hOk⟩ := except_bind_ok hConv
           cases hOk
           obtain ⟨d', hDef', _, _, s, tySv, tyC, hTySEv, hTyEq⟩ :=
-            hDefValid id1 e1 hDelta1
+            hDefValid.1 id1 e1 hDelta1
           have hD'Eq : d' = d1 := Option.some.inj (hDef'.symm.trans hDef1)
           subst hD'Eq
           rw [hPure1] at hTyEv
@@ -6155,6 +6720,18 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
             (EvalValListSem.nil (lvl := lvl) (ρ := ρ)) hTySEv
           exact Or.inr ⟨SemTyEquiv.refl _, SemValEquiv.refl _ _,
             Or.inr (Or.inl (.sort hEvalTy hTyEq))⟩
+      | @recApp r2 _ _ _ _ _ _ _ _ _ hEq2 hRec2 _ _ _ _ _ _ _ _ _ =>
+        rcases foldl_app_head_or_app_eq hEq2 with hEqDef | ⟨_, _, rfl⟩
+        · have hConv' := hEqDef ▸ hConv
+          unfold convNeutral at hConv'; dsimp only at hConv'
+          split at hConv'
+          · cases hConv'
+          · rename_i hIdEq
+            simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hIdEq
+            have hNone := (hDefValid.2 r2 hRec2).1
+            rw [← hIdEq, hDelta1] at hNone
+            cases hNone
+        · simp [convNeutral] at hConv
       | _ => simp [convNeutral] at hConv
     | @app sA1 sB1 A1 B1 fn1 arg1 Tf1 Ta1 f01 a01 f1 a1 cl1 cA1 cRes1
         hFn1 hBf1 hArg1 hTa1 hVa1 _ =>
@@ -6275,7 +6852,81 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
                     exact hPropOut ((hProp2 _).of_equiv
                       (SemTyEquiv.symm (hCod12 a1 _ hA12)))
               | _ => rw [hStr] at h1; cases h1)
+      | @recApp r2 _ _ _ _ _ _ _ _ _ hEq2 hRec2 hLen2 _ _ _ _ _ _ _ _ =>
+        rw [hEq2] at hConv
+        obtain ⟨args1, hLen12, hEq1⟩ := convNeutral_foldl_app_right hConv
+        obtain ⟨init1, rfl, hFn1Eq⟩ := foldl_app_eq_app hEq1
+        have hGe := evalNeuSem_defRef_spine_ge hFn1 hRec2
+          (hDefValid.2 r2 hRec2).1 hFn1Eq
+        simp only [List.length_append, List.length_singleton] at hLen12
+        omega
       | _ => simp [convNeutral] at hConv
+    | @recApp r1 _ args1 sArgs1 ret1 _ _ _ _
+        hMatch1 hEq1 hRec1 hLen1 hArgs1 _ _ _ _ _ hWit1 _ =>
+      subst hEq1
+      obtain ⟨args2, hLen12, hEq2⟩ := convNeutral_foldl_app_left hConv
+      cases hN2 with
+      | @recApp r2 _ args2' sArgs2 ret2 _ _ _ _
+          hMatch2 hEq2' hRec2 hLen2 hArgs2 _ _ _ _ _ hWit2 _ =>
+        have hREq : r1 = r2 := Option.some.inj (hRec1.symm.trans hRec2)
+        subst hREq
+        have hArgs2Eq := foldl_app_inj (hEq2'.symm.trans hEq2)
+        subst hArgs2Eq
+        by_cases hPropOut : IsPropTy (SemTy.ofSorted ret1)
+        · exact Or.inl hPropOut
+        · have hConv' :
+              convNeutral (fuel' + 1) prog tyEnv
+                (args1.foldl Neutral.app (.defRef r1.defId))
+                (args2'.foldl Neutral.app (.defRef r1.defId)) =
+                  .ok (some synthTy) :=
+            hEq2 ▸ hConv
+          obtain ⟨hLtFuel, initTy, hInitCN⟩ :=
+            convNeutral_foldl_app_base hLen12.symm hConv'
+          have hSubEq :
+              fuel' + 1 - args1.length = (fuel' - args1.length) + 1 := by
+            omega
+          have hInitCN' := hInitCN
+          rw [hSubEq] at hInitCN'
+          unfold convNeutral at hInitCN'; dsimp only at hInitCN'
+          simp only [bne_self_eq_false, Bool.false_eq_true] at hInitCN'
+          rw [r1.hDef] at hInitCN'; dsimp only at hInitCN'
+          obtain ⟨defTy, hEvalDefTy, hOk⟩ := except_bind_ok hInitCN'
+          simp only [Except.ok.injEq, Option.some.injEq] at hOk; subst hOk
+          obtain ⟨_, cTy, hDefPiSEv⟩ := hDefValid.2 r1 hRec1
+          rw [r1.hPure] at hEvalDefTy
+          have hInitTy : EvalTySem prog Δ lvl ρ defTy
+              (SemTy.ofSorted r1.tel.toSortedCode) :=
+            .sort (eval_sound_sem hDefValid hEvalDefTy
+              (EvalValListSem.nil (lvl := lvl) (ρ := ρ)) hDefPiSEv)
+              (SortedCode.unpack_pack _)
+          obtain ⟨hOutTy, hValsEq, hRetEq⟩ :=
+            convNeutral_foldl_app_recTel hDefValid ih hEnv r1.tel
+              hMatch1 hMatch2 (Nat.le_refl _) hLen1 hLen2 hLtFuel
+              hArgs1 hArgs2 hInitCN hInitTy hConv' hPropOut
+          subst hRetEq
+          have hCallEq := eq_of_heq (r1.callSv_heq hMatch1 hMatch2 hWit1 hWit2
+            hValsEq rfl)
+          exact Or.inr ⟨SemTyEquiv.refl _,
+            by rw [hCallEq]; exact SemValEquiv.refl _ _, Or.inr (Or.inl hOutTy)⟩
+      | defRef _ _ hDelta2 _ =>
+        exfalso
+        exact foldl_app_head_ne hEq2 (fun _ _ h => by cases h) (fun h => by
+          cases h; have hNo := (hDefValid.2 r1 hRec1).1
+          rw [hNo] at hDelta2; cases hDelta2)
+      | app hFn2 _ _ _ _ _ | appTrueIntro hFn2 _ _ _ _ _ =>
+        obtain ⟨init2, rfl, hFn2Eq⟩ := foldl_app_eq_app hEq2
+        have hGe := evalNeuSem_defRef_spine_ge hFn2 hRec1
+          (hDefValid.2 r1 hRec1).1 hFn2Eq
+        simp only [List.length_append, List.length_singleton] at hLen12
+        omega
+      | var _ | primBinInt _ _ _ _ _ | primBinCmp _ _ _ _ _
+      | divUnchecked _ _ _ _ _ _ _ _ _ _ _ _ | unitRec _ _ _ _ _ _ _
+      | boolRecTrue _ _ _ _ _ _ | boolRecFalse _ _ _ _ _ _
+      | tupleProj _ _ _ _ _ _ | baseOf _ _ _ _ | predOf _ _ _ _ _ _ _
+      | unrefine _ _ _ | proofOf _ _ _ | lower _ _ =>
+        exfalso
+        exact foldl_app_head_ne hEq2 (fun _ _ h => by cases h) (fun h => by
+          cases h)
     | @appTrueIntro _ _ _ _ _ _ _ _ _ _ _ a1 _ _ _ _ _ _ hProp1 =>
       exact Or.inl (hProp1 a1)
     | @primBinInt op1 ty1 l1 r1 lv1 rv1 res1 Tl1 Tr1 sl1 sr1 hOp1
@@ -6339,6 +6990,9 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
           simp only [Bool.or_eq_true, not_or] at hOpEq
           have hOp := coreBinOp_bne_false hOpEq.1; subst hOp
           exact False.elim (evalPureCVal_int_ne_bool hOp1 rfl hOp2 rfl)
+      | recApp _ hEq2 _ _ _ _ _ _ _ _ _ _ =>
+        rcases foldl_app_head_or_app_eq hEq2 with rfl | ⟨_, _, rfl⟩ <;>
+          simp [convNeutral] at hConv
       | _ => simp [convNeutral] at hConv
     | @primBinCmp op1 ty1 l1 r1 lv1 rv1 b1 Tl1 Tr1 sl1 sr1
         hOp1 hL1 hTl1 hR1 hTr1 =>
@@ -6404,6 +7058,9 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
                   (SortedCode.unpack_pack _)
               exact Or.inr ⟨SemTyEquiv.refl _, SemValEquiv.refl _ _,
                 Or.inr (Or.inl hBoolTy)⟩
+      | recApp _ hEq2 _ _ _ _ _ _ _ _ _ _ =>
+        rcases foldl_app_head_or_app_eq hEq2 with rfl | ⟨_, _, rfl⟩ <;>
+          simp [convNeutral] at hConv
       | _ => simp [convNeutral] at hConv
     | @divUnchecked op1 ty1 l1 r1 nz1 nov1 lv1 rv1 Tl1 Tr1 Tnz1 Tnov1
         sl1 sr1 snz1 snov1 nzSv1 novSv1 cNz1 cNov1
@@ -6464,6 +7121,9 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
                   subst hLvEq; subst hRvEq
                   exact Or.inr ⟨SemTyEquiv.refl _, SemValEquiv.refl _ _,
                     Or.inr (Or.inl hIntTy)⟩
+      | recApp _ hEq2 _ _ _ _ _ _ _ _ _ _ =>
+        rcases foldl_app_head_or_app_eq hEq2 with rfl | ⟨_, _, rfl⟩ <;>
+          simp [convNeutral] at hConv
       | _ => simp [convNeutral] at hConv
     | @unitRec mEnv1 mBody1 scrut1 bodyV1 sEnv1 sM1 M1 Ts1 Tb1 s01 b01 sv1
         cB1 cM1 hMEnv1 hM1 hS1 hTs1 hB1 hTb1 hVb1 =>
@@ -6543,6 +7203,9 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
                 hMEnv1 hS1Unit (hM1 SemVal.mkUnit .unit rfl)
               exact Or.inr ⟨hMEq, hSvEq,
                 Or.inr (Or.inl (.sort hResTyEv (SortedCode.unpack_pack _)))⟩
+      | recApp _ hEq2 _ _ _ _ _ _ _ _ _ _ =>
+        rcases foldl_app_head_or_app_eq hEq2 with rfl | ⟨_, _, rfl⟩ <;>
+          simp [convNeutral] at hConv
       | _ => simp [convNeutral] at hConv
     | @boolRecTrue mEnv1 tEnv1 mBody1 tBody1 eCl1 scrut1 smEnv1 stEnv1
         sM1 M1 Ts1 s01 sv1 cT1 cM1 hMEnv1 hM1 hS1 hTs1 hTEnv1 hTBr1 =>
@@ -6673,6 +7336,9 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
           · have hTF := (BaseValEquiv.congr_of_base not_isPropTy_bool
                 hTs1 hTs2 hSTEq hSVEq).2
             exact False.elim (not_semValEquiv_bool_true_false hTF)
+      | recApp _ hEq2 _ _ _ _ _ _ _ _ _ _ =>
+        rcases foldl_app_head_or_app_eq hEq2 with rfl | ⟨_, _, rfl⟩ <;>
+          simp [convNeutral] at hConv
       | _ => simp [convNeutral] at hConv
     | @boolRecFalse mEnv1 eEnv1 mBody1 eBody1 tCl1 scrut1 smEnv1 seEnv1
         sM1 M1 Ts1 s01 sv1 cE1 cM1 hMEnv1 hM1 hS1 hTs1 hEEnv1 hEBr1 =>
@@ -6810,6 +7476,9 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
                   hMEnv1 hS1Ev (hM1 (SemVal.mkBool false) (.bool false) rfl)
                 exact Or.inr ⟨hMEq, hSvEq,
                   Or.inr (Or.inl (.sort hResTyEv (SortedCode.unpack_pack _)))⟩
+      | recApp _ hEq2 _ _ _ _ _ _ _ _ _ _ =>
+        rcases foldl_app_head_or_app_eq hEq2 with rfl | ⟨_, _, rfl⟩ <;>
+          simp [convNeutral] at hConv
       | _ => simp [convNeutral] at hConv
     | @tupleProj ix1 ar1 n1 t1 Tp1 p01 T1 vT1 pVal1 cs1 cOut1 hLen1 hAr1 hIx1
         hT1 hBp1 hGet1 =>
@@ -6915,6 +7584,9 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
                         (SemTyEquiv.trans hFieldEq hProj01.1))))⟩
                   · simp [baseOfVal] at hBaseTy
             | _ => rw [hBaseTy'] at h2; cases h2
+      | recApp _ hEq2 _ _ _ _ _ _ _ _ _ _ =>
+        rcases foldl_app_head_or_app_eq hEq2 with rfl | ⟨_, _, rfl⟩ <;>
+          simp [convNeutral] at hConv
       | _ => simp [convNeutral] at hConv
     | @baseOf ty1 A1 Tt1 svt1 cTy1 bc1 hT1 hTt1 hVt1 hBc1 =>
       cases hN2 with
@@ -6952,6 +7624,9 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
                   Or.inr (Or.inl hSp0)⟩
             | succ _ => cases h1
           | _ => cases h1
+      | recApp _ hEq2 _ _ _ _ _ _ _ _ _ _ =>
+        rcases foldl_app_head_or_app_eq hEq2 with rfl | ⟨_, _, rfl⟩ <;>
+          simp [convNeutral] at hConv
       | _ => simp [convNeutral] at hConv
     | @predOf ty1 val1 Tt1 Tv1 svt1 svv1 A1 y1 cTy1 cV1 cOut1 hT1 hTt1 hVt1
         hV1 hTv1 hVv1 hPred1 =>
@@ -7029,6 +7704,9 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
                     hPack ▸ SemValEquiv.refl _ _, Or.inr (Or.inl hPropTy)⟩
             | succ _ => cases h1
           | _ => cases h1
+      | recApp _ hEq2 _ _ _ _ _ _ _ _ _ _ =>
+        rcases foldl_app_head_or_app_eq hEq2 with rfl | ⟨_, _, rfl⟩ <;>
+          simp [convNeutral] at hConv
       | _ => simp [convNeutral] at hConv
     | @unrefine t1 A1 Tt1 t01 sv1 c1 hT1 hTt1 hVt1 =>
       cases hN2 with
@@ -7145,11 +7823,24 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
                         exact Or.inr ⟨hBaseEq, hBaseVal, Or.inr (Or.inl (.sort
                           hV (SemTyEquiv.trans (SortedCode.unpack_pack _)
                             (SemTyEquiv.symm hBaseA1))))⟩
-                      | neu m =>
-                        cases m <;> simp only [baseOfVal,
-                            Except.ok.injEq] at hBTy <;> subst hBTy <;>
-                          exact Or.inr ⟨hBaseEq, hBaseVal, Or.inr (Or.inr
-                            ⟨_, rfl⟩)⟩
+                      | neu hN =>
+                        cases hN with
+                        | recApp _ hEq _ _ _ _ _ _ _ _ _ _ =>
+                          rcases foldl_app_head_or_app_eq hEq with
+                            rfl | ⟨_, _, rfl⟩
+                          · simp only [baseOfVal, Except.ok.injEq] at hBTy
+                            subst hBTy
+                            exact Or.inr ⟨hBaseEq, hBaseVal,
+                              Or.inr (Or.inr ⟨_, rfl⟩)⟩
+                          · simp only [baseOfVal, Except.ok.injEq] at hBTy
+                            subst hBTy
+                            exact Or.inr ⟨hBaseEq, hBaseVal,
+                              Or.inr (Or.inr ⟨_, rfl⟩)⟩
+                        | _ =>
+                          simp only [baseOfVal, Except.ok.injEq] at hBTy
+                          subst hBTy
+                          exact Or.inr ⟨hBaseEq, hBaseVal,
+                            Or.inr (Or.inr ⟨_, rfl⟩)⟩
               · simp only [baseOfVal, Except.ok.injEq] at hBTy
                 subst hBTy
                 have hA12 : SemTyEquiv (SemTy.ofSorted (.s0 A1))
@@ -7165,6 +7856,9 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
                 exact Or.inr ⟨SortedCode.mkBaseOf_equiv_notProp hNotA1 hA12,
                   SortedCode.mkBaseOf_valEq_notProp hNotA1 hA12 hV12,
                   Or.inr (Or.inr ⟨_, rfl⟩)⟩
+      | recApp _ hEq2 _ _ _ _ _ _ _ _ _ _ =>
+        rcases foldl_app_head_or_app_eq hEq2 with rfl | ⟨_, _, rfl⟩ <;>
+          simp [convNeutral] at hConv
       | _ => simp [convNeutral] at hConv
     | @proofOf t1 A1 Tt1 t01 sv1 c1 hT1 hTt1 hVt1 =>
       exact Or.inl ⟨_, SemTyEquiv.refl _⟩
@@ -7205,6 +7899,9 @@ private theorem convNeutral_sound_step {fuel : Nat} {prog : CProgram}
                 exact Or.inr ⟨hIn12, hDownV, Or.inr (Or.inl hInTySem)⟩
               · simp [stripRefineTyVal] at hStr
           | _ => rw [hStr] at h1; cases h1
+      | recApp _ hEq2 _ _ _ _ _ _ _ _ _ _ =>
+        rcases foldl_app_head_or_app_eq hEq2 with rfl | ⟨_, _, rfl⟩ <;>
+          simp [convNeutral] at hConv
       | _ => simp [convNeutral] at hConv
 
 private theorem convFuelHyp_all (fuel : Nat) (prog : CProgram)

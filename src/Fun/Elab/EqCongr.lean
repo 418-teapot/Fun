@@ -1,6 +1,5 @@
 module
 
-public import Fun.Core.Check
 public import Fun.Elab.Context
 import Fun.Elab.Lia
 
@@ -15,9 +14,10 @@ public def elabCtxToCheckCtx (ctx : ElabCtx) : CheckCtx :=
     env := ctx.locals.map fun b => b.val
     lvl := ctx.lvl }
 
-public def ensureBaseTerm (prog : CProgram) (cctx : CheckCtx) (t : Term)
+public def ensureBaseTerm (prog : CProgram) (bound : Nat)
+    (selfRec : Option SelfRecInfo) (cctx : CheckCtx) (t : Term)
     (expectedBase : Val) : Term :=
-  match inferTerm defaultFuel prog prog.defs.size .erased false cctx t with
+  match inferTerm defaultFuel prog bound selfRec .erased false cctx t with
   | .ok actualTy =>
     match conv defaultFuel prog cctx.tyEnv (.space 0) expectedBase actualTy with
     | .ok true => t
@@ -25,77 +25,97 @@ public def ensureBaseTerm (prog : CProgram) (cctx : CheckCtx) (t : Term)
   | .error _ => t
 
 mutual
-  public def fixQuotedTerm (prog : CProgram) (cctx : CheckCtx) :
-      Term -> Term
-    | .isTrue c => .isTrue (fixQuotedTerm prog cctx c)
+  public def fixQuotedTerm (prog : CProgram) (bound : Nat)
+      (selfRec : Option SelfRecInfo) (cctx : CheckCtx) : Term -> Term
+    | .isTrue c => .isTrue (fixQuotedTerm prog bound selfRec cctx c)
     | .propAnd l r =>
-      let l' := fixQuotedTerm prog cctx l
+      let l' := fixQuotedTerm prog bound selfRec cctx l
       let r' := match eval defaultFuel prog cctx.env l' with
-        | .ok lVal => fixQuotedTerm prog (cctx.pushFresh .zero lVal false) r
+        | .ok lVal =>
+          fixQuotedTerm prog bound selfRec (cctx.pushFresh .zero lVal false) r
         | .error _ => r
       .propAnd l' r'
     | .primBin op ty l r =>
-      let l' := ensureBaseTerm prog cctx (fixQuotedTerm prog cctx l) (.intTy ty)
-      let r' := ensureBaseTerm prog cctx (fixQuotedTerm prog cctx r) (.intTy ty)
+      let l' := ensureBaseTerm prog bound selfRec cctx
+        (fixQuotedTerm prog bound selfRec cctx l) (.intTy ty)
+      let r' := ensureBaseTerm prog bound selfRec cctx
+        (fixQuotedTerm prog bound selfRec cctx r) (.intTy ty)
       .primBin op ty l' r'
     | .divUnchecked op ty l r nz noOv =>
-      let l' := ensureBaseTerm prog cctx (fixQuotedTerm prog cctx l) (.intTy ty)
-      let r' := ensureBaseTerm prog cctx (fixQuotedTerm prog cctx r) (.intTy ty)
+      let l' := ensureBaseTerm prog bound selfRec cctx
+        (fixQuotedTerm prog bound selfRec cctx l) (.intTy ty)
+      let r' := ensureBaseTerm prog bound selfRec cctx
+        (fixQuotedTerm prog bound selfRec cctx r) (.intTy ty)
       .divUnchecked op ty l' r' nz noOv
     | .predOf ty val =>
-      let ty' := fixQuotedTerm prog cctx ty
-      let val0 := fixQuotedTerm prog cctx val
+      let ty' := fixQuotedTerm prog bound selfRec cctx ty
+      let val0 := fixQuotedTerm prog bound selfRec cctx val
       let val' :=
         match eval defaultFuel prog cctx.env ty' with
         | .ok tyVal =>
           match baseOfVal tyVal with
-          | .ok bTy => ensureBaseTerm prog cctx val0 bTy
+          | .ok bTy => ensureBaseTerm prog bound selfRec cctx val0 bTy
           | .error _ => val0
         | .error _ => val0
       .predOf ty' val'
     | .boolRec m s t e =>
-      let s' := ensureBaseTerm prog cctx (fixQuotedTerm prog cctx s) .boolTy
-      let m' := fixQuotedTerm prog (cctx.pushFresh .many .boolTy false) m
-      let t' := fixQuotedTerm prog (cctx.pushFresh .zero .propTrue false) t
-      let e' := fixQuotedTerm prog (cctx.pushFresh .zero .propTrue false) e
+      let s' := ensureBaseTerm prog bound selfRec cctx
+        (fixQuotedTerm prog bound selfRec cctx s) .boolTy
+      let m' :=
+        fixQuotedTerm prog bound selfRec (cctx.pushFresh .many .boolTy false) m
+      let t' := fixQuotedTerm prog bound selfRec
+        (cctx.pushFresh .zero .propTrue false) t
+      let e' := fixQuotedTerm prog bound selfRec
+        (cctx.pushFresh .zero .propTrue false) e
       .boolRec m' s' t' e'
     | .app f a =>
-      .app (fixQuotedTerm prog cctx f) (fixQuotedTerm prog cctx a)
+      .app (fixQuotedTerm prog bound selfRec cctx f)
+        (fixQuotedTerm prog bound selfRec cctx a)
     | .tupleProj ix ar t =>
-      .tupleProj ix ar (fixQuotedTerm prog cctx t)
-    | .unrefine t => .unrefine (fixQuotedTerm prog cctx t)
+      .tupleProj ix ar (fixQuotedTerm prog bound selfRec cctx t)
+    | .unrefine t => .unrefine (fixQuotedTerm prog bound selfRec cctx t)
     | .letIn m ty v b =>
-      let ty' := fixQuotedTerm prog cctx ty
-      let v' := fixQuotedTerm prog cctx v
+      let ty' := fixQuotedTerm prog bound selfRec cctx ty
+      let v' := fixQuotedTerm prog bound selfRec cctx v
       let b' := match eval defaultFuel prog cctx.env ty',
           eval defaultFuel prog cctx.env v' with
         | .ok tyVal, .ok vVal =>
-          fixQuotedTerm prog (cctx.push m tyVal false vVal) b
+          fixQuotedTerm prog bound selfRec (cctx.push m tyVal false vVal) b
         | _, _ => b
       .letIn m ty' v' b'
     | .refineTy ty pred =>
-      let ty' := fixQuotedTerm prog cctx ty
+      let ty' := fixQuotedTerm prog bound selfRec cctx ty
       let pred' := match eval defaultFuel prog cctx.env ty' with
         | .ok tyVal =>
-          fixQuotedTerm prog (cctx.pushFresh .many tyVal false) pred
+          fixQuotedTerm prog bound selfRec
+            (cctx.pushFresh .many tyVal false) pred
         | .error _ => pred
       .refineTy ty' pred'
-    | .tupleLit es => .tupleLit (fixQuotedList prog cctx es)
-    | .refineMk v p => .refineMk (fixQuotedTerm prog cctx v) p
+    | .tupleLit es => .tupleLit (fixQuotedList prog bound selfRec cctx es)
+    | .refineMk v p => .refineMk (fixQuotedTerm prog bound selfRec cctx v) p
     | .liaProof ty p tgt c =>
-      .liaProof ty (fixQuotedTerm prog cctx p)
-        (fixQuotedTerm prog cctx tgt) c
+      .liaProof ty (fixQuotedTerm prog bound selfRec cctx p)
+        (fixQuotedTerm prog bound selfRec cctx tgt) c
     | .intEqSubst ty motive lhs rhs eqProof body =>
       .intEqSubst ty
-        (fixQuotedTerm prog (cctx.pushFresh .many (.intTy ty) false) motive)
-        (fixQuotedTerm prog cctx lhs) (fixQuotedTerm prog cctx rhs)
-        (fixQuotedTerm prog cctx eqProof) (fixQuotedTerm prog cctx body)
+        (fixQuotedTerm prog bound selfRec
+          (cctx.pushFresh .many (.intTy ty) false) motive)
+        (fixQuotedTerm prog bound selfRec cctx lhs)
+        (fixQuotedTerm prog bound selfRec cctx rhs)
+        (fixQuotedTerm prog bound selfRec cctx eqProof)
+        (fixQuotedTerm prog bound selfRec cctx body)
     | .propWeaken p tgt =>
-      .propWeaken (fixQuotedTerm prog cctx p) (fixQuotedTerm prog cctx tgt)
+      .propWeaken (fixQuotedTerm prog bound selfRec cctx p)
+        (fixQuotedTerm prog bound selfRec cctx tgt)
     | .propAndIntro l r =>
-      .propAndIntro (fixQuotedTerm prog cctx l) (fixQuotedTerm prog cctx r)
+      .propAndIntro (fixQuotedTerm prog bound selfRec cctx l)
+        (fixQuotedTerm prog bound selfRec cctx r)
     | .ann t ty =>
-      .ann (fixQuotedTerm prog cctx t) (fixQuotedTerm prog cctx ty)
+      .ann (fixQuotedTerm prog bound selfRec cctx t)
+        (fixQuotedTerm prog bound selfRec cctx ty)
+    | .recCall id args p =>
+      .recCall id (fixQuotedList prog bound selfRec cctx args)
+        (fixQuotedTerm prog bound selfRec cctx p)
     | t => t
   termination_by t => (termSize t, (0 : Nat))
   decreasing_by
@@ -103,13 +123,15 @@ mutual
       (try dsimp [termSize, termListSize] at *)
       omega
 
-  public def fixQuotedList (prog : CProgram) (cctx : CheckCtx)
-      (es : List Term) : List Term :=
+  public def fixQuotedList (prog : CProgram) (bound : Nat)
+      (selfRec : Option SelfRecInfo) (cctx : CheckCtx) (es : List Term) :
+      List Term :=
     match _hL : es with
     | [] => []
     | e :: rest =>
       have _hPos : 0 < termSize e := termSize_pos e
-      fixQuotedTerm prog cctx e :: fixQuotedList prog cctx rest
+      fixQuotedTerm prog bound selfRec cctx e ::
+        fixQuotedList prog bound selfRec cctx rest
   termination_by (termListSize es, (1 : Nat))
   decreasing_by
     all_goals
@@ -189,6 +211,8 @@ mutual
     | .divUnchecked op ty l r nz noOv =>
       .divUnchecked op ty (substTerm depth rep l) (substTerm depth rep r)
         (substTerm depth rep nz) (substTerm depth rep noOv)
+    | .recCall id args decProof =>
+      .recCall id (substList depth rep args) (substTerm depth rep decProof)
 
   public def substFields (depth : Nat) (rep : Term) :
       List Term -> List Term
@@ -321,6 +345,9 @@ mutual
         let (c2, r') := abstractIntSubterm depth src r
         (c1 || c2, .divUnchecked op ty l' r'
           (shiftTerm 1 depth nz) (shiftTerm 1 depth noOv))
+      | .recCall id args decProof =>
+        let (ch, args') := abstractIntList depth src args
+        (ch, .recCall id args' (shiftTerm 1 depth decProof))
   termination_by (termSize target, (0 : Nat))
   decreasing_by
     all_goals
@@ -452,9 +479,12 @@ private def quoteTypedInt (ctx : ElabCtx) (loc : Loc) (ty : IntType)
     Except FunError (Option Term) := do
   let raw <- ctx.quoteVal loc ctx.lvl v
   let cctx := elabCtxToCheckCtx ctx
-  let fixed := repairFn ctx loc (fixQuotedTerm ctx.prog cctx raw)
-  let t := ensureBaseTerm ctx.prog cctx fixed (.intTy ty)
-  match inferTerm defaultFuel ctx.prog ctx.prog.defs.size .erased false
+  let bound := ctx.checkBound
+  let preFixed := fixQuotedTerm ctx.prog bound ctx.selfRec cctx raw
+  let fixed := fixQuotedTerm ctx.prog bound ctx.selfRec cctx
+    (repairFn ctx loc preFixed)
+  let t := ensureBaseTerm ctx.prog bound ctx.selfRec cctx fixed (.intTy ty)
+  match inferTerm defaultFuel ctx.prog bound ctx.selfRec .erased false
       cctx t with
   | .ok actualTy =>
     match conv defaultFuel ctx.prog cctx.tyEnv (.space 0) (.intTy ty)
@@ -591,7 +621,7 @@ private def buildEqRules (ctx : ElabCtx) (loc : Loc)
 private def checkMotiveProp (ctx : ElabCtx) (ty : IntType)
     (motive : Term) : Bool :=
   let mCtx := (elabCtxToCheckCtx ctx).pushFresh .many (.intTy ty) false
-  match inferTerm defaultFuel ctx.prog ctx.prog.defs.size .erased false
+  match inferTerm defaultFuel ctx.prog ctx.checkBound ctx.selfRec .erased false
       mCtx motive with
   | .ok .prop => true
   | _ => false
@@ -652,8 +682,11 @@ public def tryEqCongrProof (ctx : ElabCtx) (loc : Loc)
       for (hTerm0, hVal0) in hyps do
         if !isBareIntEqHyp hVal0 then
           let rawHTy <- ctx.quoteVal loc ctx.lvl hVal0
-          let hTy0 := repairFn ctx loc
-            (fixQuotedTerm ctx.prog (elabCtxToCheckCtx ctx) rawHTy)
+          let cctx := elabCtxToCheckCtx ctx
+          let preHTy := fixQuotedTerm ctx.prog ctx.checkBound ctx.selfRec cctx
+            rawHTy
+          let hTy0 := fixQuotedTerm ctx.prog ctx.checkBound ctx.selfRec cctx
+            (repairFn ctx loc preHTy)
           let shiftK := wrappers.length
           let hTyShifted := shiftTerm shiftK 0 hTy0
           let hTermShifted := shiftTerm shiftK 0 hTerm0

@@ -243,89 +243,140 @@ private def trySingleLocalProof (ctx : ElabCtx) (loc : Loc)
         | .error e => .error (FunError.elabError loc (toString e))
 
 mutual
-  private def termHasDiv : Term -> Bool
-    | .divUnchecked _ _ _ _ _ _ => true
+  private def termHasDivOrSelf (checkDiv : Bool) (selfId? : Option Nat) :
+      Term -> Bool
+    | .divUnchecked _ _ _ _ _ _ => checkDiv
+    | .defRef id => selfId? == some id
     | .isTrue c | .unrefine c | .proofOf c | .baseOf c | .lower c
     | .lift c | .liftTy _ c | .falseElim c | .lam c | .tupleProj _ _ c =>
-      termHasDiv c
+      termHasDivOrSelf checkDiv selfId? c
     | .primBin _ _ l r | .propAnd l r | .propAndIntro l r | .propWeaken l r
     | .liaProof _ l r _ | .predOf l r | .app l r | .refineTy l r
     | .refineMk l r | .ann l r | .neverRec l r | .pi _ _ l r =>
-      termHasDiv l || termHasDiv r
+      termHasDivOrSelf checkDiv selfId? l || termHasDivOrSelf checkDiv selfId? r
     | .unitRec m s b | .letIn _ m s b =>
-      termHasDiv m || termHasDiv s || termHasDiv b
+      termHasDivOrSelf checkDiv selfId? m ||
+        termHasDivOrSelf checkDiv selfId? s ||
+        termHasDivOrSelf checkDiv selfId? b
     | .intEqSubst _ motive lhs rhs eqProof body =>
-      termHasDiv motive || termHasDiv lhs || termHasDiv rhs ||
-        termHasDiv eqProof || termHasDiv body
+      termHasDivOrSelf checkDiv selfId? motive ||
+        termHasDivOrSelf checkDiv selfId? lhs ||
+        termHasDivOrSelf checkDiv selfId? rhs ||
+        termHasDivOrSelf checkDiv selfId? eqProof ||
+        termHasDivOrSelf checkDiv selfId? body
     | .boolRec m s t e =>
-      termHasDiv m || termHasDiv s || termHasDiv t || termHasDiv e
-    | .tupleTy fs | .tupleLit fs => termListHasDiv fs
+      termHasDivOrSelf checkDiv selfId? m ||
+        termHasDivOrSelf checkDiv selfId? s ||
+        termHasDivOrSelf checkDiv selfId? t ||
+        termHasDivOrSelf checkDiv selfId? e
+    | .tupleTy fs | .tupleLit fs => termListHasDivOrSelf checkDiv selfId? fs
+    | .recCall id args p =>
+      selfId? == some id || termListHasDivOrSelf checkDiv selfId? args ||
+        termHasDivOrSelf checkDiv selfId? p
     | _ => false
 
-  private def termListHasDiv : List Term -> Bool
+  private def termListHasDivOrSelf (checkDiv : Bool) (selfId? : Option Nat) :
+      List Term -> Bool
     | [] => false
-    | t :: rest => termHasDiv t || termListHasDiv rest
+    | t :: rest =>
+      termHasDivOrSelf checkDiv selfId? t ||
+        termListHasDivOrSelf checkDiv selfId? rest
 end
 
 mutual
-  private def valHasDiv (fuel : Nat) (v : Val) : Bool :=
+  private def valHasDivOrSelf (checkDiv : Bool) (selfId? : Option Nat)
+      (fuel : Nat) (v : Val) : Bool :=
     match fuel with
     | 0 => false
     | f + 1 =>
       match v with
-      | .isTrue c | .lift c | .liftTy _ c => valHasDiv f c
+      | .isTrue c | .lift c | .liftTy _ c =>
+        valHasDivOrSelf checkDiv selfId? f c
       | .propAnd l { env := rEnv, body := rBody }
       | .refineTy l { env := rEnv, body := rBody } =>
-        valHasDiv f l || termHasDiv rBody || valListHasDiv f rEnv
-      | .refineMk v' _ => valHasDiv f v'
-      | .tupleLit es => valListHasDiv f es
-      | .neu n => neuHasDiv f n
+        valHasDivOrSelf checkDiv selfId? f l ||
+          termHasDivOrSelf checkDiv selfId? rBody ||
+          valListHasDivOrSelf checkDiv selfId? f rEnv
+      | .refineMk v' _ => valHasDivOrSelf checkDiv selfId? f v'
+      | .tupleLit es => valListHasDivOrSelf checkDiv selfId? f es
+      | .neu n => neuHasDivOrSelf checkDiv selfId? f n
       | _ => false
   termination_by (fuel, (0 : Nat), (0 : Nat))
 
-  private def valListHasDiv (fuel : Nat) (vs : List Val) : Bool :=
+  private def valListHasDivOrSelf (checkDiv : Bool) (selfId? : Option Nat)
+      (fuel : Nat) (vs : List Val) : Bool :=
     match vs with
     | [] => false
-    | v :: rest => valHasDiv fuel v || valListHasDiv fuel rest
+    | v :: rest =>
+      valHasDivOrSelf checkDiv selfId? fuel v ||
+        valListHasDivOrSelf checkDiv selfId? fuel rest
   termination_by (fuel, (1 : Nat), vs.length)
 
-  private def neuHasDiv (fuel : Nat) (n : Neutral) : Bool :=
+  private def neuHasDivOrSelf (checkDiv : Bool) (selfId? : Option Nat)
+      (fuel : Nat) (n : Neutral) : Bool :=
     match fuel with
     | 0 => false
     | f + 1 =>
       match n with
-      | .divUnchecked _ _ _ _ _ _ => true
-      | .primBin _ _ l r => valHasDiv f l || valHasDiv f r
-      | .boolRec { env := _, body := mBody } s
+      | .divUnchecked _ _ _ _ _ _ => checkDiv
+      | .defRef id => selfId? == some id
+      | .primBin _ _ l r =>
+        valHasDivOrSelf checkDiv selfId? f l ||
+          valHasDivOrSelf checkDiv selfId? f r
+      | .unitRec { env := mEnv, body := mBody } s b =>
+        neuHasDivOrSelf checkDiv selfId? f s ||
+          termHasDivOrSelf checkDiv selfId? mBody ||
+          valListHasDivOrSelf checkDiv selfId? f mEnv ||
+          valHasDivOrSelf checkDiv selfId? f b
+      | .neverRec { env := mEnv, body := mBody } s =>
+        neuHasDivOrSelf checkDiv selfId? f s ||
+          termHasDivOrSelf checkDiv selfId? mBody ||
+          valListHasDivOrSelf checkDiv selfId? f mEnv
+      | .falseElim p => valHasDivOrSelf checkDiv selfId? f p
+      | .boolRec { env := mEnv, body := mBody } s
           { env := tEnv, body := tBody } { env := eEnv, body := eBody } =>
-        neuHasDiv f s || termHasDiv mBody || termHasDiv tBody ||
-          termHasDiv eBody || valListHasDiv f tEnv ||
-          valListHasDiv f eEnv
-      | .app fn a => neuHasDiv f fn || valHasDiv f a
+        neuHasDivOrSelf checkDiv selfId? f s ||
+          termHasDivOrSelf checkDiv selfId? mBody ||
+          valListHasDivOrSelf checkDiv selfId? f mEnv ||
+          termHasDivOrSelf checkDiv selfId? tBody ||
+          termHasDivOrSelf checkDiv selfId? eBody ||
+          valListHasDivOrSelf checkDiv selfId? f tEnv ||
+          valListHasDivOrSelf checkDiv selfId? f eEnv
+      | .app fn a =>
+        neuHasDivOrSelf checkDiv selfId? f fn ||
+          valHasDivOrSelf checkDiv selfId? f a
       | .tupleProj _ _ t | .unrefine t | .proofOf t | .baseOf t | .lower t =>
-        neuHasDiv f t
-      | .predOf ty v => neuHasDiv f ty || valHasDiv f v
+        neuHasDivOrSelf checkDiv selfId? f t
+      | .predOf ty v =>
+        neuHasDivOrSelf checkDiv selfId? f ty ||
+          valHasDivOrSelf checkDiv selfId? f v
       | _ => false
   termination_by (fuel, (0 : Nat), (0 : Nat))
 end
 
 private def collectLocalProps (ctx : ElabCtx) (loc : Loc)
-    (skipDivHyps : Bool) (locals : List LocalBinding) (ix : Nat) :
+    (skipDiv skipSelf : Bool) (locals : List LocalBinding) (ix : Nat) :
     Except FunError (List (Prod Term Val)) := do
+  let selfId? :=
+    if skipSelf then ctx.selfRec.map (fun info => info.defId) else none
   match locals with
   | [] => .ok []
   | b :: rest =>
-    let tail <- collectLocalProps ctx loc skipDivHyps rest (ix + 1)
+    let tail <- collectLocalProps ctx loc skipDiv skipSelf rest (ix + 1)
     match <- localPropHyp ctx loc b ix with
     | none => .ok tail
     | some hyp =>
-      if skipDivHyps && valHasDiv 32 hyp.2 then .ok tail
-      else .ok (hyp :: tail)
+      if (skipDiv || selfId?.isSome) &&
+          valHasDivOrSelf skipDiv selfId? 32 hyp.2 then
+        .ok tail
+      else
+        .ok (hyp :: tail)
 
 private def quoteFixedPropRaw (ctx : ElabCtx) (loc : Loc) (v : Val) :
     Except FunError Term := do
   let t <- ctx.quoteVal loc ctx.lvl v
-  .ok (fixQuotedTerm ctx.prog (elabCtxToCheckCtx ctx) t)
+  .ok (fixQuotedTerm ctx.prog ctx.checkBound ctx.selfRec
+    (elabCtxToCheckCtx ctx) t)
 
 private def defaultProofDepth : Nat := 8
 
@@ -345,61 +396,162 @@ private def tryLiaProof (ctx : ElabCtx) (loc : Loc)
     | .error e => .error (FunError.elabError loc (toString e))
   | _ => .ok none
 
+private def collectAppSpine (t : Term) (acc : List Term) :
+    Prod Term (List Term) :=
+  match t with
+  | .app f a => collectAppSpine f (a :: acc)
+  | .ann f _ => collectAppSpine f acc
+  | _ => (t, acc)
+
+private structure ProofSearchCfg where
+  skipDiv     : Bool := false
+  skipSelf    : Bool := false
+  repairDiv   : Bool := true
+  skipEqCongr : Bool := false
+
+private def provePropWithFallback (ctx : ElabCtx) (loc : Loc) (targetProp : Val)
+    (proveFn : ElabCtx -> Loc -> Val -> Option Term)
+    (repairLt : ElabCtx -> Loc -> Term -> Term) : Option Term :=
+  match targetProp with
+  | .propTrue | .isTrue (.boolLit true) => some .trueIntro
+  | _ =>
+    match proveFn ctx loc targetProp with
+    | some p => some p
+    | none =>
+      match quoteFixedPropRaw ctx loc targetProp with
+      | .error _ => none
+      | .ok rawLt =>
+        let ltTerm := fixQuotedTerm ctx.prog ctx.checkBound ctx.selfRec
+          (elabCtxToCheckCtx ctx) (repairLt ctx loc rawLt)
+        match clauseSubset defaultFuel ctx.prog ctx.tyEnv .propTrue
+            targetProp with
+        | .ok true => some (.propWeaken .trueIntro ltTerm)
+        | _ =>
+          match trySingleLocalProof ctx loc targetProp ltTerm
+              ctx.locals 0 with
+          | .ok (some p) => some p
+          | _ =>
+            match tryLiaProof ctx loc none targetProp ltTerm with
+            | .ok (some p) => some p
+            | _ => none
+
+private def repairSelfRecArgs (ctx : ElabCtx) (loc : Loc)
+    (paramKinds : List ElabParamKind) (params : List CParam)
+    (args : List Term) (argEnv : List Val) (accArgs : List Term)
+    (proveFn : ElabCtx -> Loc -> Val -> Option Term)
+    (repairLt : ElabCtx -> Loc -> Term -> Term) :
+    Option (Prod (List Term) (List Val)) :=
+  match paramKinds, params, args with
+  | [], [], [] => some (accArgs.reverse, argEnv)
+  | .contract :: ks, p :: ps, _ :: as =>
+    match ctx.evalInEnv loc argEnv p.ty with
+    | .ok (.isTrue targetPred) =>
+      match provePropWithFallback ctx loc (.isTrue targetPred) proveFn
+          repairLt with
+      | some proof =>
+        match ctx.evalTerm loc proof with
+        | .ok pVal =>
+          repairSelfRecArgs ctx loc ks ps as (pVal :: argEnv)
+            (proof :: accArgs) proveFn repairLt
+        | .error _ => none
+      | none => none
+    | _ => none
+  | _ :: ks, _ :: ps, a :: as =>
+    match ctx.evalTerm loc a with
+    | .ok aVal =>
+      repairSelfRecArgs ctx loc ks ps as (aVal :: argEnv)
+        (a :: accArgs) proveFn repairLt
+    | .error _ => none
+  | _, _, _ => none
+
+private def repairSelfRecCallOpt (ctx : ElabCtx) (loc : Loc)
+    (info : SelfRecInfo) (args : List Term)
+    (proveFn : ElabCtx -> Loc -> Val -> Option Term)
+    (repairLt : ElabCtx -> Loc -> Term -> Term) : Option Term :=
+  let paramKinds := match ctx.selfRecMeta with
+    | some m => m.paramKinds
+    | none => info.params.map fun _ => ElabParamKind.value
+  match repairSelfRecArgs ctx loc paramKinds info.params args [] [] proveFn
+      repairLt with
+  | none => none
+  | some (repairedArgs, argEnv) =>
+    match ctx.evalInEnv loc argEnv info.measureTerm with
+    | .error _ => none
+    | .ok nextMeasureVal =>
+      let ltCond := evalPrimBin .lt info.measureTy nextMeasureVal
+        info.curMeasureVal
+      match provePropWithFallback ctx loc (.isTrue ltCond) proveFn
+          repairLt with
+      | some decProof => some (.recCall info.defId repairedArgs decProof)
+      | none => none
+
+private def repairSelfRecCall (ctx : ElabCtx) (loc : Loc) (info : SelfRecInfo)
+    (args : List Term) (fallback : Term)
+    (proveFn : ElabCtx -> Loc -> Val -> Option Term)
+    (repairLt : ElabCtx -> Loc -> Term -> Term) : Term :=
+  (repairSelfRecCallOpt ctx loc info args proveFn repairLt).getD fallback
+
 mutual
-  private def repairQuotedTerm (depth : Nat) (ctx : ElabCtx) (loc : Loc)
-      (t : Term) : Term :=
+  private def repairQuotedTerm (repairDiv : Bool) (depth : Nat)
+      (ctx : ElabCtx) (loc : Loc) (t : Term) : Term :=
     match _hT : t with
-    | .isTrue c => .isTrue (repairQuotedTerm depth ctx loc c)
+    | .isTrue c => .isTrue (repairQuotedTerm repairDiv depth ctx loc c)
     | .propAnd l r =>
-      let l' := repairQuotedTerm depth ctx loc l
+      let l' := repairQuotedTerm repairDiv depth ctx loc l
       let r' := match ctx.evalTerm loc l' with
         | .ok lVal =>
-          repairQuotedTerm depth (ctx.pushParam "" .zero lVal false) loc r
+          repairQuotedTerm repairDiv depth
+            (ctx.pushParam "" .zero lVal false) loc r
         | .error _ => r
       .propAnd l' r'
     | .primBin op ty l r =>
-      .primBin op ty (repairQuotedTerm depth ctx loc l)
-        (repairQuotedTerm depth ctx loc r)
+      .primBin op ty (repairQuotedTerm repairDiv depth ctx loc l)
+        (repairQuotedTerm repairDiv depth ctx loc r)
     | .divUnchecked op ty l r nz noOv =>
-      let l' := repairQuotedTerm depth ctx loc l
-      let r' := repairQuotedTerm depth ctx loc r
-      match depth with
-      | 0 => .divUnchecked op ty l' r' nz noOv
-      | depth' + 1 =>
-        let subDepth := min depth' 2
-        let nz' :=
-          if nz == .trueIntro then
-            match ctx.evalTerm loc r' with
-            | .ok rVal =>
-              let pred := neZeroVal ty rVal
-              if pred matches .boolLit true then .trueIntro
-              else
-                match findProofPropAux subDepth true false ctx loc
-                    (.isTrue pred) pred with
-                | .ok p => p
-                | .error _ => nz
-            | .error _ => nz
-          else nz
-        let noOv' :=
-          if ty.signed && noOv == .trueIntro then
-            match ctx.evalTerm loc l', ctx.evalTerm loc r' with
-            | .ok lVal, .ok rVal =>
-              let pred := divNoOvVal ty lVal rVal
-              if pred matches .boolLit true then .trueIntro
-              else
-                match findProofPropAux subDepth true false ctx loc
-                    (.isTrue pred) pred with
-                | .ok p => p
-                | .error _ => noOv
-            | _, _ => noOv
-          else noOv
-        .divUnchecked op ty l' r' nz' noOv'
+      let l' := repairQuotedTerm repairDiv depth ctx loc l
+      let r' := repairQuotedTerm repairDiv depth ctx loc r
+      if !repairDiv then
+        .divUnchecked op ty l' r' nz noOv
+      else
+        match depth with
+        | 0 => .divUnchecked op ty l' r' nz noOv
+        | depth' + 1 =>
+          let subDepth := min depth' 2
+          let divCfg : ProofSearchCfg :=
+            { skipDiv := true, skipSelf := true, repairDiv := false }
+          let nz' :=
+            if nz == .trueIntro then
+              match ctx.evalTerm loc r' with
+              | .ok rVal =>
+                let pred := neZeroVal ty rVal
+                if pred matches .boolLit true then .trueIntro
+                else
+                  match findProofPropAux subDepth divCfg ctx loc
+                      (.isTrue pred) pred with
+                  | .ok p => p
+                  | .error _ => nz
+              | .error _ => nz
+            else nz
+          let noOv' :=
+            if ty.signed && noOv == .trueIntro then
+              match ctx.evalTerm loc l', ctx.evalTerm loc r' with
+              | .ok lVal, .ok rVal =>
+                let pred := divNoOvVal ty lVal rVal
+                if pred matches .boolLit true then .trueIntro
+                else
+                  match findProofPropAux subDepth divCfg ctx loc
+                      (.isTrue pred) pred with
+                  | .ok p => p
+                  | .error _ => noOv
+              | _, _ => noOv
+            else noOv
+          .divUnchecked op ty l' r' nz' noOv'
     | .predOf ty val =>
-      .predOf (repairQuotedTerm depth ctx loc ty)
-        (repairQuotedTerm depth ctx loc val)
+      .predOf (repairQuotedTerm repairDiv depth ctx loc ty)
+        (repairQuotedTerm repairDiv depth ctx loc val)
     | .boolRec m s tr er =>
-      let s' := repairQuotedTerm depth ctx loc s
-      let m' := repairQuotedTerm depth
+      let s' := repairQuotedTerm repairDiv depth ctx loc s
+      let m' := repairQuotedTerm repairDiv depth
         (ctx.pushParam "" .many .boolTy false) loc m
       let capMask := ctx.locals.map (fun b => b.isCap)
       let (tPrem, ePrem) := match ctx.evalTerm loc s' with
@@ -407,54 +559,108 @@ mutual
           (boolPathPremise ctx.prog capMask s' sVal false,
             boolPathPremise ctx.prog capMask s' sVal true)
         | .error _ => (.propTrue, .propTrue)
-      let tr' := repairQuotedTerm depth
+      let tr' := repairQuotedTerm repairDiv depth
         (ctx.pushParam "" .zero tPrem false) loc tr
-      let er' := repairQuotedTerm depth
+      let er' := repairQuotedTerm repairDiv depth
         (ctx.pushParam "" .zero ePrem false) loc er
       .boolRec m' s' tr' er'
+    | .defRef id =>
+      match ctx.selfRec with
+      | some info =>
+        if id == info.defId && info.params.isEmpty then
+          let recCfg : ProofSearchCfg :=
+            { skipDiv := false, skipSelf := true, repairDiv := true }
+          let (proveSub, repairLt) :=
+            match depth with
+            | 0 => (fun _ _ _ => none, fun _ _ u => u)
+            | depth' + 1 =>
+              let subDepth := min depth' 2
+              let pSub := fun c l tp =>
+                (findProofPropAux subDepth recCfg c l tp tp).toOption
+              let rLt := fun c l u => repairQuotedTerm true subDepth c l u
+              (pSub, rLt)
+          repairSelfRecCall ctx loc info [] (.defRef id) proveSub repairLt
+        else .defRef id
+      | none => .defRef id
     | .app f a =>
-      .app (repairQuotedTerm depth ctx loc f)
-        (repairQuotedTerm depth ctx loc a)
+      let f' := repairQuotedTerm repairDiv depth ctx loc f
+      let a' := repairQuotedTerm repairDiv depth ctx loc a
+      let appTerm := Term.app f' a'
+      match ctx.selfRec with
+      | none => appTerm
+      | some info =>
+        let (head, args) := collectAppSpine f' [a']
+        match head with
+        | .defRef id =>
+          if id == info.defId && args.length == info.params.length then
+            let recCfg : ProofSearchCfg :=
+              { skipDiv := false, skipSelf := true, repairDiv := true }
+            let (proveSub, repairLt) :=
+              match depth with
+              | 0 => (fun _ _ _ => none, fun _ _ u => u)
+              | depth' + 1 =>
+                let subDepth := min depth' 2
+                let pSub := fun c l tp =>
+                  (findProofPropAux subDepth recCfg c l tp tp).toOption
+                let rLt := fun c l u => repairQuotedTerm true subDepth c l u
+                (pSub, rLt)
+            repairSelfRecCall ctx loc info args appTerm proveSub repairLt
+          else appTerm
+        | _ => appTerm
     | .tupleProj ix ar u =>
-      .tupleProj ix ar (repairQuotedTerm depth ctx loc u)
-    | .unrefine u => .unrefine (repairQuotedTerm depth ctx loc u)
+      .tupleProj ix ar (repairQuotedTerm repairDiv depth ctx loc u)
+    | .unrefine u => .unrefine (repairQuotedTerm repairDiv depth ctx loc u)
+    | .proofOf u => .proofOf (repairQuotedTerm repairDiv depth ctx loc u)
+    | .baseOf u => .baseOf (repairQuotedTerm repairDiv depth ctx loc u)
+    | .lift u => .lift (repairQuotedTerm repairDiv depth ctx loc u)
+    | .lower u => .lower (repairQuotedTerm repairDiv depth ctx loc u)
+    | .liftTy k u => .liftTy k (repairQuotedTerm repairDiv depth ctx loc u)
     | .letIn m ty v b =>
-      let ty' := repairQuotedTerm depth ctx loc ty
-      let v' := repairQuotedTerm depth ctx loc v
+      let ty' := repairQuotedTerm repairDiv depth ctx loc ty
+      let v' := repairQuotedTerm repairDiv depth ctx loc v
       let b' := match ctx.evalTerm loc ty', ctx.evalTerm loc v' with
         | .ok tyVal, .ok vVal =>
-          repairQuotedTerm depth (ctx.pushLocal "" m tyVal vVal false) loc b
+          repairQuotedTerm repairDiv depth
+            (ctx.pushLocal "" m tyVal vVal false) loc b
         | _, _ => b
       .letIn m ty' v' b'
     | .refineTy ty pred =>
-      let ty' := repairQuotedTerm depth ctx loc ty
+      let ty' := repairQuotedTerm repairDiv depth ctx loc ty
       let pred' := match ctx.evalTerm loc ty' with
         | .ok tyVal =>
-          repairQuotedTerm depth (ctx.pushParam "" .many tyVal false) loc pred
+          repairQuotedTerm repairDiv depth
+            (ctx.pushParam "" .many tyVal false) loc pred
         | .error _ => pred
       .refineTy ty' pred'
-    | .tupleLit es => .tupleLit (repairQuotedList depth ctx loc es)
-    | .refineMk v p => .refineMk (repairQuotedTerm depth ctx loc v) p
+    | .tupleTy fs =>
+      .tupleTy (repairQuotedTupleFields repairDiv depth ctx loc fs)
+    | .tupleLit es =>
+      .tupleLit (repairQuotedList repairDiv depth ctx loc es)
+    | .refineMk v p =>
+      .refineMk (repairQuotedTerm repairDiv depth ctx loc v) p
     | .liaProof ty p tgt c =>
-      .liaProof ty (repairQuotedTerm depth ctx loc p)
-        (repairQuotedTerm depth ctx loc tgt) c
+      .liaProof ty (repairQuotedTerm repairDiv depth ctx loc p)
+        (repairQuotedTerm repairDiv depth ctx loc tgt) c
     | .intEqSubst ty motive lhs rhs eqProof body =>
       .intEqSubst ty
-        (repairQuotedTerm depth (ctx.pushParam "" .many (.intTy ty) false)
-          loc motive)
-        (repairQuotedTerm depth ctx loc lhs)
-        (repairQuotedTerm depth ctx loc rhs)
-        (repairQuotedTerm depth ctx loc eqProof)
-        (repairQuotedTerm depth ctx loc body)
+        (repairQuotedTerm repairDiv depth
+          (ctx.pushParam "" .many (.intTy ty) false) loc motive)
+        (repairQuotedTerm repairDiv depth ctx loc lhs)
+        (repairQuotedTerm repairDiv depth ctx loc rhs)
+        (repairQuotedTerm repairDiv depth ctx loc eqProof)
+        (repairQuotedTerm repairDiv depth ctx loc body)
     | .propWeaken p tgt =>
-      .propWeaken (repairQuotedTerm depth ctx loc p)
-        (repairQuotedTerm depth ctx loc tgt)
+      .propWeaken (repairQuotedTerm repairDiv depth ctx loc p)
+        (repairQuotedTerm repairDiv depth ctx loc tgt)
     | .propAndIntro l r =>
-      .propAndIntro (repairQuotedTerm depth ctx loc l)
-        (repairQuotedTerm depth ctx loc r)
+      .propAndIntro (repairQuotedTerm repairDiv depth ctx loc l)
+        (repairQuotedTerm repairDiv depth ctx loc r)
     | .ann u ty =>
-      .ann (repairQuotedTerm depth ctx loc u)
-        (repairQuotedTerm depth ctx loc ty)
+      .ann (repairQuotedTerm repairDiv depth ctx loc u)
+        (repairQuotedTerm repairDiv depth ctx loc ty)
+    | .recCall id args p =>
+      .recCall id (repairQuotedList repairDiv depth ctx loc args)
+        (repairQuotedTerm repairDiv depth ctx loc p)
     | u => u
   termination_by (depth, (0 : Nat), (0 : Nat), 2 * termSize t)
   decreasing_by
@@ -463,18 +669,40 @@ mutual
       simp only [termSize] at *
       decreasing_tactic
 
-  private def repairQuotedList (depth : Nat) (ctx : ElabCtx) (loc : Loc)
-      (es : List Term) : List Term :=
+  private def repairQuotedList (repairDiv : Bool) (depth : Nat)
+      (ctx : ElabCtx) (loc : Loc) (es : List Term) : List Term :=
     match _hL : es with
     | [] => []
     | e :: rest =>
       have _hPos : 0 < termSize e := termSize_pos e
-      repairQuotedTerm depth ctx loc e ::
-        repairQuotedList depth ctx loc rest
+      repairQuotedTerm repairDiv depth ctx loc e ::
+        repairQuotedList repairDiv depth ctx loc rest
   termination_by (depth, (0 : Nat), (0 : Nat), 2 * termListSize es + 1)
   decreasing_by
     all_goals
       (try subst _hL)
+      simp only [termListSize] at *
+      decreasing_tactic
+
+  private def repairQuotedTupleFields (repairDiv : Bool) (depth : Nat)
+      (ctx : ElabCtx) (loc : Loc) (fs : List Term) : List Term :=
+    match _hF : fs with
+    | [] => []
+    | f :: rest =>
+      have _hPos : 0 < termSize f := termSize_pos f
+      let f' := repairQuotedTerm repairDiv depth ctx loc f
+      let ctx' := match ctx.evalTerm loc f' with
+        | .ok fVal =>
+          let baseF := match baseOfVal fVal with
+            | .ok b => b
+            | .error _ => fVal
+          ctx.pushParam "" .many baseF false
+        | .error _ => ctx.pushParam "" .many (.intTy .u64) false
+      f' :: repairQuotedTupleFields repairDiv depth ctx' loc rest
+  termination_by (depth, (0 : Nat), (0 : Nat), 2 * termListSize fs + 1)
+  decreasing_by
+    all_goals
+      (try subst _hF)
       simp only [termListSize] at *
       decreasing_tactic
 
@@ -490,17 +718,20 @@ mutual
       | some (rp, rt) =>
         let combTy : Val := .propAnd t { env := [rt], body := .var 1 }
         let rawCombTy <- quoteFixedPropRaw ctx loc combTy
-        let combTyTerm := repairQuotedTerm depth ctx loc rawCombTy
+        let repairedCombTy := repairQuotedTerm true depth ctx loc rawCombTy
+        let combTyTerm := fixQuotedTerm ctx.prog ctx.checkBound ctx.selfRec
+          (elabCtxToCheckCtx ctx) repairedCombTy
         .ok (some (.ann (.propAndIntro p rp) combTyTerm, combTy))
   termination_by (depth, (1 : Nat), (0 : Nat), hyps.length)
 
-  private def findProofPropAux (depth : Nat) (skipDivHyps : Bool)
-      (skipEqCongr : Bool) (ctx : ElabCtx) (loc : Loc)
-      (targetProp errLabel : Val) : Except FunError Term := do
+  private def findProofPropAux (depth : Nat) (cfg : ProofSearchCfg)
+      (ctx : ElabCtx) (loc : Loc) (targetProp errLabel : Val) :
+      Except FunError Term := do
     let rawTargetTerm <- quoteFixedPropRaw ctx loc targetProp
-    let targetTerm :=
-      if skipDivHyps then rawTargetTerm
-      else repairQuotedTerm depth ctx loc rawTargetTerm
+    let repairedTarget :=
+      repairQuotedTerm cfg.repairDiv depth ctx loc rawTargetTerm
+    let targetTerm := fixQuotedTerm ctx.prog ctx.checkBound ctx.selfRec
+      (elabCtxToCheckCtx ctx) repairedTarget
     let failErr := fun () =>
       let msg := s!"cannot prove contract `{ctx.formatVal errLabel}`"
       Except.error (FunError.elabError loc msg)
@@ -514,23 +745,27 @@ mutual
       with
       | some t => .ok t
       | none =>
-        let hyps <- collectLocalProps ctx loc skipDivHyps ctx.locals 0
+        let hyps <-
+          collectLocalProps ctx loc cfg.skipDiv cfg.skipSelf ctx.locals 0
         let combOpt <- combinePropHypsAux depth ctx loc hyps
         let tryFallback := fun () => do
           match <- tryLiaProof ctx loc combOpt targetProp targetTerm with
           | some t => .ok t
           | none =>
-            match skipEqCongr with
+            match _hEq : cfg.skipEqCongr with
             | true => failErr ()
             | false =>
+              have :
+                  (if cfg.skipEqCongr then (0 : Nat) else (1 : Nat)) = 1 := by
+                simp [_hEq]
               let repairCb : ElabCtx -> Loc -> Term -> Term :=
-                if skipDivHyps then fun _ _ t => t
-                else repairQuotedTerm depth
+                repairQuotedTerm cfg.repairDiv depth
+              let noEqCfg : ProofSearchCfg := { cfg with skipEqCongr := true }
               if depth <= 3 then
                 match <- tryEqCongrProof ctx loc hyps combOpt targetTerm
                     repairCb
                     (fun ctx' loc' tProp eLbl =>
-                      findProofPropAux depth skipDivHyps true ctx' loc'
+                      findProofPropAux depth noEqCfg ctx' loc'
                         tProp eLbl) with
                 | some t => .ok t
                 | none => failErr ()
@@ -538,7 +773,7 @@ mutual
                 match <- tryEqCongrProof ctx loc hyps combOpt targetTerm
                     repairCb
                     (fun ctx' loc' tProp eLbl =>
-                      findProofPropAux 3 skipDivHyps true ctx' loc'
+                      findProofPropAux 3 noEqCfg ctx' loc'
                         tProp eLbl) with
                 | some t => .ok t
                 | none => failErr ()
@@ -559,15 +794,13 @@ mutual
           | depth' + 1 =>
             match targetProp with
             | .propAnd p qCl =>
-              match findProofPropAux depth' skipDivHyps skipEqCongr ctx loc
-                  p p with
+              match findProofPropAux depth' cfg ctx loc p p with
               | .ok hL =>
                 let lVal <- ctx.evalTerm loc hL
                 let qTy <- match applyClosure defaultFuel ctx.prog qCl lVal with
                   | .ok v => .ok v
                   | .error e => .error (FunError.elabError loc (toString e))
-                match findProofPropAux depth' skipDivHyps skipEqCongr ctx loc
-                    qTy qTy with
+                match findProofPropAux depth' cfg ctx loc qTy qTy with
                 | .ok hR => .ok (.ann (.propAndIntro hL hR) targetTerm)
                 | .error _ => failErr ()
               | .error _ => failErr ()
@@ -595,7 +828,7 @@ mutual
                     let orRes <-
                       if !termHasFreeVar 0 qElse then do
                         let cQ := substTerm 0 .trueIntro qElse
-                        match findProofPropAux depth' skipDivHyps skipEqCongr
+                        match findProofPropAux depth' cfg
                             ctx loc (.isTrue (.neu s)) (.neu s) with
                         | .ok hS => .ok (some (mkOrIntroL qScrut cQ hS))
                         | .error _ =>
@@ -609,7 +842,7 @@ mutual
                           let motive := Term.isTrue (Term.boolRec .boolTy
                             (.var 0) (.boolLit true) qElseM)
                           let elseCtx := pushBoolPath ctx qScrut (.neu s) true
-                          match findProofPropAux depth' skipDivHyps skipEqCongr
+                          match findProofPropAux depth' cfg
                               elseCtx loc (.isTrue eVal) eVal with
                           | .ok hE =>
                             .ok (some (.boolRec motive qScrut .trueIntro hE))
@@ -621,7 +854,7 @@ mutual
                     | none => tryFallback ()
                   else if isElseFalse then
                     let andRes <-
-                      match findProofPropAux depth' skipDivHyps skipEqCongr
+                      match findProofPropAux depth' cfg
                           ctx loc (.isTrue (.neu s)) (.neu s) with
                       | .ok hS =>
                         let qThenInCtx := substTerm 0 hS qThen
@@ -631,7 +864,7 @@ mutual
                           | .ok v => .ok v
                           | .error e =>
                             .error (FunError.elabError loc (toString e))
-                        match findProofPropAux depth' skipDivHyps skipEqCongr
+                        match findProofPropAux depth' cfg
                             thenCtx loc (.isTrue tVal) tVal with
                         | .ok hT =>
                           let andTerm := Term.boolRec .boolTy (.var 1)
@@ -666,10 +899,10 @@ mutual
                           | .ok v => .ok v
                           | .error e =>
                             .error (FunError.elabError loc (toString e))
-                        match findProofPropAux depth' skipDivHyps skipEqCongr
+                        match findProofPropAux depth' cfg
                             thenCtx loc (.isTrue tVal) tVal with
                         | .ok hT =>
-                          match findProofPropAux depth' skipDivHyps skipEqCongr
+                          match findProofPropAux depth' cfg
                               elseCtx loc (.isTrue eVal) eVal with
                           | .ok hE =>
                             .ok (some (.boolRec motive qScrut hT hE))
@@ -685,24 +918,37 @@ mutual
                 tryFallback ()
             | _ => tryFallback ()
   termination_by (depth, (2 : Nat),
-    (if skipEqCongr then (0 : Nat) else (1 : Nat)), (0 : Nat))
+    (if cfg.skipEqCongr then (0 : Nat) else (1 : Nat)), (0 : Nat))
 end
 
 private def quoteFixedProp (ctx : ElabCtx) (loc : Loc) (v : Val) :
     Except FunError Term := do
   let t <- quoteFixedPropRaw ctx loc v
-  .ok (repairQuotedTerm defaultProofDepth ctx loc t)
+  let selfId? := ctx.selfRec.map (fun info => info.defId)
+  if !termHasDivOrSelf true selfId? t then
+    .ok t
+  else
+    let repaired := repairQuotedTerm true defaultProofDepth ctx loc t
+    .ok (fixQuotedTerm ctx.prog ctx.checkBound ctx.selfRec
+      (elabCtxToCheckCtx ctx) repaired)
 
 private def quoteFixedMotive (ctx : ElabCtx) (loc : Loc) (scrutTy v : Val) :
     Except FunError Term := do
   let t <- ctx.quoteVal loc (ctx.lvl + 1) v
   let mCtx := ctx.pushParam "" .many scrutTy false
-  let fixed := fixQuotedTerm ctx.prog (elabCtxToCheckCtx mCtx) t
-  .ok (repairQuotedTerm defaultProofDepth mCtx loc fixed)
+  let fixed := fixQuotedTerm mCtx.prog mCtx.checkBound mCtx.selfRec
+    (elabCtxToCheckCtx mCtx) t
+  let selfId? := mCtx.selfRec.map (fun info => info.defId)
+  if !termHasDivOrSelf true selfId? fixed then
+    .ok fixed
+  else
+    let repaired := repairQuotedTerm true defaultProofDepth mCtx loc fixed
+    .ok (fixQuotedTerm mCtx.prog mCtx.checkBound mCtx.selfRec
+      (elabCtxToCheckCtx mCtx) repaired)
 
 private def findProofProp (ctx : ElabCtx) (loc : Loc)
     (targetProp errLabel : Val) : Except FunError Term :=
-  findProofPropAux defaultProofDepth false false ctx loc targetProp errLabel
+  findProofPropAux defaultProofDepth {} ctx loc targetProp errLabel
 
 private def findProof (ctx : ElabCtx) (loc : Loc) (targetPred : Val) :
     Except FunError Term :=
@@ -759,7 +1005,7 @@ private def coerceToExpected (ctx : ElabCtx) (loc : Loc) (term : Term)
     | .neverTy =>
       let msg := "cannot coerce `never` to capability type"
       rejectCapType loc msg expectedTy
-      let motive <- ctx.quoteVal loc (ctx.lvl + 1) expectedTy
+      let motive <- quoteFixedMotive ctx loc .neverTy expectedTy
       .ok (.neverRec motive term)
     | _ =>
       if isCapVal actualTy || isCapVal expectedTy then
@@ -782,7 +1028,7 @@ private def coerceToExpected (ctx : ElabCtx) (loc : Loc) (term : Term)
               let stripped := stripRefineMk term
               if stripped == term then .ok (.unrefine term)
               else
-                let baseTerm <- ctx.quoteVal loc ctx.lvl baseE
+                let baseTerm <- quoteFixedProp ctx loc baseE
                 .ok (.ann stripped baseTerm)
             else
               let capMask := ctx.locals.map (fun b => b.isCap)
@@ -797,7 +1043,7 @@ private def coerceToExpected (ctx : ElabCtx) (loc : Loc) (term : Term)
               if skipLet then
                 packSpace0Coercion ctx loc term actualTy expectedTy
               else
-                let actualTyTerm <- ctx.quoteVal loc ctx.lvl actualTy
+                let actualTyTerm <- quoteFixedProp ctx loc actualTy
                 let valSem <-
                   if noCap then ctx.evalTerm loc term
                   else .ok (.neu (.var ctx.lvl))
@@ -1237,6 +1483,10 @@ mutual
     | .tupleLit es => do
       let (u, es') <- rewriteProjVarList depth projIx arity es
       some (u, .tupleLit es')
+    | .recCall id args p => do
+      let (u1, args') <- rewriteProjVarList depth projIx arity args
+      let (u2, p') <- rewriteProjVar depth projIx arity p
+      some (u1 || u2, .recCall id args' p')
     | t => some (false, t)
   termination_by (termSize term, (0 : Nat))
   decreasing_by
@@ -1246,119 +1496,207 @@ mutual
       omega
 end
 
-private def repairPropTerm (ctx : ElabCtx) (loc : Loc) (term : Term) :
-    Option Term :=
-  match _hT : term with
-  | .isTrue c => (repairPropTerm ctx loc c).map .isTrue
-  | .propAnd l r => do
-    let l' <- repairPropTerm ctx loc l
-    let lVal <- (ctx.evalTerm loc l').toOption
-    let r' <- repairPropTerm (ctx.pushParam "" .zero lVal false) loc r
-    some (.propAnd l' r')
-  | .primBin op ty l r => do
-    let l' <- repairPropTerm ctx loc l
-    let r' <- repairPropTerm ctx loc r
-    let cctx := elabCtxToCheckCtx ctx
-    let lB := ensureBaseTerm ctx.prog cctx l' (.intTy ty)
-    let rB := ensureBaseTerm ctx.prog cctx r' (.intTy ty)
-    some (.primBin op ty lB rB)
-  | .divUnchecked op ty l r _ _ => do
-    let l' <- repairPropTerm ctx loc l
-    let r' <- repairPropTerm ctx loc r
-    let cctx := elabCtxToCheckCtx ctx
-    let lB := ensureBaseTerm ctx.prog cctx l' (.intTy ty)
-    let rB := ensureBaseTerm ctx.prog cctx r' (.intTy ty)
-    let lVal <- (ctx.evalTerm loc lB).toOption
-    let rVal <- (ctx.evalTerm loc rB).toOption
-    let nzProof <- (findProof ctx loc (neZeroVal ty rVal)).toOption
-    let noOvProof <-
-      if !ty.signed then some .trueIntro
-      else (findProof ctx loc (divNoOvVal ty lVal rVal)).toOption
-    some (.divUnchecked op ty lB rB nzProof noOvProof)
-  | .predOf ty val => do
-    let ty' <- repairPropTerm ctx loc ty
-    let val' <- repairPropTerm ctx loc val
-    let cctx := elabCtxToCheckCtx ctx
-    let valB :=
-      match eval defaultFuel ctx.prog cctx.env ty' with
-      | .ok tyVal =>
-        match baseOfVal tyVal with
-        | .ok bTy => ensureBaseTerm ctx.prog cctx val' bTy
+mutual
+  private def repairPropList (ctx : ElabCtx) (loc : Loc) (es : List Term) :
+      Option (List Term) :=
+    match _hL : es with
+    | [] => some []
+    | e :: rest => do
+      have _hPos : 0 < termSize e := termSize_pos e
+      let e' <- repairPropTerm ctx loc e
+      let rest' <- repairPropList ctx loc rest
+      some (e' :: rest')
+  termination_by (termListSize es, (1 : Nat))
+  decreasing_by
+    all_goals
+      (try subst _hL)
+      (try dsimp [termListSize] at *)
+      omega
+
+  private def repairPropSelfArgs (ctx : ElabCtx) (loc : Loc)
+      (paramKinds : List ElabParamKind) (es : List Term) :
+      Option (List Term) :=
+    match _hL : es, paramKinds with
+    | [], [] => some []
+    | e :: rest, .contract :: ks => do
+      have _hPos : 0 < termSize e := termSize_pos e
+      let rest' <- repairPropSelfArgs ctx loc ks rest
+      some (.trueIntro :: rest')
+    | e :: rest, _ :: ks => do
+      have _hPos : 0 < termSize e := termSize_pos e
+      let e' <- repairPropTerm ctx loc e
+      let rest' <- repairPropSelfArgs ctx loc ks rest
+      some (e' :: rest')
+    | _, _ => none
+  termination_by (termListSize es, (1 : Nat))
+  decreasing_by
+    all_goals
+      (try subst _hL)
+      (try dsimp [termListSize] at *)
+      omega
+
+  private def repairPropTerm (ctx : ElabCtx) (loc : Loc) (term : Term) :
+      Option Term :=
+    match _hT : term with
+    | .isTrue c => (repairPropTerm ctx loc c).map .isTrue
+    | .propAnd l r => do
+      let l' <- repairPropTerm ctx loc l
+      let lVal <- (ctx.evalTerm loc l').toOption
+      let r' <- repairPropTerm (ctx.pushParam "" .zero lVal false) loc r
+      some (.propAnd l' r')
+    | .primBin op ty l r => do
+      let l' <- repairPropTerm ctx loc l
+      let r' <- repairPropTerm ctx loc r
+      let cctx := elabCtxToCheckCtx ctx
+      let lB := ensureBaseTerm ctx.prog ctx.checkBound ctx.selfRec cctx l'
+        (.intTy ty)
+      let rB := ensureBaseTerm ctx.prog ctx.checkBound ctx.selfRec cctx r'
+        (.intTy ty)
+      some (.primBin op ty lB rB)
+    | .divUnchecked op ty l r _ _ => do
+      let l' <- repairPropTerm ctx loc l
+      let r' <- repairPropTerm ctx loc r
+      let cctx := elabCtxToCheckCtx ctx
+      let lB := ensureBaseTerm ctx.prog ctx.checkBound ctx.selfRec cctx l'
+        (.intTy ty)
+      let rB := ensureBaseTerm ctx.prog ctx.checkBound ctx.selfRec cctx r'
+        (.intTy ty)
+      let lVal <- (ctx.evalTerm loc lB).toOption
+      let rVal <- (ctx.evalTerm loc rB).toOption
+      let nzProof <- (findProof ctx loc (neZeroVal ty rVal)).toOption
+      let noOvProof <-
+        if !ty.signed then some .trueIntro
+        else (findProof ctx loc (divNoOvVal ty lVal rVal)).toOption
+      some (.divUnchecked op ty lB rB nzProof noOvProof)
+    | .predOf ty val => do
+      let ty' <- repairPropTerm ctx loc ty
+      let val' <- repairPropTerm ctx loc val
+      let cctx := elabCtxToCheckCtx ctx
+      let valB :=
+        match eval defaultFuel ctx.prog cctx.env ty' with
+        | .ok tyVal =>
+          match baseOfVal tyVal with
+          | .ok bTy =>
+            ensureBaseTerm ctx.prog ctx.checkBound ctx.selfRec cctx val' bTy
+          | .error _ => val'
         | .error _ => val'
-      | .error _ => val'
-    some (.predOf ty' valB)
-  | .falseElim _ =>
-    (findProof ctx loc (.boolLit false)).toOption.map .falseElim
-  | .liaProof _ _ tgt _ => do
-    let tgt' <- repairPropTerm ctx loc tgt
-    let tgtVal <- (ctx.evalTerm loc tgt').toOption
-    (findProofProp ctx loc tgtVal tgtVal).toOption
-  | .intEqSubst ty m l r _ _ => do
-    let m' <- repairPropTerm (ctx.pushParam "" .many (.intTy ty) false) loc m
-    let _ <- repairPropTerm ctx loc l
-    let r' <- repairPropTerm ctx loc r
-    let tgtTerm := substTerm 0 r' m'
-    let tgtVal <- (ctx.evalTerm loc tgtTerm).toOption
-    (findProofProp ctx loc tgtVal tgtVal).toOption
-  | .propWeaken _ tgt => do
-    let tgt' <- repairPropTerm ctx loc tgt
-    let tgtVal <- (ctx.evalTerm loc tgt').toOption
-    (findProofProp ctx loc tgtVal tgtVal).toOption
-  | .boolRec m s t e => do
-    let s' <- repairPropTerm ctx loc s
-    let cctx := elabCtxToCheckCtx ctx
-    let sB := ensureBaseTerm ctx.prog cctx s' .boolTy
-    let m' <- repairPropTerm (ctx.pushParam "" .many .boolTy false) loc m
-    let capMask := ctx.locals.map (fun b => b.isCap)
-    let (tPremise, ePremise) :=
-      match eval defaultFuel ctx.prog cctx.env sB with
-      | .ok sVal =>
-        (boolPathPremise ctx.prog capMask sB sVal false,
-          boolPathPremise ctx.prog capMask sB sVal true)
-      | .error _ => (.propTrue, .propTrue)
-    let t' <- repairPropTerm (ctx.pushParam "" .zero tPremise false) loc t
-    let e' <- repairPropTerm (ctx.pushParam "" .zero ePremise false) loc e
-    some (.boolRec m' sB t' e')
-  | .app f a => do
-    let f' <- repairPropTerm ctx loc f
-    let cctx := elabCtxToCheckCtx ctx
-    match inferTerm defaultFuel ctx.prog ctx.prog.defs.size .erased false
-        cctx f' with
-    | .ok (.pi _ _ dom _) =>
-      match dom with
-      | .isTrue targetPred =>
-        (findProof ctx loc targetPred).toOption.map (.app f')
-      | _ =>
-        match _hA : a with
-        | .refineMk v _ => do
-          let v' <- repairPropTerm ctx loc v
-          let vVal <- (ctx.evalTerm loc v').toOption
-          let pTarget <-
-            (predOfVal defaultFuel ctx.prog dom (unrefineVal vVal)).toOption
-          let proof <- match pTarget with
-            | .propTrue => some .trueIntro
-            | .isTrue tp => (findProof ctx loc tp).toOption
-            | _ => (findProofProp ctx loc pTarget pTarget).toOption
-          some (.app f' (.refineMk v' proof))
+      some (.predOf ty' valB)
+    | .falseElim _ =>
+      (findProof ctx loc (.boolLit false)).toOption.map .falseElim
+    | .liaProof _ _ tgt _ => do
+      let tgt' <- repairPropTerm ctx loc tgt
+      let tgtVal <- (ctx.evalTerm loc tgt').toOption
+      (findProofProp ctx loc tgtVal tgtVal).toOption
+    | .intEqSubst ty m l r _ _ => do
+      let m' <- repairPropTerm (ctx.pushParam "" .many (.intTy ty) false) loc m
+      let _ <- repairPropTerm ctx loc l
+      let r' <- repairPropTerm ctx loc r
+      let tgtTerm := substTerm 0 r' m'
+      let tgtVal <- (ctx.evalTerm loc tgtTerm).toOption
+      (findProofProp ctx loc tgtVal tgtVal).toOption
+    | .propWeaken _ tgt => do
+      let tgt' <- repairPropTerm ctx loc tgt
+      let tgtVal <- (ctx.evalTerm loc tgt').toOption
+      (findProofProp ctx loc tgtVal tgtVal).toOption
+    | .boolRec m s t e => do
+      let s' <- repairPropTerm ctx loc s
+      let cctx := elabCtxToCheckCtx ctx
+      let sB := ensureBaseTerm ctx.prog ctx.checkBound ctx.selfRec cctx s'
+        .boolTy
+      let m' <- repairPropTerm (ctx.pushParam "" .many .boolTy false) loc m
+      let capMask := ctx.locals.map (fun b => b.isCap)
+      let (tPremise, ePremise) :=
+        match eval defaultFuel ctx.prog cctx.env sB with
+        | .ok sVal =>
+          (boolPathPremise ctx.prog capMask sB sVal false,
+            boolPathPremise ctx.prog capMask sB sVal true)
+        | .error _ => (.propTrue, .propTrue)
+      let t' <- repairPropTerm (ctx.pushParam "" .zero tPremise false) loc t
+      let e' <- repairPropTerm (ctx.pushParam "" .zero ePremise false) loc e
+      some (.boolRec m' sB t' e')
+    | .defRef id =>
+      match ctx.selfRec with
+      | some info =>
+        if id == info.defId && info.params.isEmpty then
+          repairSelfRecCallOpt ctx loc info []
+            (fun c l tp => (findProofProp c l tp tp).toOption)
+            (repairQuotedTerm true defaultProofDepth)
+        else some (.defRef id)
+      | none => some (.defRef id)
+    | .app f a => do
+      let f' <- repairPropTerm ctx loc f
+      let cctx := elabCtxToCheckCtx ctx
+      let appRes <-
+        match inferTerm defaultFuel ctx.prog ctx.checkBound ctx.selfRec .erased
+            false cctx f' with
+        | .ok (.pi _ _ dom _) =>
+          match dom with
+          | .isTrue targetPred =>
+            (findProof ctx loc targetPred).toOption.map (.app f')
+          | _ =>
+            match _hA : a with
+            | .refineMk v _ => do
+              let v' <- repairPropTerm ctx loc v
+              let vVal <- (ctx.evalTerm loc v').toOption
+              let pTarget <-
+                (predOfVal defaultFuel ctx.prog dom
+                  (unrefineVal vVal)).toOption
+              let proof <- match pTarget with
+                | .propTrue => some .trueIntro
+                | .isTrue tp => (findProof ctx loc tp).toOption
+                | _ => (findProofProp ctx loc pTarget pTarget).toOption
+              some (.app f' (.refineMk v' proof))
+            | _ => (repairPropTerm ctx loc a).map (.app f')
         | _ => (repairPropTerm ctx loc a).map (.app f')
-    | _ => (repairPropTerm ctx loc a).map (.app f')
-  | .tupleProj ix ar t => (repairPropTerm ctx loc t).map (.tupleProj ix ar)
-  | .unrefine t => (repairPropTerm ctx loc t).map .unrefine
-  | .letIn m ty v b => do
-    let ty' <- repairPropTerm ctx loc ty
-    let v' <- repairPropTerm ctx loc v
-    let tyVal <- (ctx.evalTerm loc ty').toOption
-    let vVal <- (ctx.evalTerm loc v').toOption
-    let b' <- repairPropTerm (ctx.pushLocal "" m tyVal vVal false) loc b
-    some (.letIn m ty' v' b')
-  | t => some t
-termination_by termSize term
-decreasing_by
-  all_goals
-    (try subst _hT)
-    (try subst _hA)
-    (try dsimp [termSize] at *)
-    omega
+      match ctx.selfRec with
+      | none => some appRes
+      | some info =>
+        let (head, args) := collectAppSpine appRes []
+        match head with
+        | .defRef id =>
+          if id == info.defId && args.length == info.params.length then
+            repairSelfRecCallOpt ctx loc info args
+              (fun c l tp => (findProofProp c l tp tp).toOption)
+              (repairQuotedTerm true defaultProofDepth)
+          else some appRes
+        | _ => some appRes
+    | .tupleProj ix ar t => (repairPropTerm ctx loc t).map (.tupleProj ix ar)
+    | .unrefine t => (repairPropTerm ctx loc t).map .unrefine
+    | .letIn m ty v b => do
+      let ty' <- repairPropTerm ctx loc ty
+      let v' <- repairPropTerm ctx loc v
+      let tyVal <- (ctx.evalTerm loc ty').toOption
+      let vVal <- (ctx.evalTerm loc v').toOption
+      let b' <- repairPropTerm (ctx.pushLocal "" m tyVal vVal false) loc b
+      some (.letIn m ty' v' b')
+    | .recCall id args p => do
+      match ctx.selfRec with
+      | some info =>
+        if id == info.defId then
+          let paramKinds := match ctx.selfRecMeta with
+            | some m => m.paramKinds
+            | none => info.params.map fun _ => ElabParamKind.value
+          let args' <- repairPropSelfArgs ctx loc paramKinds args
+          repairSelfRecCallOpt ctx loc info args'
+            (fun c l tp => (findProofProp c l tp tp).toOption)
+            (repairQuotedTerm true defaultProofDepth)
+        else
+          let args' <- repairPropList ctx loc args
+          let p' <- repairPropTerm ctx loc p
+          some (.recCall id args' p')
+      | none =>
+        let args' <- repairPropList ctx loc args
+        let p' <- repairPropTerm ctx loc p
+        some (.recCall id args' p')
+    | t => some t
+  termination_by (termSize term, (0 : Nat))
+  decreasing_by
+    all_goals
+      (try subst _hT)
+      (try subst _hA)
+      (try dsimp [termSize, termListSize] at *)
+      omega
+end
 
 private def filterSingleFieldClauses (ctx : ElabCtx) (loc : Loc)
     (projIx arity : Nat) (baseFieldTy : Val) (rawClauses : List Term) :
@@ -1426,7 +1764,7 @@ private def elabTupleProj (ctx : ElabCtx) (loc : Loc) (targetTerm : Term)
         let projArg <-
           if needsInferAnn stripped then do
             let baseTargetTyTerm <-
-              ctx.quoteVal loc ctx.lvl (.tupleTy true env fields)
+              quoteFixedProp ctx loc (.tupleTy true env fields)
             .ok (.ann stripped baseTargetTyTerm)
           else
             .ok stripped
@@ -1436,7 +1774,7 @@ private def elabTupleProj (ctx : ElabCtx) (loc : Loc) (targetTerm : Term)
         }
       else
         let predTerm := foldPropAnd keptClauses
-        let baseFieldTerm <- ctx.quoteVal loc ctx.lvl baseFieldTy
+        let baseFieldTerm <- quoteFixedProp ctx loc baseFieldTy
         let refinedTyTerm := Term.refineTy baseFieldTerm predTerm
         let refinedTyVal <- ctx.evalTerm loc refinedTyTerm
         match targetTerm with
@@ -1453,7 +1791,7 @@ private def elabTupleProj (ctx : ElabCtx) (loc : Loc) (targetTerm : Term)
             (.propWeaken (.proofOf (.var ix)) targetPropTerm)
           .ok { term, ty := refinedTyVal }
         | _ =>
-          let targetTyTerm <- ctx.quoteVal loc ctx.lvl targetTy
+          let targetTyTerm <- quoteFixedProp ctx loc targetTy
           let noCap :=
             isNoCapTerm ctx.prog (ctx.locals.map (fun b => b.isCap)) targetTerm
           let pVal <-
@@ -1559,7 +1897,7 @@ mutual
     | p :: rest => do
       let pIx := ctx.lvl - pLvl - 1
       let projRes <- elabTupleProj ctx p.loc (.var pIx) tupleTy idx
-      let projTyTerm <- ctx.quoteVal p.loc ctx.lvl projRes.ty
+      let projTyTerm <- quoteFixedProp ctx p.loc projRes.ty
       let head <- bindPat ctx p projRes.term projTyTerm projRes.ty false
       let tail <- bindTupleSubPats head.ctx pLvl tupleTy (idx + 1) rest
       .ok {
@@ -1752,19 +2090,20 @@ mutual
             ty := .neverTy
           }
         | _ =>
-          let motive <- ctx.quoteVal loc (ctx.lvl + 1) elseRes.ty
+          let motive <- quoteFixedMotive ctx loc .boolTy elseRes.ty
           if termHasFreeVar 0 motive then
             let msg := "if branch type depends on local branch premise"
             .error (FunError.elabError loc msg)
           else do
-            let thenMotive <- thenCtx.quoteVal loc (thenCtx.lvl + 1) elseRes.ty
+            let thenMotive <-
+              quoteFixedMotive thenCtx loc .neverTy elseRes.ty
             let cThen := Term.neverRec thenMotive thenRes.term
             .ok {
               term := .boolRec motive cCond cThen elseRes.term
               ty := elseRes.ty
             }
       | _ => do
-        let motive <- ctx.quoteVal loc (ctx.lvl + 1) thenRes.ty
+        let motive <- quoteFixedMotive ctx loc .boolTy thenRes.ty
         if termHasFreeVar 0 motive then
           let msg := "if branch type depends on local branch premise"
           .error (FunError.elabError loc msg)
@@ -1793,7 +2132,39 @@ mutual
             s!"function `{name}` expects 2 argument(s), got {args.length}"
           .error (FunError.elabError loc msg)
       | none =>
-        match ctx.lookupFuncMeta name with
+        let selfMatch := match ctx.selfRec, ctx.selfRecMeta with
+          | some info, some fnMeta =>
+            if fnMeta.name == name && (ctx.lookupLocal name).isNone then
+              some (info, fnMeta)
+            else none
+          | _, _ => none
+        match selfMatch with
+        | some (info, fnMeta) =>
+          let expectedArgs := fnMeta.explicitArgCount
+          if args.length != expectedArgs then
+            let msg :=
+              s!"function `{name}` expects {expectedArgs} " ++
+              s!"argument(s), got {args.length}"
+            .error (FunError.elabError loc msg)
+          else do
+            let argsRes <-
+              checkUserCallArgs ctx loc name args fnMeta.paramKinds
+                info.params [] []
+            let nextMeasureVal <-
+              ctx.evalInEnv loc argsRes.env info.measureTerm
+            let ltCond := evalPrimBin .lt info.measureTy
+              nextMeasureVal info.curMeasureVal
+            let decProof <- match findProof ctx loc ltCond with
+              | .ok p => .ok p
+              | .error _ =>
+                let msg :=
+                  s!"cannot prove decreases contract `{ctx.formatVal ltCond}`"
+                .error (FunError.elabError loc msg)
+            let retVal <- ctx.evalInEnv loc argsRes.env info.retTy
+            let term := Term.recCall info.defId argsRes.args decProof
+            .ok { term, ty := retVal }
+        | none =>
+          match ctx.lookupFuncMeta name with
         | none =>
           let msg := s!"unknown or forward-referenced function `{name}`"
           .error (FunError.elabError loc msg)
@@ -1868,14 +2239,14 @@ mutual
     match firstRes.ty with
     | .unitTy => do
       let restRes <- finishRest ctx
-      let motive <- ctx.quoteVal loc (ctx.lvl + 1) restRes.ty
+      let motive <- quoteFixedMotive ctx loc .unitTy restRes.ty
       .ok {
         term := .unitRec motive firstRes.term restRes.term
         ty := restRes.ty
       }
     | .neverTy => do
       let restRes <- finishRest ctx
-      let motive <- ctx.quoteVal loc (ctx.lvl + 1) restRes.ty
+      let motive <- quoteFixedMotive ctx loc .neverTy restRes.ty
       .ok {
         term := .neverRec motive firstRes.term
         ty := restRes.ty
@@ -1975,7 +2346,7 @@ mutual
         let hasProof := !(tuplePredVal matches .propTrue)
         let (ctx2, proofLvlOpt, proofTyTermOpt) <-
           if hasProof then do
-            let pt <- ctx1.quoteVal loc ctx1.lvl tuplePredVal
+            let pt <- quoteFixedProp ctx1 loc tuplePredVal
             let pLvl2 := ctx1.lvl
             let c2 := ctx1.pushParam "" .zero tuplePredVal false
             .ok (c2, some pLvl2, some pt)
@@ -2049,7 +2420,7 @@ mutual
             (fieldIdx + 1) projEnv' rest
         | some name => do
           let fTyVal <- ctx.evalInEnv loc projEnv info.term
-          let fTyTerm <- ctx.quoteVal loc ctx.lvl fTyVal
+          let fTyTerm <- quoteFixedProp ctx loc fTyVal
           let baseF <-
             match baseOfVal fTyVal with
             | .ok b => .ok b
@@ -2149,7 +2520,7 @@ mutual
     else do
       let inferred <- inferTupleElemsAux ctx elems
       let fieldTerms <- inferred.mapIdxM fun idx (_, ty) => do
-        let qt <- ctx.quoteVal loc ctx.lvl ty
+        let qt <- quoteFixedProp ctx loc ty
         .ok (shiftTerm idx 0 qt)
       let tupleTyTerm := Term.tupleTy fieldTerms
       let tupleTyVal <- ctx.evalTerm loc tupleTyTerm
@@ -2187,7 +2558,7 @@ mutual
           let mut bindings : List (Prod Term Term) := []
           let mut elemTypes : List Val := []
           for (t, ty) in inferred do
-            let tyTerm <- ctxCurr.quoteVal loc ctxCurr.lvl ty
+            let tyTerm <- quoteFixedProp ctxCurr loc ty
             let noCap := isNoCapTerm ctx.prog ctxCapMask t
             let valSem <-
               if noCap then ctx.evalTerm loc t
@@ -2317,7 +2688,7 @@ mutual
             let mut bindings : List (Prod Term Term) := []
             let mut varVals : List Val := []
             for c in checked do
-              let tyTerm <- ctxCurr.quoteVal loc ctxCurr.lvl c.ty
+              let tyTerm <- quoteFixedProp ctxCurr loc c.ty
               let noCap := isNoCapTerm ctx.prog ctxCapMask c.term
               let valSem <-
                 if noCap then .ok c.val
@@ -2398,7 +2769,7 @@ mutual
               "expected type in `Type` or `Trap`"
             .error (FunError.elabError val.loc msg)
           | .error e => .error (FunError.elabError val.loc (toString e))
-      let tyTerm <- ctx.quoteVal val.loc ctx.lvl valRes.ty
+      let tyTerm <- quoteFixedProp ctx val.loc valRes.ty
       bindPat ctx pat valRes.term tyTerm valRes.ty isCap
   termination_by (sizeOf tyOpt + sizeOf val, (0 : Nat))
 
@@ -2471,7 +2842,7 @@ mutual
       let cThen <- check thenCtx thenBranch expected
       let elseCtx := pushBoolPath ctx cCond condVal true
       let cElse <- check elseCtx elseBranch expected
-      let motive <- ctx.quoteVal loc (ctx.lvl + 1) expected
+      let motive <- quoteFixedMotive ctx loc .boolTy expected
       .ok (.boolRec motive cCond cThen cElse)
     | .num loc n =>
       match _hExp : expected with
@@ -2690,7 +3061,14 @@ private def checkParamsLoop (params : List SParam) (minRank : Nat)
 
 private def checkParams (baseCtx : ElabCtx) (params : List SParam) :
     Except FunError CheckedParams :=
-  let cleanCtx := { baseCtx with locals := [], lvl := 0, inType := false }
+  let cleanCtx := {
+    baseCtx with
+    locals := []
+    lvl := 0
+    inType := false
+    selfRec := none
+    selfRecMeta := none
+  }
   checkParamsLoop params 0 [] {
     ctx := cleanCtx
     cParams := #[]
@@ -2736,16 +3114,40 @@ private def checkMainParams (loc : Loc) (checked : CheckedParams) :
   else
     .ok ()
 
-private def elabFuncAttrs (attrs : List SAttr) : Except FunError Bool :=
-  attrs.foldlM (init := false) fun unfold a =>
+private structure FuncAttrs where
+  unfold    : Bool := false
+  decreases : Option (Prod Loc SExpr) := none
+
+private def elabFuncAttrs (attrs : List SAttr) : Except FunError FuncAttrs :=
+  attrs.foldlM (init := {}) fun acc a =>
     if a.name == "unfold" then
       if a.args.isSome then
         .error (FunError.elabError a.loc
           "attribute `unfold` takes no arguments")
-      else if unfold then
+      else if acc.unfold then
         .error (FunError.elabError a.loc "duplicate attribute `unfold`")
+      else if acc.decreases.isSome then
+        let msg := "recursive function cannot use `unfold`"
+        .error (FunError.elabError a.loc msg)
       else
-        .ok true
+        .ok { acc with unfold := true }
+    else if a.name == "decreases" then
+      if acc.decreases.isSome then
+        .error (FunError.elabError a.loc "duplicate attribute `decreases`")
+      else if acc.unfold then
+        let msg := "recursive function cannot use `unfold`"
+        .error (FunError.elabError a.loc msg)
+      else
+        match a.args with
+        | some [expr] =>
+          match expr with
+          | .typeLit loc _ =>
+            .error (FunError.elabError loc
+              "decreases attribute expects 1 expression argument")
+          | _ => .ok { acc with decreases := some (a.loc, expr) }
+        | _ =>
+          .error (FunError.elabError a.loc
+            "decreases attribute expects 1 expression argument")
     else
       .error (FunError.elabError a.loc s!"unknown attribute `{a.name}`")
 
@@ -2756,6 +3158,69 @@ private def checkUnfoldConstraint (loc : Loc) (unfold : Bool)
       "`#[unfold]` cannot be used on a function requiring `Trap`")
   else
     .ok ()
+
+private def elabDecreasesMeasure (paramCtx : ElabCtx) (idx : Nat) (fn : SFunc)
+    (checked : CheckedParams) (retTerm : Term)
+    (decAttr : Option (Prod Loc SExpr)) :
+    Except FunError (Prod (Option (Prod IntType Term)) ElabCtx) :=
+  match decAttr with
+  | none => .ok (none, paramCtx)
+  | some (decLoc, measureExpr) =>
+    if checked.hasCap then
+      let msg := "decreases cannot be used on capability function"
+      .error (FunError.elabError decLoc msg)
+    else do
+      let measureCtx : ElabCtx := {
+        paramCtx with
+        inType := true
+        selfRec := none
+        selfRecMeta := none
+      }
+      let mRes <- infer measureCtx measureExpr
+      let (mTerm, mBaseTy) := unwrapRefinement mRes.term mRes.ty
+      let mTy <- match mBaseTy with
+        | .intTy ty =>
+          if !ty.signed then .ok ty
+          else
+            let msg := "decreases measure must have unsigned integer type"
+            .error (FunError.elabError measureExpr.loc msg)
+        | _ =>
+          let msg := "decreases measure must have unsigned integer type"
+          .error (FunError.elabError measureExpr.loc msg)
+      let curMeasureVal <- paramCtx.evalTerm measureExpr.loc mTerm
+      let info : SelfRecInfo := {
+        defId := idx
+        params := checked.cParams.toList
+        retTy := retTerm
+        measureTy := mTy
+        measureTerm := mTerm
+        curMeasureVal := curMeasureVal
+      }
+      let selfMeta : FuncMeta := {
+        name := fn.name
+        id := idx
+        paramKinds := checked.paramKinds.toList
+        hasCap := false
+      }
+      let stubDef : CDef := {
+        name := fn.name
+        unfold := false
+        piKind := .pure
+        params := checked.cParams.toList
+        retTy := retTerm
+        body := .unitLit
+        decreases := some (mTy, mTerm)
+      }
+      let bodyCtx : ElabCtx := {
+        paramCtx with
+        prog := {
+          paramCtx.prog with
+          defs := paramCtx.prog.defs.push stubDef
+        }
+        selfRec := some info
+        selfRecMeta := some selfMeta
+      }
+      .ok (some (mTy, mTerm), bodyCtx)
 
 private structure ElabFuncRes where
   cDef     : CDef
@@ -2773,21 +3238,27 @@ private def elabSingleFunc (ctx : ElabCtx) (idx : Nat) (fn : SFunc)
     let msg := "`main` must be the last top-level function"
     .error (FunError.elabError fn.loc msg)
   else do
-    let unfold <- elabFuncAttrs fn.attrs
+    let attrs <- elabFuncAttrs fn.attrs
+    if isMain then
+      if let some (decLoc, _) := attrs.decreases then
+        .error (FunError.elabError decLoc "main cannot use `decreases`")
     let checked <- checkParams ctx fn.params
     if isMain then checkMainParams fn.loc checked
-    checkUnfoldConstraint fn.loc unfold checked
+    checkUnfoldConstraint fn.loc attrs.unfold checked
     let ret <-
       if isMain then checkMainRetType checked.ctx fn.retTy
       else elabPureType checked.ctx fn.retTy
-    let body <- check checked.ctx fn.body ret.val
+    let (decreasesCore, bodyCtx) <-
+      elabDecreasesMeasure checked.ctx idx fn checked ret.term attrs.decreases
+    let body <- check bodyCtx fn.body ret.val
     let cDef : CDef := {
       name := fn.name
-      unfold := unfold
+      unfold := attrs.unfold
       piKind := if checked.hasCap then .cap else .pure
       params := checked.cParams.toList
       retTy := ret.term
       body := body
+      decreases := decreasesCore
     }
     let funcMeta : FuncMeta := {
       name := fn.name
@@ -2847,7 +3318,14 @@ private def checkTypeAliasParamsLoop (params : List SParam)
 
 private def checkTypeAliasParams (baseCtx : ElabCtx) (params : List SParam) :
     Except FunError CheckedParams :=
-  let cleanCtx := { baseCtx with locals := [], lvl := 0, inType := true }
+  let cleanCtx := {
+    baseCtx with
+    locals := []
+    lvl := 0
+    inType := true
+    selfRec := none
+    selfRecMeta := none
+  }
   checkTypeAliasParamsLoop params [] {
     ctx := cleanCtx
     cParams := #[]

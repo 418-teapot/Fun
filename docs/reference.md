@@ -113,9 +113,9 @@ Arg       ::= TypeExpr | Expr
 - **唯一命名**：顶层函数与类型别名共享命名空间，名称不能重复，且不能重定义内置函数 `wrapping_add`、`wrapping_sub`、`wrapping_mul`。同一个函数或类型别名的参数名、同一元组内的字段名、以及同一 `let` 模式内的绑定名均不能重复。
 - **作用域与遮蔽**：函数内只能访问本函数参数与此前定义的局部变量。内层 `let` 可以与外层变量同名，并遮蔽外层变量；局部绑定也可遮蔽 `Type`、定宽整数、`bool`、`unit`、`never`、`Trap` 等预置类型名称。
 - **`let` 初始化顺序**：在 `let x: T = v; body` 中，编译器先检查 `v`，再把 `x` 加入 `body` 的作用域。`v` 不能引用正在定义的 `x`。
-- **调用与参数对齐**：函数只能调用定义在它之前的顶层函数或内置函数，不支持前向调用与递归。所有非 `where` 形参的调用实参均按位置显式传递，数量须与目标函数显式形参数一致；`wrapping_add(a, b)`、`wrapping_sub(a, b)` 与 `wrapping_mul(a, b)` 各接受 2 个相同定宽整数类型的实参。
-- **属性与展开限制**：当前仅支持无参属性 `#[unfold]`；未知属性、重复属性、为 `#[unfold]` 附加括号参数（含 `#[unfold()]`），或将 `#[unfold]` 用于需要 `Trap` 能力的函数均会静态报错。`#[unfold]` 允许纯函数在编译期规范化与类型转换检查中展开其定义体。
-- **入口限制**：`main` 不能出现在非末尾位置，不能声明为 `type` 别名，不能声明 `comptime` 参数、`where` 契约或纯值参数（可声明 `Trap` 参数），且返回类型必须是底层为定宽整数的类型。
+- **调用与递归规则**：函数只能调用定义在它之前的顶层函数、内置函数，或声明了 `#[decreases(expr)]` 的自身；不支持前向调用、互递归与未标注 `#[decreases(expr)]` 的自递归。所有非 `where` 形参的调用实参均按位置显式传递，数量须与目标函数显式形参数一致；`wrapping_add(a, b)`、`wrapping_sub(a, b)` 与 `wrapping_mul(a, b)` 各接受 2 个相同定宽整数类型的实参。
+- **属性、展开与终止度量**：当前支持无参属性 `#[unfold]` 与单表达式参数属性 `#[decreases(expr)]`；未知属性、重复属性、为 `#[unfold]` 附加括号参数（含 `#[unfold()]`）、为 `#[decreases]` 缺少/多余参数或传入纯类型参数、将 `#[unfold]` 与 `#[decreases(expr)]` 组合使用，或将任一属性用于需要 `Trap` 能力的函数均会静态报错。`#[unfold]` 允许纯函数在编译期规范化与类型转换检查中展开其定义体；`#[decreases(expr)]` 要求度量表达式 `expr` 为纯表达式（禁止引用能力与自身递归调用）且具有无符号定宽整数底层类型，并在函数体每次自递归调用点静态证明新实参下的度量严格小于当前度量。
+- **入口限制**：`main` 不能出现在非末尾位置，不能声明为 `type` 别名，不能使用 `#[decreases(expr)]`，不能声明 `comptime` 参数、`where` 契约或纯值参数（可声明 `Trap` 参数），且返回类型必须是底层为定宽整数的类型。
 
 ## 5. 求值规则
 
@@ -131,7 +131,7 @@ Arg       ::= TypeExpr | Expr
 - **`wrapping_add(a, b)` / `wrapping_sub(a, b)` / `wrapping_mul(a, b)`**：按目标整数位宽执行补码回绕加/减/乘法（例如 `u8` 上 `wrapping_add(255, 1)` 结果为 `Value.u8 0`），永不触发中止。
 - **`a + b` / `a - b` / `a * b`**：静态验证防溢出契约后按目标位宽补码算术执行，零运行期开销。
 - **`a / b` / `a % b`**：按目标整数位宽与符号性执行向零截断整除与余数；运行时仍对除零保留 `Trap.divideByZero` 防护、对有符号 `MIN / -1` 与 `MIN % -1` 保留 `Trap.overflow` 防护。
-- **`trap.abort()` 与 `trap.assert(cond)`**：`trap.abort()` 直接触发 `Trap.contractViolation`；`trap.assert(cond)` 先求值 `cond`，为 `true` 时返回 `()`，为 `false` 时触发 `Trap.contractViolation`。
+- **`trap.abort()` 与 `trap.assert(cond)`**：`trap.abort()` 直接触发 `Trap.contractViolation`；`trap.assert(cond)` 先求值 `cond`，为 `true` 时返回 `()`，为 `false` 时触发 `Trap.contractViolation`。当参考解释器执行递归调用超过默认调用栈深度上限（`1000000`）时，同样返回 `Trap.contractViolation`。
 - **中止传播**：任意子表达式、实参或被调函数触发 `Trap` 时，程序立刻停止后续求值，并将对应的 `Trap` 作为最终结果返回。
 
 ## 6. 命令行工具

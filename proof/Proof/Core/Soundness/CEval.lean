@@ -58,6 +58,8 @@ mutual
       Nat.max (termMaxSort l)
         (Nat.max (termMaxSort r)
           (Nat.max (termMaxSort nz) (termMaxSort noOv)))
+    | .recCall _ args decProof =>
+      Nat.max 1 (Nat.max (termMaxSortList args) (termMaxSort decProof))
 
   @[expose] public def termMaxSortList : List Term → Nat
     | [] => 0
@@ -66,7 +68,11 @@ end
 
 @[expose] public def defMaxSort (d : CDef) : Nat :=
   let paramMax := d.params.foldl (fun acc p => Nat.max acc (termMaxSort p.ty)) 0
-  Nat.max paramMax (Nat.max (termMaxSort d.retTy) (termMaxSort d.body))
+  let decMax := match d.decreases with
+    | none => 0
+    | some (_, mTerm) => termMaxSort mTerm
+  Nat.max paramMax
+    (Nat.max decMax (Nat.max (termMaxSort d.retTy) (termMaxSort d.body)))
 
 /-- Decidable syntactic check that every definition in `prog` (including any
     unused `.cap` defs) has inferred term sorts bounded by `maxLvl`
@@ -421,6 +427,14 @@ mutual
         .trueIntro
     | isTrue {env : List CVal} {cond : Term} {c : CVal} :
       CEval prog env cond c → CEval prog env (.isTrue cond) (.isTrue c)
+    | recCall {env : List CVal} {defId : Nat} {args : List Term}
+        {decProof : Term} {d : CDef} {cArgs : List CVal} {c : CVal} :
+      prog.defs[defId]? = some d →
+      d.piKind = .pure →
+      args.length = d.params.length →
+      CEvalList prog env args cArgs →
+      CEval prog cArgs.reverse d.body c →
+      CEval prog env (.recCall defId args decProof) c
 
   public inductive CEvalList (prog : CProgram) :
       List CVal → List Term → List CVal → Prop where
@@ -647,6 +661,14 @@ mutual
     | .isTrue h1' => by
       cases h2 with
       | isTrue h2' => rw [CEval_det h1' h2']
+    | .recCall hDef1 _ _ hArgs1 hBody1 => by
+      cases h2 with
+      | recCall hDef2 _ _ hArgs2 hBody2 =>
+        have hd := Option.some.inj (hDef1.symm.trans hDef2)
+        subst hd
+        have hEqArgs := CEvalList_det hArgs1 hArgs2
+        subst hEqArgs
+        exact CEval_det hBody1 hBody2
   termination_by structural h1
 
   public theorem CEvalList_det {prog : CProgram} {env : List CVal}
@@ -1669,6 +1691,13 @@ public theorem ListRel.length_eq {α β : Type} {R : α → β → Prop}
   | nil => rfl
   | cons _ _ ih => simp [ih]
 
+public theorem ListRel.mono {α β : Type} {R S : α → β → Prop}
+    (hMono : ∀ a b, R a b → S a b) {as : List α} {bs : List β}
+    (h : ListRel R as bs) : ListRel S as bs := by
+  induction h with
+  | nil => exact .nil
+  | cons ha _ ih => exact .cons (hMono _ _ ha) ih
+
 public inductive CEvalApplyList (prog : CProgram) (env : List CVal) :
     CVal → List Term → CVal → Prop where
   | nil (c : CVal) : CEvalApplyList prog env c [] c
@@ -1748,7 +1777,8 @@ public theorem except_bind_ok {ε α β : Type} {x : Except ε α}
   | error e => simp [Bind.bind, Except.bind] at h
   | ok a => exact ⟨a, rfl, h⟩
 
-public theorem eraseDefsAux_spec {prog : CProgram} {idx : Nat}
+public theorem eraseDefsAux_spec {prog : CProgram}
+    (paramMasks : Array (List Bool)) {idx : Nat}
     {acc funcs : Array RFunc}
     (hLe : idx ≤ prog.defs.size)
     (hLen : acc.size = idx)
@@ -1757,28 +1787,116 @@ public theorem eraseDefsAux_spec {prog : CProgram} {idx : Nat}
         acc[j]'(by omega) = { arity := 0, body := .unit }
       else
         ∃ mask rBody,
+          paramMasks[j]? = some mask ∧
           buildParamMask prog.caps (prog.defs[j]'hd).params = .ok mask ∧
-          eraseExpr prog j mask (prog.defs[j]'hd).body = .ok rBody ∧
+          eraseExpr prog j paramMasks mask (prog.defs[j]'hd).body = .ok rBody ∧
           acc[j]'(by omega) =
             { arity := (mask.filter _root_.id).length, body := rBody })
-    (hAux : eraseDefsAux prog idx acc = .ok funcs) :
+    (hMasks : buildParamMasksAux prog.caps prog.defs 0 #[] = .ok paramMasks)
+    (hAux : eraseDefsAux prog paramMasks idx acc = .ok funcs) :
     ∃ hSize : funcs.size = prog.defs.size,
       ∀ j (hj : j < prog.defs.size),
         if (prog.defs[j]'hj).retTy == .space 0 then
           funcs[j]'(hSize.symm ▸ hj) = { arity := 0, body := .unit }
         else
           ∃ mask rBody,
+            paramMasks[j]? = some mask ∧
             buildParamMask prog.caps (prog.defs[j]'hj).params = .ok mask ∧
-            eraseExpr prog j mask (prog.defs[j]'hj).body = .ok rBody ∧
+            eraseExpr prog j paramMasks mask (prog.defs[j]'hj).body =
+              .ok rBody ∧
             funcs[j]'(hSize.symm ▸ hj) =
               { arity := (mask.filter _root_.id).length, body := rBody } := by
+  have hMaskSpec :
+      ∀ j (hj : j < prog.defs.size),
+        if (prog.defs[j]'hj).retTy == .space 0 then
+          paramMasks[j]? = some []
+        else
+          ∃ mask,
+            buildParamMask prog.caps (prog.defs[j]'hj).params = .ok mask ∧
+            paramMasks[j]? = some mask := by
+    have hAuxMasks : ∀ (n k : Nat) (accM res : Array (List Bool)),
+        prog.defs.size - k = n →
+        accM.size = k →
+        k ≤ prog.defs.size →
+        buildParamMasksAux prog.caps prog.defs k accM = .ok res →
+        (∀ i (hi : i < k), res[i]? = accM[i]?) ∧
+        (∀ i (hi1 : k ≤ i) (hi2 : i < prog.defs.size),
+          if (prog.defs[i]'hi2).retTy == .space 0 then
+            res[i]? = some []
+          else
+            ∃ mask,
+              buildParamMask prog.caps (prog.defs[i]'hi2).params = .ok mask ∧
+              res[i]? = some mask) := by
+      intro n
+      induction n with
+      | zero =>
+        intro k accM res hN _ hK hM
+        have hGe : ¬ (k < prog.defs.size) := by omega
+        unfold buildParamMasksAux at hM
+        simp only [hGe, ↓reduceDIte, Except.ok.injEq] at hM
+        subst hM
+        exact ⟨fun _ _ => rfl, fun _ _ _ => by omega⟩
+      | succ n ih =>
+        intro k accM res hN hAccM hK hM
+        have hLt : k < prog.defs.size := by omega
+        unfold buildParamMasksAux at hM
+        simp only [hLt, ↓reduceDIte] at hM
+        cases hRet : (prog.defs[k]'hLt).retTy == .space 0 with
+        | true =>
+          simp only [hRet, ↓reduceIte, Bind.bind, Except.bind] at hM
+          obtain ⟨hPre, hSuf⟩ := ih (k + 1) (accM.push []) res (by omega)
+            (by simp [Array.size_push, hAccM]) (by omega) hM
+          refine ⟨fun i hi => ?_, fun i hi1 hi2 => ?_⟩
+          · have hG := hPre i (by omega)
+            have hiAcc : i < accM.size := by omega
+            rw [hG,
+              Array.getElem?_eq_getElem (by simp [Array.size_push]; omega),
+              Array.getElem?_eq_getElem hiAcc,
+              Array.getElem_push_lt hiAcc]
+          · by_cases hEq : i = k
+            · subst hEq
+              have hG := hPre i (by omega)
+              have hAt : (accM.push [])[i]? = some [] := by
+                rw [Array.getElem?_eq_getElem
+                  (by simp [Array.size_push, hAccM])]
+                simp [Array.getElem_push, hAccM]
+              rw [hAt] at hG
+              simp only [hRet, ↓reduceIte]
+              exact hG
+            · exact hSuf i (by omega) hi2
+        | false =>
+          simp only [hRet, Bool.false_eq_true, ↓reduceIte] at hM
+          obtain ⟨m, hm, hRestM⟩ := except_bind_ok hM
+          obtain ⟨hPre, hSuf⟩ := ih (k + 1) (accM.push m) res (by omega)
+            (by simp [Array.size_push, hAccM]) (by omega) hRestM
+          refine ⟨fun i hi => ?_, fun i hi1 hi2 => ?_⟩
+          · have hG := hPre i (by omega)
+            have hiAcc : i < accM.size := by omega
+            rw [hG,
+              Array.getElem?_eq_getElem (by simp [Array.size_push]; omega),
+              Array.getElem?_eq_getElem hiAcc,
+              Array.getElem_push_lt hiAcc]
+          · by_cases hEq : i = k
+            · subst hEq
+              have hG := hPre i (by omega)
+              have hAt : (accM.push m)[i]? = some m := by
+                rw [Array.getElem?_eq_getElem
+                  (by simp [Array.size_push, hAccM])]
+                simp [Array.getElem_push, hAccM]
+              rw [hAt] at hG
+              simp only [hRet, Bool.false_eq_true, ↓reduceIte]
+              exact ⟨m, hm, hG⟩
+            · exact hSuf i (by omega) hi2
+    intro j hj
+    exact (hAuxMasks prog.defs.size 0 #[] paramMasks rfl rfl
+      (Nat.zero_le _) hMasks).2 j (Nat.zero_le _) hj
   unfold eraseDefsAux at hAux
   split at hAux
   · rename_i hLt
     obtain ⟨rf, hDef, hRest⟩ := except_bind_ok hAux
     unfold eraseDef at hDef
     have hSizePush : (acc.push rf).size = idx + 1 := by simp [hLen]
-    refine eraseDefsAux_spec (by omega) hSizePush ?_ hRest
+    refine eraseDefsAux_spec paramMasks (by omega) hSizePush ?_ hMasks hRest
     intro j hj hd
     by_cases hEq : j = idx
     · subst hEq
@@ -1790,10 +1908,14 @@ public theorem eraseDefsAux_spec {prog : CProgram} {idx : Nat}
         rfl
       · rename_i hRetNe
         simp only [hRetNe, Bool.false_eq_true, ↓reduceIte]
-        obtain ⟨mask, hMask, hDef2⟩ := except_bind_ok hDef
-        obtain ⟨rBody, hBody, hOk⟩ := except_bind_ok hDef2
+        have hMIdx := hMaskSpec j hd
+        simp only [hRetNe, Bool.false_eq_true, ↓reduceIte] at hMIdx
+        obtain ⟨mask, hMask, hGetMask⟩ := hMIdx
+        rw [hGetMask] at hDef
+        dsimp only at hDef
+        obtain ⟨rBody, hBody, hOk⟩ := except_bind_ok hDef
         cases hOk
-        exact ⟨mask, rBody, hMask, hBody, rfl⟩
+        exact ⟨mask, rBody, hGetMask, hMask, hBody, rfl⟩
     · have hj' : j < idx := by omega
       have hPrevJ := hPrev j hj' hd
       rw [Array.getElem_push_lt (by omega)]
@@ -1808,17 +1930,21 @@ termination_by prog.defs.size - idx
 public theorem eraseProgram_defs_spec {prog : CProgram} {rProg : RProgram}
     (hErase : eraseProgram prog = .ok rProg) :
     rProg.mainId = prog.mainId ∧
-    ∃ hSize : rProg.funcs.size = prog.defs.size,
-      ∀ j (hj : j < prog.defs.size),
-        if (prog.defs[j]'hj).retTy == .space 0 then
-          rProg.funcs[j]'(hSize.symm ▸ hj) = { arity := 0, body := .unit }
-        else
-          ∃ mask rBody,
-            buildParamMask prog.caps (prog.defs[j]'hj).params = .ok mask ∧
-            eraseExpr prog j mask (prog.defs[j]'hj).body = .ok rBody ∧
-            rProg.funcs[j]'(hSize.symm ▸ hj) =
-              { arity := (mask.filter _root_.id).length,
-                body := rBody } := by
+    ∃ (paramMasks : Array (List Bool)),
+      buildParamMasks prog = .ok paramMasks ∧
+      ∃ hSize : rProg.funcs.size = prog.defs.size,
+        ∀ j (hj : j < prog.defs.size),
+          if (prog.defs[j]'hj).retTy == .space 0 then
+            rProg.funcs[j]'(hSize.symm ▸ hj) = { arity := 0, body := .unit }
+          else
+            ∃ mask rBody,
+              paramMasks[j]? = some mask ∧
+              buildParamMask prog.caps (prog.defs[j]'hj).params = .ok mask ∧
+              eraseExpr prog j paramMasks mask (prog.defs[j]'hj).body =
+                .ok rBody ∧
+              rProg.funcs[j]'(hSize.symm ▸ hj) =
+                { arity := (mask.filter _root_.id).length,
+                  body := rBody } := by
   unfold eraseProgram at hErase
   cases hM : prog.defs[prog.mainId]? with
   | none => simp [hM] at hErase
@@ -1829,12 +1955,13 @@ public theorem eraseProgram_defs_spec {prog : CProgram} {rProg : RProgram}
     · cases h1
     · split at h1
       · cases h1
-      · obtain ⟨funcs, hAux, hOk⟩ := except_bind_ok h1
+      · obtain ⟨paramMasks, hMasks, h2⟩ := except_bind_ok h1
+        obtain ⟨funcs, hAux, hOk⟩ := except_bind_ok h2
         cases hOk
         obtain ⟨hSize, hSpec⟩ :=
-          eraseDefsAux_spec (idx := 0) (acc := #[]) (Nat.zero_le _) rfl
-            (fun j hj => by omega) hAux
-        exact ⟨rfl, hSize, hSpec⟩
+          eraseDefsAux_spec paramMasks (idx := 0) (acc := #[])
+            (Nat.zero_le _) rfl (fun j hj => by omega) hMasks hAux
+        exact ⟨rfl, paramMasks, hMasks, hSize, hSpec⟩
 
 public theorem steps_callArgs_aux {rProg : RProgram} {targetId : Nat}
     (hLt : targetId < rProg.funcs.size)
@@ -1873,15 +2000,15 @@ public theorem steps_call {rProg : RProgram} {targetId : Nat}
     refine (hHead _).trans ?_
     simpa using steps_callArgs_aux hLt hTail
 
-public theorem evalArgs_of_listRel {rProg : RProgram} {bound : Nat}
+public theorem evalArgsFuel_of_listRel {rProg : RProgram} {fuel : Nat}
     {rEnv : List Value} {rArgs : List RExpr} {rVals : List Value}
     (h : ListRel (fun e rv =>
-      Fun.Runtime.evalExpr rProg bound rEnv e = .ok rv) rArgs rVals) :
-    Fun.Runtime.evalArgs rProg bound rEnv rArgs = .ok rVals := by
+      Fun.Runtime.evalExprFuel fuel rProg rEnv e = some (.ok rv)) rArgs rVals) :
+    Fun.Runtime.evalArgsFuel fuel rProg rEnv rArgs = some (.ok rVals) := by
   induction h with
-  | nil => simp [Fun.Runtime.evalArgs]
+  | nil => simp [Fun.Runtime.evalArgsFuel]
   | cons hHead _ ih =>
-    simp [Fun.Runtime.evalArgs, Bind.bind, Except.bind, hHead, ih]
+    simp [Fun.Runtime.evalArgsFuel, hHead, ih]
 
 public theorem mult_beq_zero_iff {m : Mult} :
     (m == .zero) = true ↔ m = .zero := by
@@ -1891,10 +2018,10 @@ public theorem mult_bne_zero_iff {m : Mult} :
     (m != .zero) = true ↔ m ≠ .zero := by
   cases m <;> simp [bne, BEq.beq]
 
-public theorem cvalRtRel_wrapTupleProj {rProg : RProgram} {bound : Nat}
+public theorem cvalRtRel_wrapTupleProj {rProg : RProgram} {fuel : Nat}
     {rEnv : List Value} :
     ∀ {ix arity : Nat} {acc : RExpr} {cs : List CVal} {rv : Value} {c : CVal},
-      Fun.Runtime.evalExpr rProg bound rEnv acc = .ok rv →
+      Fun.Runtime.evalExprFuel fuel rProg rEnv acc = some (.ok rv) →
       (∀ k, Steps rProg (.eval rEnv acc k) (.ret rv k)) →
       CValRtRel (.tupleLit cs) rv →
       cs.length = arity →
@@ -1902,8 +2029,8 @@ public theorem cvalRtRel_wrapTupleProj {rProg : RProgram} {bound : Nat}
       ix < arity →
       cs[ix]? = some c →
       ∃ rvc, CValRtRel c rvc ∧
-        Fun.Runtime.evalExpr rProg bound rEnv
-          (wrapTupleProj ix arity acc) = .ok rvc ∧
+        Fun.Runtime.evalExprFuel fuel rProg rEnv
+          (wrapTupleProj ix arity acc) = some (.ok rvc) ∧
         ∀ k, Steps rProg (.eval rEnv (wrapTupleProj ix arity acc) k)
           (.ret rvc k)
   | 0, arity, acc, cs, rv, c, hEv, hSt, hRel, hLen, hArity, hIx, hGet => by
@@ -1914,13 +2041,13 @@ public theorem cvalRtRel_wrapTupleProj {rProg : RProgram} {bound : Nat}
       simp only [List.getElem?_cons_zero, Option.some.injEq] at hGet
       subst hGet
       refine ⟨_, hR0,
-        by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hEv],
+        by simp [Fun.Runtime.evalExprFuel, hEv],
         fun k => .step .fst ((hSt _).trans (Steps.single .retFst))⟩
     | tupleCons hR0 _ =>
       simp only [List.getElem?_cons_zero, Option.some.injEq] at hGet
       subst hGet
       refine ⟨_, hR0,
-        by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hEv],
+        by simp [Fun.Runtime.evalExprFuel, hEv],
         fun k => .step .fst ((hSt _).trans (Steps.single .retFst))⟩
   | ix' + 1, arity, acc, cs, rv, c, hEv, hSt, hRel, hLen, hArity, hIx,
       hGet => by
@@ -1937,7 +2064,7 @@ public theorem cvalRtRel_wrapTupleProj {rProg : RProgram} {bound : Nat}
       have hNotLt : ¬ (1 + 1 < 2) := by omega
       simp only [hNotLt, ↓reduceIte]
       refine ⟨vb, hR1,
-        by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hEv],
+        by simp [Fun.Runtime.evalExprFuel, hEv],
         fun k => .step .snd ((hSt _).trans (Steps.single .retSnd))⟩
     | @tupleCons _ b c2 rest va vRest _ hRest =>
       simp only [List.length_cons] at hLen
@@ -1952,9 +2079,10 @@ public theorem cvalRtRel_wrapTupleProj {rProg : RProgram} {bound : Nat}
           omega
         have hIx' : ix' < arity' := by omega
         simp only [List.getElem?_cons_succ] at hGet
-        have hEvSnd : Fun.Runtime.evalExpr rProg bound rEnv (.snd acc) =
-            .ok vRest := by
-          simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hEv]
+        have hEvSnd :
+            Fun.Runtime.evalExprFuel fuel rProg rEnv (.snd acc) =
+              some (.ok vRest) := by
+          simp [Fun.Runtime.evalExprFuel, hEv]
         have hStSnd : ∀ k, Steps rProg (.eval rEnv (.snd acc) k)
             (.ret vRest k) :=
           fun k => .step .snd ((hSt _).trans (Steps.single .retSnd))
@@ -1963,19 +2091,566 @@ public theorem cvalRtRel_wrapTupleProj {rProg : RProgram} {bound : Nat}
         simpa [wrapTupleProj, wrapTupleProj.go, Nat.add_lt_add_iff_right]
           using ih
 
+private theorem buildParamMaskAux_ok_ceval {caps : Array CCapDecl}
+    {params : List CParam} {acc mask : List Bool}
+    (h : buildParamMaskAux caps params acc = .ok mask) :
+    mask =
+      (params.map (fun p => !isErased caps p.mult p.ty)).reverse ++ acc := by
+  induction params generalizing acc with
+  | nil => simp only [buildParamMaskAux, Except.ok.injEq] at h; subst h; rfl
+  | cons p ps ih =>
+    unfold buildParamMaskAux at h
+    obtain ⟨er, hP, hRest⟩ := except_bind_ok h
+    have hEq : er = isErased caps p.mult p.ty := by
+      cases hTy : p.ty with
+      | capRef id =>
+        simp only [checkErased, hTy] at hP
+        cases hCap : caps[id]? <;> simp [hCap] at hP
+        exact hP.symm
+      | _ => simp only [checkErased, hTy, Except.ok.injEq] at hP; exact hP.symm
+    rw [ih hRest, hEq]
+    simp
+
+private theorem buildParamMask_ok_ceval {caps : Array CCapDecl}
+    {params : List CParam} {mask : List Bool}
+    (h : buildParamMask caps params = .ok mask) :
+    mask = (params.map (fun p => !isErased caps p.mult p.ty)).reverse := by
+  simpa using buildParamMaskAux_ok_ceval h
+
 mutual
-  /-- Standalone operational erasure simulation: any closed `CEval` derivation
-      whose term erases cleanly evaluates without trapping under both
-      `Fun.Runtime.evalExpr` and CEK `Steps`, preserving `CValRtRel`. -/
-  public theorem ceval_implies_runtime_eval {prog : CProgram}
+  /-- Height-indexed `CEval` for fuel-bounded erasure simulation. -/
+  private inductive CEvalN (prog : CProgram) :
+      Nat → List CVal → Term → CVal → Prop where
+    | space {n : Nat} (env : List CVal) (lvl : Nat) :
+      CEvalN prog n env (.space lvl) (.space lvl)
+    | intTy {n : Nat} (env : List CVal) (ty : IntType) :
+      CEvalN prog n env (.intTy ty) (.intTy ty)
+    | unitTy {n : Nat} (env : List CVal) : CEvalN prog n env .unitTy .unitTy
+    | unitLit {n : Nat} (env : List CVal) : CEvalN prog n env .unitLit .unit
+    | boolTy {n : Nat} (env : List CVal) : CEvalN prog n env .boolTy .boolTy
+    | boolLit {n : Nat} (env : List CVal) (b : Bool) :
+      CEvalN prog n env (.boolLit b) (.bool b)
+    | neverTy {n : Nat} (env : List CVal) : CEvalN prog n env .neverTy .neverTy
+    | prop {n : Nat} (env : List CVal) : CEvalN prog n env .prop .prop
+    | propTrue {n : Nat} (env : List CVal) :
+      CEvalN prog n env .propTrue .propTrue
+    | trueIntro {n : Nat} (env : List CVal) :
+      CEvalN prog n env .trueIntro .trueIntro
+    | intLit {n : Nat} (env : List CVal) (v : IntVal) :
+      CEvalN prog n env (.intLit v) (.intLit v)
+    | var {n : Nat} {env : List CVal} {ix : Nat} {c : CVal} :
+      env[ix]? = some c → CEvalN prog n env (.var ix) c
+    | defRef {n : Nat} {env : List CVal} {id : Nat} {d : CDef} {c : CVal} :
+      prog.defs[id]? = some d →
+      d.piKind = .pure →
+      CEvalN prog n [] (wrapLams d.params.length d.body) c →
+      CEvalN prog (n + 1) env (.defRef id) c
+    | pi {n : Nat} {env : List CVal} {m : Mult} {dom cod : Term}
+        {domC : CVal} :
+      CEvalN prog n env dom domC →
+      CEvalN prog (n + 1) env (.pi .pure m dom cod)
+        (.pi m domC { env, body := cod })
+    | lam {n : Nat} (env : List CVal) (body : Term) :
+      CEvalN prog n env (.lam body) (.lam { env, body })
+    | app {n : Nat} {env : List CVal} {fn arg : Term} {cl : CClosure}
+        {a c : CVal} :
+      CEvalN prog n env fn (.lam cl) →
+      CEvalN prog n env arg a →
+      CEvalN prog n (a :: cl.env) cl.body c →
+      CEvalN prog (n + 1) env (.app fn arg) c
+    | appTrueIntro {n : Nat} {env : List CVal} {fn arg : Term} :
+      CEvalN prog n env fn .trueIntro →
+      CEvalN prog (n + 1) env (.app fn arg) .trueIntro
+    | letIn {n : Nat} {env : List CVal} {m : Mult} {ty val body : Term}
+        {v c : CVal} :
+      CEvalN prog n env val v →
+      CEvalN prog n (v :: env) body c →
+      CEvalN prog (n + 1) env (.letIn m ty val body) c
+    | primBin {n : Nat} {env : List CVal} {op : CoreBinOp} {ty : IntType}
+        {l r : Term} {lv rv : IntVal} :
+      lv.ty = ty →
+      rv.ty = ty →
+      CEvalN prog n env l (.intLit lv) →
+      CEvalN prog n env r (.intLit rv) →
+      CEvalN prog (n + 1) env (.primBin op ty l r) (evalPureCVal op lv rv)
+    | divUnchecked {n : Nat} {env : List CVal} {op : CoreDivOp}
+        {ty : IntType} {l r nz noOv : Term} {a b q : IntVal} :
+      a.ty = ty →
+      b.ty = ty →
+      b.isZero = false →
+      IntVal.isDivOverflow a b = false →
+      evalCoreDivOp op a b = some q →
+      CEvalN prog n env l (.intLit a) →
+      CEvalN prog n env r (.intLit b) →
+      CEvalN prog (n + 1) env (.divUnchecked op ty l r nz noOv) (.intLit q)
+    | unitRec {n : Nat} {env : List CVal} {m s b : Term} {c : CVal} :
+      CEvalN prog n env s .unit →
+      CEvalN prog n env b c →
+      CEvalN prog (n + 1) env (.unitRec m s b) c
+    | boolRecTrue {n : Nat} {env : List CVal} {m s t e : Term} {c : CVal} :
+      CEvalN prog n env s (.bool true) →
+      CEvalN prog n (.trueIntro :: env) t c →
+      CEvalN prog (n + 1) env (.boolRec m s t e) c
+    | boolRecFalse {n : Nat} {env : List CVal} {m s t e : Term} {c : CVal} :
+      CEvalN prog n env s (.bool false) →
+      CEvalN prog n (.trueIntro :: env) e c →
+      CEvalN prog (n + 1) env (.boolRec m s t e) c
+    | ann {n : Nat} {env : List CVal} {t ty : Term} {c : CVal} :
+      CEvalN prog n env t c → CEvalN prog (n + 1) env (.ann t ty) c
+    | tupleTy {n : Nat} (env : List CVal) (fields : List Term) :
+      CEvalN prog n env (.tupleTy fields) (.tupleTy false env fields)
+    | tupleLit {n : Nat} {env : List CVal} {es : List Term} {cs : List CVal} :
+      CEvalListN prog n env es cs →
+      CEvalN prog (n + 1) env (.tupleLit es) (.tupleLit cs)
+    | tupleProj {n : Nat} {env : List CVal} {ix arity : Nat} {t : Term}
+        {cs : List CVal} {c : CVal} :
+      CEvalN prog n env t (.tupleLit cs) →
+      cs.length = arity →
+      cs[ix]? = some c →
+      CEvalN prog (n + 1) env (.tupleProj ix arity t) c
+    | refineTy {n : Nat} {env : List CVal} {ty pred : Term} {cTy : CVal} :
+      CEvalN prog n env ty cTy →
+      CEvalN prog (n + 1) env (.refineTy ty pred)
+        (.refineTy cTy { env, body := pred })
+    | baseOf {n : Nat} {env : List CVal} {ty : Term} {tc bc : CVal} :
+      CEvalN prog n env ty tc →
+      baseOfCVal tc = some bc →
+      CEvalN prog (n + 1) env (.baseOf ty) bc
+    | refineMk {n : Nat} {env : List CVal} {v p : Term} {c : CVal} :
+      CEvalN prog n env v c → CEvalN prog (n + 1) env (.refineMk v p) c
+    | unrefine {n : Nat} {env : List CVal} {t : Term} {c : CVal} :
+      CEvalN prog n env t c → CEvalN prog (n + 1) env (.unrefine t) c
+    | proofOf {n : Nat} {env : List CVal} {t : Term} {c : CVal} :
+      CEvalN prog n env t c → CEvalN prog (n + 1) env (.proofOf t) .trueIntro
+    | liftTy {n : Nat} {env : List CVal} {d : Nat} {ty : Term} {c : CVal} :
+      CEvalN prog n env ty c →
+      CEvalN prog (n + 1) env (.liftTy d ty) (.liftTy d c)
+    | lift {n : Nat} {env : List CVal} {v : Term} {c : CVal} :
+      CEvalN prog n env v c → CEvalN prog (n + 1) env (.lift v) (.lift c)
+    | lower {n : Nat} {env : List CVal} {v : Term} {c : CVal} :
+      CEvalN prog n env v (.lift c) → CEvalN prog (n + 1) env (.lower v) c
+    | propAndTrueLeft {n : Nat} {env : List CVal} {l r : Term} {c : CVal} :
+      IsPropCVal c →
+      CEvalN prog n env l .propTrue →
+      CEvalN prog n (.trueIntro :: env) r c →
+      CEvalN prog (n + 1) env (.propAnd l r) c
+    | propAndTrueRight {n : Nat} {l : Term} {cl : CVal} :
+      IsPropCVal cl →
+      CEvalN prog n [.propTrue] l cl →
+      cl ≠ .propTrue →
+      CEvalN prog (n + 1) [.propTrue] (.propAnd l (.var 1)) cl
+    | propAnd {n : Nat} {env : List CVal} {l r : Term} {cl : CVal} :
+      CEvalN prog n env l cl →
+      cl ≠ .propTrue →
+      (r ≠ .var 1 ∨ env ≠ [.propTrue]) →
+      CEvalN prog (n + 1) env (.propAnd l r) (.propAnd cl { env, body := r })
+    | predOf {n : Nat} {env : List CVal} {ty val : Term} {tc cv c : CVal} :
+      CEvalN prog n env ty tc →
+      CEvalN prog n env val cv →
+      PredOfCVal prog tc cv c →
+      CEvalN prog (n + 1) env (.predOf ty val) c
+    | propAndIntro {n : Nat} (env : List CVal) (l r : Term) :
+      CEvalN prog n env (.propAndIntro l r) .trueIntro
+    | propWeaken {n : Nat} (env : List CVal) (p tgt : Term) :
+      CEvalN prog n env (.propWeaken p tgt) .trueIntro
+    | liaProof {n : Nat} (env : List CVal) (ty : IntType) (p tgt : Term)
+        (cert : LiaCert) :
+      CEvalN prog n env (.liaProof ty p tgt cert) .trueIntro
+    | intEqSubst {n : Nat} (env : List CVal) (ty : IntType)
+        (motive lhs rhs eqProof body : Term) :
+      CEvalN prog n env (.intEqSubst ty motive lhs rhs eqProof body) .trueIntro
+    | isTrue {n : Nat} {env : List CVal} {cond : Term} {c : CVal} :
+      CEvalN prog n env cond c →
+      CEvalN prog (n + 1) env (.isTrue cond) (.isTrue c)
+    | recCall {n : Nat} {env : List CVal} {defId : Nat} {args : List Term}
+        {decProof : Term} {d : CDef} {cArgs : List CVal} {c : CVal} :
+      prog.defs[defId]? = some d →
+      d.piKind = .pure →
+      args.length = d.params.length →
+      CEvalListN prog n env args cArgs →
+      CEvalN prog n cArgs.reverse d.body c →
+      CEvalN prog (n + 1) env (.recCall defId args decProof) c
+
+  private inductive CEvalListN (prog : CProgram) :
+      Nat → List CVal → List Term → List CVal → Prop where
+    | nil {n : Nat} {env : List CVal} : CEvalListN prog n env [] []
+    | cons {n : Nat} {env : List CVal} {a : Term} {as : List Term}
+        {ca : CVal} {cas : List CVal} :
+      CEvalN prog n env a ca → CEvalListN prog n env as cas →
+      CEvalListN prog n env (a :: as) (ca :: cas)
+end
+
+mutual
+  private theorem cevalN_mono {prog : CProgram} {n1 n2 : Nat}
+      {env : List CVal} {t : Term} {c : CVal}
+      (hle : n1 ≤ n2) (h : CEvalN prog n1 env t c) :
+      CEvalN prog n2 env t c := by
+    cases h with
+    | space => exact .space _ _
+    | intTy => exact .intTy _ _
+    | unitTy => exact .unitTy _
+    | unitLit => exact .unitLit _
+    | boolTy => exact .boolTy _
+    | boolLit => exact .boolLit _ _
+    | neverTy => exact .neverTy _
+    | prop => exact .prop _
+    | propTrue => exact .propTrue _
+    | trueIntro => exact .trueIntro _
+    | intLit => exact .intLit _ _
+    | var hGet => exact .var hGet
+    | lam => exact .lam _ _
+    | tupleTy => exact .tupleTy _ _
+    | propAndIntro => exact .propAndIntro _ _ _
+    | propWeaken => exact .propWeaken _ _ _
+    | liaProof => exact .liaProof _ _ _ _ _
+    | intEqSubst => exact .intEqSubst _ _ _ _ _ _ _
+    | defRef h1 h2 h3 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .defRef h1 h2 (cevalN_mono (by omega) h3)
+    | pi h1 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .pi (cevalN_mono (by omega) h1)
+    | app h1 h2 h3 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' =>
+        exact .app (cevalN_mono (by omega) h1) (cevalN_mono (by omega) h2)
+          (cevalN_mono (by omega) h3)
+    | appTrueIntro h1 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .appTrueIntro (cevalN_mono (by omega) h1)
+    | letIn h1 h2 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' =>
+        exact .letIn (cevalN_mono (by omega) h1) (cevalN_mono (by omega) h2)
+    | primBin h1 h2 h3 h4 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' =>
+        exact .primBin h1 h2 (cevalN_mono (by omega) h3)
+          (cevalN_mono (by omega) h4)
+    | divUnchecked h1 h2 h3 h4 h5 h6 h7 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' =>
+        exact .divUnchecked h1 h2 h3 h4 h5 (cevalN_mono (by omega) h6)
+          (cevalN_mono (by omega) h7)
+    | unitRec h1 h2 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' =>
+        exact .unitRec (cevalN_mono (by omega) h1) (cevalN_mono (by omega) h2)
+    | boolRecTrue h1 h2 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' =>
+        exact .boolRecTrue (cevalN_mono (by omega) h1)
+          (cevalN_mono (by omega) h2)
+    | boolRecFalse h1 h2 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' =>
+        exact .boolRecFalse (cevalN_mono (by omega) h1)
+          (cevalN_mono (by omega) h2)
+    | ann h1 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .ann (cevalN_mono (by omega) h1)
+    | tupleLit h1 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .tupleLit (cevalListN_mono (by omega) h1)
+    | tupleProj h1 h2 h3 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .tupleProj (cevalN_mono (by omega) h1) h2 h3
+    | refineTy h1 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .refineTy (cevalN_mono (by omega) h1)
+    | baseOf h1 h2 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .baseOf (cevalN_mono (by omega) h1) h2
+    | refineMk h1 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .refineMk (cevalN_mono (by omega) h1)
+    | unrefine h1 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .unrefine (cevalN_mono (by omega) h1)
+    | proofOf h1 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .proofOf (cevalN_mono (by omega) h1)
+    | liftTy h1 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .liftTy (cevalN_mono (by omega) h1)
+    | lift h1 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .lift (cevalN_mono (by omega) h1)
+    | lower h1 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .lower (cevalN_mono (by omega) h1)
+    | propAndTrueLeft h1 h2 h3 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' =>
+        exact .propAndTrueLeft h1 (cevalN_mono (by omega) h2)
+          (cevalN_mono (by omega) h3)
+    | propAndTrueRight h1 h2 h3 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' =>
+        exact .propAndTrueRight h1 (cevalN_mono (by omega) h2) h3
+    | propAnd h1 h2 h3 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .propAnd (cevalN_mono (by omega) h1) h2 h3
+    | predOf h1 h2 h3 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' =>
+        exact .predOf (cevalN_mono (by omega) h1) (cevalN_mono (by omega) h2)
+          h3
+    | isTrue h1 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' => exact .isTrue (cevalN_mono (by omega) h1)
+    | recCall h1 h2 h3 h4 h5 =>
+      cases n2 with
+      | zero => omega
+      | succ n2' =>
+        exact .recCall h1 h2 h3 (cevalListN_mono (by omega) h4)
+          (cevalN_mono (by omega) h5)
+  termination_by (n1, (0 : Nat))
+
+  private theorem cevalListN_mono {prog : CProgram} {n1 n2 : Nat}
+      {env : List CVal} {ts : List Term} {cs : List CVal}
+      (hle : n1 ≤ n2) (h : CEvalListN prog n1 env ts cs) :
+      CEvalListN prog n2 env ts cs := by
+    cases h with
+    | nil => exact .nil
+    | cons hA hRest =>
+      exact .cons (cevalN_mono hle hA) (cevalListN_mono hle hRest)
+  termination_by (n1, ts.length + 1)
+end
+
+private theorem ceval_to_cevalN_aux {prog : CProgram} {env : List CVal}
+    {t : Term} {c : CVal} (h : CEval prog env t c) :
+    ∃ n, CEvalN prog n env t c :=
+  @CEval.rec prog
+    (fun env t c _ => ∃ n, CEvalN prog n env t c)
+    (fun env ts cs _ => ∃ n, CEvalListN prog n env ts cs)
+    (fun _ _ _ _ _ _ _ => True)
+    (fun _ _ _ _ => True)
+    (fun env lvl => ⟨0, .space env lvl⟩)
+    (fun env ty => ⟨0, .intTy env ty⟩)
+    (fun env => ⟨0, .unitTy env⟩)
+    (fun env => ⟨0, .unitLit env⟩)
+    (fun env => ⟨0, .boolTy env⟩)
+    (fun env b => ⟨0, .boolLit env b⟩)
+    (fun env => ⟨0, .neverTy env⟩)
+    (fun env => ⟨0, .prop env⟩)
+    (fun env => ⟨0, .propTrue env⟩)
+    (fun env => ⟨0, .trueIntro env⟩)
+    (fun env v => ⟨0, .intLit env v⟩)
+    (fun hGet => ⟨0, .var hGet⟩)
+    (fun h1 h2 _ ⟨n, hn⟩ => ⟨n + 1, .defRef h1 h2 hn⟩)
+    (fun _ ⟨n, hn⟩ => ⟨n + 1, .pi hn⟩)
+    (fun env body => ⟨0, .lam env body⟩)
+    (fun _ _ _ ⟨n1, hn1⟩ ⟨n2, hn2⟩ ⟨n3, hn3⟩ =>
+      ⟨Nat.max n1 (Nat.max n2 n3) + 1,
+        .app (cevalN_mono (Nat.le_max_left _ _) hn1)
+          (cevalN_mono (Nat.le_trans (Nat.le_max_left _ _)
+            (Nat.le_max_right _ _)) hn2)
+          (cevalN_mono (Nat.le_trans (Nat.le_max_right _ _)
+            (Nat.le_max_right _ _)) hn3)⟩)
+    (fun _ ⟨n, hn⟩ => ⟨n + 1, .appTrueIntro hn⟩)
+    (fun _ _ ⟨n1, hn1⟩ ⟨n2, hn2⟩ =>
+      ⟨Nat.max n1 n2 + 1,
+        .letIn (cevalN_mono (Nat.le_max_left _ _) hn1)
+          (cevalN_mono (Nat.le_max_right _ _) hn2)⟩)
+    (fun h1 h2 _ _ ⟨n1, hn1⟩ ⟨n2, hn2⟩ =>
+      ⟨Nat.max n1 n2 + 1,
+        .primBin h1 h2 (cevalN_mono (Nat.le_max_left _ _) hn1)
+          (cevalN_mono (Nat.le_max_right _ _) hn2)⟩)
+    (fun h1 h2 h3 h4 h5 _ _ ⟨n1, hn1⟩ ⟨n2, hn2⟩ =>
+      ⟨Nat.max n1 n2 + 1,
+        .divUnchecked h1 h2 h3 h4 h5 (cevalN_mono (Nat.le_max_left _ _) hn1)
+          (cevalN_mono (Nat.le_max_right _ _) hn2)⟩)
+    (fun _ _ ⟨n1, hn1⟩ ⟨n2, hn2⟩ =>
+      ⟨Nat.max n1 n2 + 1,
+        .unitRec (cevalN_mono (Nat.le_max_left _ _) hn1)
+          (cevalN_mono (Nat.le_max_right _ _) hn2)⟩)
+    (fun _ _ ⟨n1, hn1⟩ ⟨n2, hn2⟩ =>
+      ⟨Nat.max n1 n2 + 1,
+        .boolRecTrue (cevalN_mono (Nat.le_max_left _ _) hn1)
+          (cevalN_mono (Nat.le_max_right _ _) hn2)⟩)
+    (fun _ _ ⟨n1, hn1⟩ ⟨n2, hn2⟩ =>
+      ⟨Nat.max n1 n2 + 1,
+        .boolRecFalse (cevalN_mono (Nat.le_max_left _ _) hn1)
+          (cevalN_mono (Nat.le_max_right _ _) hn2)⟩)
+    (fun _ ⟨n, hn⟩ => ⟨n + 1, .ann hn⟩)
+    (fun env fs => ⟨0, .tupleTy env fs⟩)
+    (fun _ ⟨n, hn⟩ => ⟨n + 1, .tupleLit hn⟩)
+    (fun _ h2 h3 ⟨n, hn⟩ => ⟨n + 1, .tupleProj hn h2 h3⟩)
+    (fun _ ⟨n, hn⟩ => ⟨n + 1, .refineTy hn⟩)
+    (fun _ h2 ⟨n, hn⟩ => ⟨n + 1, .baseOf hn h2⟩)
+    (fun _ ⟨n, hn⟩ => ⟨n + 1, .refineMk hn⟩)
+    (fun _ ⟨n, hn⟩ => ⟨n + 1, .unrefine hn⟩)
+    (fun _ ⟨n, hn⟩ => ⟨n + 1, .proofOf hn⟩)
+    (fun _ ⟨n, hn⟩ => ⟨n + 1, .liftTy hn⟩)
+    (fun _ ⟨n, hn⟩ => ⟨n + 1, .lift hn⟩)
+    (fun _ ⟨n, hn⟩ => ⟨n + 1, .lower hn⟩)
+    (fun h1 _ _ ⟨n1, hn1⟩ ⟨n2, hn2⟩ =>
+      ⟨Nat.max n1 n2 + 1,
+        .propAndTrueLeft h1 (cevalN_mono (Nat.le_max_left _ _) hn1)
+          (cevalN_mono (Nat.le_max_right _ _) hn2)⟩)
+    (fun h1 _ h3 ⟨n, hn⟩ => ⟨n + 1, .propAndTrueRight h1 hn h3⟩)
+    (fun _ h2 h3 ⟨n, hn⟩ => ⟨n + 1, .propAnd hn h2 h3⟩)
+    (fun _ _ h3 ⟨n1, hn1⟩ ⟨n2, hn2⟩ _ =>
+      ⟨Nat.max n1 n2 + 1,
+        .predOf (cevalN_mono (Nat.le_max_left _ _) hn1)
+          (cevalN_mono (Nat.le_max_right _ _) hn2) h3⟩)
+    (fun env l r => ⟨0, .propAndIntro env l r⟩)
+    (fun env p tgt => ⟨0, .propWeaken env p tgt⟩)
+    (fun env ty p tgt cert => ⟨0, .liaProof env ty p tgt cert⟩)
+    (fun env ty m l r eq b => ⟨0, .intEqSubst env ty m l r eq b⟩)
+    (fun _ ⟨n, hn⟩ => ⟨n + 1, .isTrue hn⟩)
+    (fun h1 h2 h3 _ _ ⟨n1, hn1⟩ ⟨n2, hn2⟩ =>
+      ⟨Nat.max n1 n2 + 1,
+        .recCall h1 h2 h3 (cevalListN_mono (Nat.le_max_left _ _) hn1)
+          (cevalN_mono (Nat.le_max_right _ _) hn2)⟩)
+    (⟨0, .nil⟩)
+    (fun _ _ ⟨n1, hn1⟩ ⟨n2, hn2⟩ =>
+      ⟨Nat.max n1 n2,
+        .cons (cevalN_mono (Nat.le_max_left _ _) hn1)
+          (cevalListN_mono (Nat.le_max_right _ _) hn2)⟩)
+    (by simp)
+    (by simp)
+    (by simp)
+    (by simp)
+    (by simp)
+    (by simp)
+    (by simp)
+    (by simp)
+    (by simp)
+    (by simp)
+    (by simp)
+    (by simp)
+    env t c h
+
+private inductive CEvalApplyListN (prog : CProgram) (n : Nat)
+    (env : List CVal) :
+    CVal → List Term → CVal → Prop where
+  | nil (c : CVal) : CEvalApplyListN prog n env c [] c
+  | cons {cl : CClosure} {a : Term} {rest : List Term} {ca mid res : CVal} :
+    CEvalN prog n env a ca →
+    CEvalN prog n (ca :: cl.env) cl.body mid →
+    CEvalApplyListN prog n env mid rest res →
+    CEvalApplyListN prog n env (.lam cl) (a :: rest) res
+  | trueIntro (a : Term) (rest : List Term) :
+    CEvalApplyListN prog n env .trueIntro (a :: rest) .trueIntro
+
+private theorem cevalN_collectAppSpine {prog : CProgram} {env : List CVal} :
+    ∀ {t : Term} {acc : List Term} {n m : Nat} {c res : CVal},
+      n ≤ m →
+      CEvalN prog n env t c →
+      CEvalApplyListN prog m env c acc res →
+      ∃ nHead ≤ n, ∃ headC,
+        CEvalN prog nHead env (collectAppSpine t acc).1 headC ∧
+        CEvalApplyListN prog m env headC (collectAppSpine t acc).2 res
+  | t, acc, n, m, c, _, hLe, ht, hAcc => by
+    cases hEqT : t with
+    | app fn arg =>
+      subst hEqT
+      simp only [collectAppSpine]
+      have _hLt : termSize fn < termSize (.app fn arg) := by
+        simp [termSize]; omega
+      cases ht with
+      | @app n' _ _ _ _ _ _ hFn hArg hBody =>
+        obtain ⟨nHead, hLe', headC, h1, h2⟩ :=
+          cevalN_collectAppSpine (by omega) hFn
+            (.cons (cevalN_mono (by omega) hArg) (cevalN_mono (by omega) hBody)
+              hAcc)
+        exact ⟨nHead, by omega, headC, h1, h2⟩
+      | @appTrueIntro n' _ _ _ hFn =>
+        cases hAcc with
+        | nil =>
+          obtain ⟨nHead, hLe', headC, h1, h2⟩ :=
+            cevalN_collectAppSpine (m := m) (by omega) hFn (.trueIntro arg [])
+          exact ⟨nHead, by omega, headC, h1, h2⟩
+        | trueIntro a r =>
+          obtain ⟨nHead, hLe', headC, h1, h2⟩ :=
+            cevalN_collectAppSpine (m := m) (by omega) hFn
+              (.trueIntro arg (a :: r))
+          exact ⟨nHead, by omega, headC, h1, h2⟩
+    | ann inner ty =>
+      subst hEqT
+      simp only [collectAppSpine]
+      have _hPos := termSize_pos ty
+      have _hLt : termSize inner < termSize (.ann inner ty) := by
+        simp [termSize]; omega
+      cases ht with
+      | @ann n' _ _ _ _ hIn =>
+        obtain ⟨nHead, hLe', headC, h1, h2⟩ :=
+          cevalN_collectAppSpine (by omega) hIn hAcc
+        exact ⟨nHead, by omega, headC, h1, h2⟩
+    | _ =>
+      subst hEqT
+      simp only [collectAppSpine]
+      exact ⟨n, Nat.le_refl n, c, ht, hAcc⟩
+termination_by t _ _ _ _ _ => termSize t
+
+private theorem cevalN_wrapLams_apply {prog : CProgram} {env cAcc : List CVal}
+    {nHead m k : Nat} {body : Term} {args : List Term} {fnVal res : CVal}
+    (hLen : args.length = k)
+    (hLe : nHead ≤ m)
+    (hWrap : CEvalN prog nHead cAcc (wrapLams k body) fnVal)
+    (hApp : CEvalApplyListN prog m env fnVal args res) :
+    ∃ cArgs, CEvalListN prog m env args cArgs ∧
+      CEvalN prog m (cArgs.reverse ++ cAcc) body res := by
+  induction k generalizing nHead args cAcc fnVal with
+  | zero =>
+    cases args with
+    | nil =>
+      cases hApp
+      exact ⟨[], .nil, cevalN_mono hLe (by simpa [wrapLams] using hWrap)⟩
+    | cons _ _ => simp at hLen
+  | succ k' ih =>
+    cases args with
+    | nil => simp at hLen
+    | cons a rest =>
+      simp only [wrapLams] at hWrap
+      cases hWrap
+      cases hApp with
+      | cons hA hMid hRest =>
+        have hLen' : rest.length = k' := by simpa using hLen
+        obtain ⟨cRest, hCRest, hBody⟩ :=
+          ih hLen' (Nat.le_refl m) hMid hRest
+        exact ⟨_ :: cRest, .cons hA hCRest, by simpa using hBody⟩
+
+mutual
+  private theorem cevalN_implies_runtime_eval {prog : CProgram}
       {rProg : RProgram} (hErase : eraseProgram prog = .ok rProg)
-      (bound : Nat) {mask : List Bool} {cEnv : List CVal} {rEnv : List Value}
-      {t : Term} {c : CVal} {rExpr : RExpr}
+      {paramMasks : Array (List Bool)}
+      (hMasks : buildParamMasks prog = .ok paramMasks)
+      (bound n : Nat) {mask : List Bool} {cEnv : List CVal}
+      {rEnv : List Value} {t : Term} {c : CVal} {rExpr : RExpr}
       (hEnv : EnvRtRel mask cEnv rEnv)
-      (hCEval : CEval prog cEnv t c)
-      (hEr : eraseExpr prog bound mask t = .ok rExpr) :
+      (hCEval : CEvalN prog n cEnv t c)
+      (hEr : eraseExpr prog bound paramMasks mask t = .ok rExpr) :
       ∃ rv, CValRtRel c rv ∧
-        Fun.Runtime.evalExpr rProg bound rEnv rExpr = .ok rv ∧
+        Fun.Runtime.evalExprFuel n rProg rEnv rExpr = some (.ok rv) ∧
         ∀ k, Steps rProg (.eval rEnv rExpr k) (.ret rv k) := by
     match hT : t with
     | .var ix =>
@@ -1987,66 +2662,73 @@ mutual
         cases hOk
         obtain ⟨_, rv, hLook, hRel⟩ := hEnv.lookup hGet hVar
         simp only [Nat.sub_zero] at hLook
-        exact ⟨rv, hRel, by simp [Fun.Runtime.evalExpr, hLook],
+        exact ⟨rv, hRel, by simp [Fun.Runtime.evalExprFuel, hLook],
           fun _ => Steps.single (.var hLook)⟩
     | .letIn mult ty val body =>
       subst hT
       cases hCEval with
-      | letIn hVal hBody =>
+      | @letIn n' _ _ _ _ _ v _ hVal hBody =>
         unfold eraseExpr at hEr
         obtain ⟨erased, _, hIf⟩ := except_bind_ok hEr
         cases erased with
         | true =>
           simp only [↓reduceIte] at hIf
-          exact ceval_implies_runtime_eval hErase bound (.skip hEnv) hBody hIf
+          obtain ⟨rv, hRel, hEv, hSt⟩ :=
+            cevalN_implies_runtime_eval hErase hMasks bound n' (.skip hEnv)
+              hBody hIf
+          exact ⟨rv, hRel, evalExprFuel_mono (by omega) hEv, hSt⟩
         | false =>
           simp only [Bool.false_eq_true, ↓reduceIte] at hIf
           obtain ⟨rVal, hValEr, hRest⟩ := except_bind_ok hIf
           obtain ⟨rBody, hBodyEr, hOk⟩ := except_bind_ok hRest
           cases hOk
           obtain ⟨rv, hRelV, hEvV, hStV⟩ :=
-            ceval_implies_runtime_eval hErase bound hEnv hVal hValEr
+            cevalN_implies_runtime_eval hErase hMasks bound n' hEnv hVal hValEr
           obtain ⟨rb, hRelB, hEvB, hStB⟩ :=
-            ceval_implies_runtime_eval hErase bound (.keep hRelV hEnv)
-              hBody hBodyEr
+            cevalN_implies_runtime_eval hErase hMasks bound n'
+              (.keep hRelV hEnv) hBody hBodyEr
+          have hEvV' := evalExprFuel_mono (f2 := n' + 1) (by omega) hEvV
+          have hEvB' := evalExprFuel_mono (f2 := n' + 1) (by omega) hEvB
           refine ⟨rb, hRelB,
-            by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hEvV, hEvB],
+            by simp [Fun.Runtime.evalExprFuel, hEvV', hEvB'],
             fun k => .step .letIn ((hStV _).trans (.step .retLetBody (hStB k)))⟩
     | .intLit v =>
       subst hT
       cases hCEval
       simp only [eraseExpr, Except.ok.injEq] at hEr
       subst hEr
-      exact ⟨.int v, .int v, by simp [Fun.Runtime.evalExpr],
+      exact ⟨.int v, .int v, by simp [Fun.Runtime.evalExprFuel],
         fun _ => Steps.single (.int)⟩
     | .unitLit =>
       subst hT
       cases hCEval
       simp only [eraseExpr, Except.ok.injEq] at hEr
       subst hEr
-      exact ⟨.unit, .unit, by simp [Fun.Runtime.evalExpr],
+      exact ⟨.unit, .unit, by simp [Fun.Runtime.evalExprFuel],
         fun _ => Steps.single .unit⟩
     | .boolLit b =>
       subst hT
       cases hCEval
       simp only [eraseExpr, Except.ok.injEq] at hEr
       subst hEr
-      exact ⟨.bool b, .bool b, by simp [Fun.Runtime.evalExpr],
+      exact ⟨.bool b, .bool b, by simp [Fun.Runtime.evalExprFuel],
         fun _ => Steps.single .bool⟩
     | .unitRec m scrut body =>
       subst hT
       cases hCEval with
-      | unitRec hS hB =>
+      | @unitRec n' _ _ _ _ _ hS hB =>
         unfold eraseExpr at hEr
         obtain ⟨rs, hSEr, hRest⟩ := except_bind_ok hEr
         obtain ⟨rb, hBEr, hOk⟩ := except_bind_ok hRest
         cases hOk
         obtain ⟨rvs, _, hEvS, hStS⟩ :=
-          ceval_implies_runtime_eval hErase bound hEnv hS hSEr
+          cevalN_implies_runtime_eval hErase hMasks bound n' hEnv hS hSEr
         obtain ⟨rvb, hRelB, hEvB, hStB⟩ :=
-          ceval_implies_runtime_eval hErase bound hEnv hB hBEr
+          cevalN_implies_runtime_eval hErase hMasks bound n' hEnv hB hBEr
+        have hEvS' := evalExprFuel_mono (f2 := n' + 1) (by omega) hEvS
+        have hEvB' := evalExprFuel_mono (f2 := n' + 1) (by omega) hEvB
         refine ⟨rvb, hRelB,
-          by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hEvS, hEvB],
+          by simp [Fun.Runtime.evalExprFuel, hEvS', hEvB'],
           fun k => .step .seq ((hStS _).trans (.step .retSeq (hStB k)))⟩
     | .boolRec m scrut tBr eBr =>
       subst hT
@@ -2056,114 +2738,126 @@ mutual
       obtain ⟨re, hEEr, hOk⟩ := except_bind_ok h2
       cases hOk
       cases hCEval with
-      | boolRecTrue hS hT =>
+      | @boolRecTrue n' _ _ _ _ _ _ hS hT =>
         obtain ⟨rvc, hRelC, hEvC, hStC⟩ :=
-          ceval_implies_runtime_eval hErase bound hEnv hS hCEr
+          cevalN_implies_runtime_eval hErase hMasks bound n' hEnv hS hCEr
         cases hRelC
         obtain ⟨rvt, hRelT, hEvT, hStT⟩ :=
-          ceval_implies_runtime_eval hErase bound (.skip hEnv) hT hTEr
+          cevalN_implies_runtime_eval hErase hMasks bound n' (.skip hEnv)
+            hT hTEr
+        have hEvC' := evalExprFuel_mono (f2 := n' + 1) (by omega) hEvC
+        have hEvT' := evalExprFuel_mono (f2 := n' + 1) (by omega) hEvT
         refine ⟨rvt, hRelT,
-          by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hEvC, hEvT],
+          by simp [Fun.Runtime.evalExprFuel, hEvC', hEvT'],
           fun k => .step .ifElse ((hStC _).trans (.step .retIfTrue (hStT k)))⟩
-      | boolRecFalse hS hE =>
+      | @boolRecFalse n' _ _ _ _ _ _ hS hE =>
         obtain ⟨rvc, hRelC, hEvC, hStC⟩ :=
-          ceval_implies_runtime_eval hErase bound hEnv hS hCEr
+          cevalN_implies_runtime_eval hErase hMasks bound n' hEnv hS hCEr
         cases hRelC
         obtain ⟨rve, hRelE, hEvE, hStE⟩ :=
-          ceval_implies_runtime_eval hErase bound (.skip hEnv) hE hEEr
+          cevalN_implies_runtime_eval hErase hMasks bound n' (.skip hEnv)
+            hE hEEr
+        have hEvC' := evalExprFuel_mono (f2 := n' + 1) (by omega) hEvC
+        have hEvE' := evalExprFuel_mono (f2 := n' + 1) (by omega) hEvE
         refine ⟨rve, hRelE,
-          by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hEvC, hEvE],
+          by simp [Fun.Runtime.evalExprFuel, hEvC', hEvE'],
           fun k => .step .ifElse ((hStC _).trans (.step .retIfFalse (hStE k)))⟩
     | .ann inner _ =>
       subst hT
       cases hCEval with
-      | ann hIn =>
+      | @ann n' _ _ _ _ hIn =>
         unfold eraseExpr at hEr
-        exact ceval_implies_runtime_eval hErase bound hEnv hIn hEr
+        obtain ⟨rv, hRel, hEv, hSt⟩ :=
+          cevalN_implies_runtime_eval hErase hMasks bound n' hEnv hIn hEr
+        exact ⟨rv, hRel, evalExprFuel_mono (by omega) hEv, hSt⟩
     | .primBin op ty l r =>
       subst hT
       cases hCEval with
-      | @primBin _ _ _ _ _ lv rv hlTy hrTy hL hR =>
+      | @primBin n' _ _ _ _ _ lv rv hlTy hrTy hL hR =>
         unfold eraseExpr at hEr
         obtain ⟨rl, hLEr, hRest⟩ := except_bind_ok hEr
         obtain ⟨rr, hREr, hOk⟩ := except_bind_ok hRest
         cases hOk
         obtain ⟨rvl, hRelL, hEvL, hStL⟩ :=
-          ceval_implies_runtime_eval hErase bound hEnv hL hLEr
+          cevalN_implies_runtime_eval hErase hMasks bound n' hEnv hL hLEr
         obtain ⟨rvr, hRelR, hEvR, hStR⟩ :=
-          ceval_implies_runtime_eval hErase bound hEnv hR hREr
+          cevalN_implies_runtime_eval hErase hMasks bound n' hEnv hR hREr
         cases hRelL; cases hRelR
+        have hEvL' := evalExprFuel_mono (f2 := n' + 1) (by omega) hEvL
+        have hEvR' := evalExprFuel_mono (f2 := n' + 1) (by omega) hEvR
         have hTy : lv.ty = rv.ty := hlTy.trans hrTy.symm
         cases op with
         | wrappingAdd =>
           have hAdd := IntVal.wrappingAdd?_eq_some hTy
           rw [evalPureCVal_wrappingAdd_eq hAdd]
           refine ⟨.int _, .int _,
-            by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind,
-              eraseBinOp, hEvL, hEvR, hAdd],
+            by simp [Fun.Runtime.evalExprFuel, evalBinOp,
+              eraseBinOp, hEvL', hEvR', hAdd],
             fun k => .step .bin ((hStL _).trans (.step .retBinLeft
               ((hStR _).trans (Steps.single (.retBinWrappingAdd hAdd)))))⟩
         | wrappingSub =>
           have hSub := IntVal.wrappingSub?_eq_some hTy
           rw [evalPureCVal_wrappingSub_eq hSub]
           refine ⟨.int _, .int _,
-            by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind,
-              eraseBinOp, hEvL, hEvR, hSub],
+            by simp [Fun.Runtime.evalExprFuel, evalBinOp,
+              eraseBinOp, hEvL', hEvR', hSub],
             fun k => .step .bin ((hStL _).trans (.step .retBinLeft
               ((hStR _).trans (Steps.single (.retBinWrappingSub hSub)))))⟩
         | wrappingMul =>
           have hMul := IntVal.wrappingMul?_eq_some hTy
           rw [evalPureCVal_wrappingMul_eq hMul]
           refine ⟨.int _, .int _,
-            by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind,
-              eraseBinOp, hEvL, hEvR, hMul],
+            by simp [Fun.Runtime.evalExprFuel, evalBinOp,
+              eraseBinOp, hEvL', hEvR', hMul],
             fun k => .step .bin ((hStL _).trans (.step .retBinLeft
               ((hStR _).trans (Steps.single (.retBinWrappingMul hMul)))))⟩
         | eq =>
           have hEq := IntVal.eq?_eq_some hTy
           rw [evalPureCVal_eq_eq hEq]
           refine ⟨.bool _, .bool _,
-            by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind,
-              eraseBinOp, hEvL, hEvR, hEq],
+            by simp [Fun.Runtime.evalExprFuel, evalBinOp,
+              eraseBinOp, hEvL', hEvR', hEq],
             fun k => .step .bin ((hStL _).trans (.step .retBinLeft
               ((hStR _).trans (Steps.single (.retBinEq hEq)))))⟩
         | ne =>
           have hNe := IntVal.ne?_eq_some hTy
           rw [evalPureCVal_ne_eq hNe]
           refine ⟨.bool _, .bool _,
-            by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind,
-              eraseBinOp, hEvL, hEvR, hNe],
+            by simp [Fun.Runtime.evalExprFuel, evalBinOp,
+              eraseBinOp, hEvL', hEvR', hNe],
             fun k => .step .bin ((hStL _).trans (.step .retBinLeft
               ((hStR _).trans (Steps.single (.retBinNe hNe)))))⟩
         | lt =>
           have hLt := IntVal.lt?_eq_some hTy
           rw [evalPureCVal_lt_eq hLt]
           refine ⟨.bool _, .bool _,
-            by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind,
-              eraseBinOp, hEvL, hEvR, hLt],
+            by simp [Fun.Runtime.evalExprFuel, evalBinOp,
+              eraseBinOp, hEvL', hEvR', hLt],
             fun k => .step .bin ((hStL _).trans (.step .retBinLeft
               ((hStR _).trans (Steps.single (.retBinLt hLt)))))⟩
         | le =>
           have hLe := IntVal.le?_eq_some hTy
           rw [evalPureCVal_le_eq hLe]
           refine ⟨.bool _, .bool _,
-            by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind,
-              eraseBinOp, hEvL, hEvR, hLe],
+            by simp [Fun.Runtime.evalExprFuel, evalBinOp,
+              eraseBinOp, hEvL', hEvR', hLe],
             fun k => .step .bin ((hStL _).trans (.step .retBinLeft
               ((hStR _).trans (Steps.single (.retBinLe hLe)))))⟩
     | .divUnchecked op ty l r nz noOv =>
       subst hT
       cases hCEval with
-      | @divUnchecked _ _ _ _ _ _ _ a b q ha hb hNz hNoOv hDiv hL hR =>
+      | @divUnchecked n' _ _ _ _ _ _ _ a b q ha hb hNz hNoOv hDiv hL hR =>
         unfold eraseExpr at hEr
         obtain ⟨rl, hLEr, hRest⟩ := except_bind_ok hEr
         obtain ⟨rr, hREr, hOk⟩ := except_bind_ok hRest
         cases hOk
         obtain ⟨rvl, hRelL, hEvL, hStL⟩ :=
-          ceval_implies_runtime_eval hErase bound hEnv hL hLEr
+          cevalN_implies_runtime_eval hErase hMasks bound n' hEnv hL hLEr
         obtain ⟨rvr, hRelR, hEvR, hStR⟩ :=
-          ceval_implies_runtime_eval hErase bound hEnv hR hREr
+          cevalN_implies_runtime_eval hErase hMasks bound n' hEnv hR hREr
         cases hRelL; cases hRelR
+        have hEvL' := evalExprFuel_mono (f2 := n' + 1) (by omega) hEvL
+        have hEvR' := evalExprFuel_mono (f2 := n' + 1) (by omega) hEvR
         have hTy : a.ty = b.ty := ha.trans hb.symm
         have hNz' : ¬ b.isZero = true := by simp [hNz]
         have hNoOv' : ¬ IntVal.isDivOverflow a b = true := by simp [hNoOv]
@@ -2171,34 +2865,34 @@ mutual
         | div =>
           simp only [evalCoreDivOp] at hDiv
           refine ⟨.int q, .int q,
-            by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, eraseDivOp,
-              evalDivRem, hEvL, hEvR, hTy, hNz, hNoOv, hDiv],
+            by simp [Fun.Runtime.evalExprFuel, evalBinOp, eraseDivOp,
+              evalDivRem, hEvL', hEvR', hTy, hNz, hNoOv, hDiv],
             fun k => .step .bin ((hStL _).trans (.step .retBinLeft
               ((hStR _).trans (Steps.single
                 (.retBinDivUncheckedOk hTy hNz' hNoOv' hDiv)))))⟩
         | rem =>
           simp only [evalCoreDivOp] at hDiv
           refine ⟨.int q, .int q,
-            by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, eraseDivOp,
-              evalDivRem, hEvL, hEvR, hTy, hNz, hNoOv, hDiv],
+            by simp [Fun.Runtime.evalExprFuel, evalBinOp, eraseDivOp,
+              evalDivRem, hEvL', hEvR', hTy, hNz, hNoOv, hDiv],
             fun k => .step .bin ((hStL _).trans (.step .retBinLeft
               ((hStR _).trans (Steps.single
                 (.retBinRemUncheckedOk hTy hNz' hNoOv' hDiv)))))⟩
     | .tupleLit es =>
       subst hT
       cases hCEval with
-      | tupleLit hEs =>
+      | @tupleLit n' _ _ _ hEs =>
         have _hEs : 2 * termListSize es + 1 <
             2 * termSize (.tupleLit es) := by
           simp [termSize]; omega
         unfold eraseExpr at hEr
         obtain ⟨rv, hRel, hEv, hSt⟩ :=
-          ceval_eraseTupleElems hErase bound hEnv hEs hEr
-        exact ⟨rv, hRel, hEv, hSt⟩
+          cevalN_eraseTupleElems hErase hMasks bound n' hEnv hEs hEr
+        exact ⟨rv, hRel, evalExprFuel_mono (by omega) hEv, hSt⟩
     | .tupleProj ix arity tuple =>
       subst hT
       cases hCEval with
-      | tupleProj hTup hLen hGet =>
+      | @tupleProj n' _ _ _ _ _ _ hTup hLen hGet =>
         unfold eraseExpr at hEr
         split at hEr
         · cases hEr
@@ -2218,41 +2912,47 @@ mutual
           obtain ⟨rTup, hTupEr, hOk⟩ := except_bind_ok hEr
           cases hOk
           obtain ⟨rv, hRel, hEv, hSt⟩ :=
-            ceval_implies_runtime_eval hErase bound hEnv hTup hTupEr
-          exact cvalRtRel_wrapTupleProj hEv hSt hRel hLen hGe2 hIxLt hGet
+            cevalN_implies_runtime_eval hErase hMasks bound n' hEnv hTup hTupEr
+          have hEv' := evalExprFuel_mono (f2 := n' + 1) (by omega) hEv
+          exact cvalRtRel_wrapTupleProj hEv' hSt hRel hLen hGe2 hIxLt hGet
     | .refineMk v _ =>
       subst hT
       cases hCEval with
-      | refineMk hV =>
+      | @refineMk n' _ _ _ _ hV =>
         unfold eraseExpr at hEr
-        exact ceval_implies_runtime_eval hErase bound hEnv hV hEr
+        obtain ⟨rv, hRel, hEv, hSt⟩ :=
+          cevalN_implies_runtime_eval hErase hMasks bound n' hEnv hV hEr
+        exact ⟨rv, hRel, evalExprFuel_mono (by omega) hEv, hSt⟩
     | .unrefine t =>
       subst hT
       cases hCEval with
-      | unrefine hV =>
+      | @unrefine n' _ _ _ hV =>
         unfold eraseExpr at hEr
-        exact ceval_implies_runtime_eval hErase bound hEnv hV hEr
+        obtain ⟨rv, hRel, hEv, hSt⟩ :=
+          cevalN_implies_runtime_eval hErase hMasks bound n' hEnv hV hEr
+        exact ⟨rv, hRel, evalExprFuel_mono (by omega) hEv, hSt⟩
     | .lift v =>
       subst hT
       cases hCEval with
-      | lift hV =>
+      | @lift n' _ _ _ hV =>
         unfold eraseExpr at hEr
         obtain ⟨rv, hRel, hEv, hSt⟩ :=
-          ceval_implies_runtime_eval hErase bound hEnv hV hEr
-        exact ⟨rv, .lift hRel, hEv, hSt⟩
+          cevalN_implies_runtime_eval hErase hMasks bound n' hEnv hV hEr
+        exact ⟨rv, .lift hRel, evalExprFuel_mono (by omega) hEv, hSt⟩
     | .lower v =>
       subst hT
       cases hCEval with
-      | lower hV =>
+      | @lower n' _ _ _ hV =>
         unfold eraseExpr at hEr
         obtain ⟨rv, hRel, hEv, hSt⟩ :=
-          ceval_implies_runtime_eval hErase bound hEnv hV hEr
+          cevalN_implies_runtime_eval hErase hMasks bound n' hEnv hV hEr
         cases hRel with
-        | lift hInner => exact ⟨rv, hInner, hEv, hSt⟩
+        | lift hInner =>
+          exact ⟨rv, hInner, evalExprFuel_mono (by omega) hEv, hSt⟩
     | .defRef id =>
       subst hT
       cases hCEval with
-      | @defRef _ _ d _ hDef _ hBody =>
+      | @defRef n' _ _ d _ hDef _ hBody =>
         unfold eraseExpr at hEr
         simp only [hDef] at hEr
         split at hEr
@@ -2271,26 +2971,31 @@ mutual
                   have hGe : prog.defs.size ≤ id :=
                     Nat.le_of_not_lt (of_decide_eq_false h)
                   simp [Array.getElem?_eq_none hGe] at hDef
-              obtain ⟨_, hSize, hSpec⟩ := eraseProgram_defs_spec hErase
+              obtain ⟨_, paramMasks', hMasks', hSize, hSpec⟩ :=
+                eraseProgram_defs_spec hErase
+              have hMEq : paramMasks' = paramMasks :=
+                Except.ok.inj (hMasks'.symm.trans hMasks)
+              subst hMEq
               have hSpecId := hSpec id hIdSize
               have hDefEq : prog.defs[id]'hIdSize = d :=
                 Option.some.inj (by rw [← Array.getElem?_eq_getElem hIdSize,
                   hDef])
               simp only [hDefEq, hNotSpace0, Bool.false_eq_true, ↓reduceIte]
                 at hSpecId
-              obtain ⟨dMask, rBody, hMask, hBodyEr, hFuncEq⟩ := hSpecId
+              obtain ⟨dMask, rBody, _, hMask, hBodyEr, hFuncEq⟩ := hSpecId
               rw [hParamsNil] at hMask
               simp only [buildParamMask, buildParamMaskAux,
                 Except.ok.injEq] at hMask
               subst hMask
               simp only [hParamsNil, List.length_nil, wrapLams] at hBody
               obtain ⟨rv, hRel, hEvB, hStB⟩ :=
-                ceval_implies_runtime_eval hErase id .nil hBody hBodyEr
+                cevalN_implies_runtime_eval hErase hMasks id n' .nil hBody
+                  hBodyEr
               have hFuncLt : id < rProg.funcs.size := by omega
               refine ⟨rv, hRel, ?_, ?_⟩
-              · simp only [Fun.Runtime.evalExpr, hIdLt, hFuncLt, ↓reduceDIte,
-                  Bind.bind, Except.bind, Fun.Runtime.evalArgs, hFuncEq]
-                simpa using hEvB
+              · simp only [Fun.Runtime.evalExprFuel, hFuncLt, ↓reduceDIte,
+                  Fun.Runtime.evalArgsFuel, List.length_nil, hFuncEq]
+                simp [hEvB]
               · intro k
                 refine .step (.callEmpty hFuncLt (by simp [hFuncEq])) ?_
                 simpa [hFuncEq] using hStB k
@@ -2312,27 +3017,19 @@ mutual
         cases hDef : prog.defs[id]? with
         | none => simp [hDef] at hEr
         | some d =>
-          simp only [hDef] at hEr
-          split at hEr
-          · cases hEr
-          · rename_i hNotSpace0
+          cases hPm : paramMasks[id]? with
+          | none => simp [hDef, hPm] at hEr
+          | some defMask =>
+            simp only [hDef, hPm] at hEr
             split at hEr
-            · rename_i hIdLt
+            · cases hEr
+            · rename_i hNotSpace0
               split at hEr
-              · rename_i hArityEq
-                obtain ⟨rArgs, hArgsEr, hOk⟩ := except_bind_ok hEr
-                cases hOk
-                have hLenEq : sp.2.length = d.params.length :=
-                  eq_of_beq hArityEq
-                obtain ⟨headC, hHeadEv, hAppList⟩ :=
-                  ceval_collectAppSpine hCEval (.nil c)
-                simp only [collectAppSpine, hSp, hHead] at hHeadEv hAppList
-                cases hHeadEv with
-                | defRef hDef2 _ hWrap =>
-                  have hdEq := Option.some.inj (hDef.symm.trans hDef2)
-                  subst hdEq
-                  obtain ⟨cArgs, hCArgs, hDefBody⟩ :=
-                    ceval_wrapLams_apply hLenEq hWrap hAppList
+              · rename_i hIdLt
+                split at hEr
+                · rename_i hArityEq
+                  obtain ⟨rArgs, hArgsEr, hOk⟩ := except_bind_ok hEr
+                  cases hOk
                   have hIdSize : id < prog.defs.size := by
                     cases h : decide (id < prog.defs.size) with
                     | true => exact of_decide_eq_true h
@@ -2340,42 +3037,176 @@ mutual
                       have hGe : prog.defs.size ≤ id :=
                         Nat.le_of_not_lt (of_decide_eq_false h)
                       simp [Array.getElem?_eq_none hGe] at hDef
-                  obtain ⟨_, hSize, hSpec⟩ := eraseProgram_defs_spec hErase
+                  obtain ⟨_, paramMasks', hMasks', hSize, hSpec⟩ :=
+                    eraseProgram_defs_spec hErase
+                  have hMEq : paramMasks' = paramMasks :=
+                    Except.ok.inj (hMasks'.symm.trans hMasks)
+                  subst hMEq
                   have hSpecId := hSpec id hIdSize
                   have hDefEq : prog.defs[id]'hIdSize = d :=
                     Option.some.inj
                       (by rw [← Array.getElem?_eq_getElem hIdSize, hDef])
                   simp only [hDefEq, hNotSpace0, Bool.false_eq_true, ↓reduceIte]
                     at hSpecId
-                  obtain ⟨dMask, rBody, hMask, hBodyEr, hFuncEq⟩ := hSpecId
-                  obtain ⟨rVals, hCallEnv, hEvalArgs, hStepsArgs⟩ :=
-                    ceval_eraseCallArgs hErase bound hEnv .nil hCArgs hMask
-                      hArgsEr
-                  simp only [List.append_nil] at hCallEnv hDefBody
-                  obtain ⟨rv, hRel, hEvBody, hStBody⟩ :=
-                    ceval_implies_runtime_eval hErase id hCallEnv hDefBody
-                      hBodyEr
-                  have hFuncLt : id < rProg.funcs.size := by omega
-                  have hRValLen :
-                      rVals.length = (rProg.funcs[id]'hFuncLt).arity := by
-                    have hRev := hCallEnv.length_eq
-                    simp only [List.length_reverse] at hRev
-                    simpa [hFuncEq] using hRev
-                  refine ⟨rv, hRel, ?_, ?_⟩
-                  · have hEvArgs := evalArgs_of_listRel hEvalArgs
-                    unfold Fun.Runtime.evalExpr
-                    simp only [hIdLt, hFuncLt, ↓reduceDIte, Bind.bind,
-                      Except.bind, hEvArgs, hRValLen, beq_self_eq_true,
-                        ↓reduceIte]
-                    simpa [hFuncEq] using hEvBody
-                  · intro k
-                    refine (steps_call hFuncLt hRValLen hStepsArgs).trans ?_
-                    simpa [hFuncEq] using hStBody k
+                  obtain ⟨dMask, rBody, hGetMask, hMask, hBodyEr, hFuncEq⟩ :=
+                    hSpecId
+                  have hMaskEq : defMask = dMask :=
+                    Option.some.inj (hPm.symm.trans hGetMask)
+                  subst hMaskEq
+                  have hFwd : defMask.reverse =
+                      d.params.map (fun p => !isErased prog.caps p.mult p.ty) :=
+                    by simp [buildParamMask_ok_ceval hMask]
+                  have hLenEq : sp.2.length = d.params.length := by
+                    have h1 := eq_of_beq hArityEq
+                    rw [h1, hFwd, List.length_map]
+                  cases hCEval with
+                  | @app n' _ _ _ _ _ _ hFn hArg hBody =>
+                    obtain ⟨nHead, hLeHead, headC, hHeadEv, hAppList⟩ :=
+                      cevalN_collectAppSpine (m := n') (Nat.le_refl n') hFn
+                        (.cons hArg hBody (.nil _))
+                    simp only [hSp, hHead] at hHeadEv hAppList
+                    cases hHeadEv with
+                    | @defRef nWrap _ _ d2 _ hDef2 _ hWrap =>
+                      have hdEq := Option.some.inj (hDef.symm.trans hDef2)
+                      subst hdEq
+                      obtain ⟨cArgs, hCArgs, hDefBody⟩ :=
+                        cevalN_wrapLams_apply hLenEq (by omega) hWrap hAppList
+                      obtain ⟨rVals, hCallEnv, hEvalArgs, hStepsArgs⟩ :=
+                        cevalN_eraseArgsByMask hErase hMasks bound n'
+                          hEnv .nil hCArgs hMask hFwd hArgsEr
+                      simp only [List.append_nil] at hCallEnv hDefBody
+                      obtain ⟨rv, hRel, hEvBody, hStBody⟩ :=
+                        cevalN_implies_runtime_eval hErase hMasks id n'
+                          hCallEnv hDefBody hBodyEr
+                      have hFuncLt : id < rProg.funcs.size := by omega
+                      have hRValLen :
+                          rVals.length = (rProg.funcs[id]'hFuncLt).arity := by
+                        have hRev := hCallEnv.length_eq
+                        simp only [List.length_reverse] at hRev
+                        simpa [hFuncEq] using hRev
+                      have hEvArgs := evalArgsFuel_of_listRel
+                        (ListRel.mono (fun _ _ hE =>
+                          evalExprFuel_mono (Nat.le_succ n') hE) hEvalArgs)
+                      refine ⟨rv, hRel, ?_, ?_⟩
+                      · unfold Fun.Runtime.evalExprFuel
+                        simp only [hFuncLt, ↓reduceDIte, hEvArgs, hRValLen,
+                          beq_self_eq_true, ↓reduceIte]
+                        simpa [hFuncEq] using hEvBody
+                      · intro k
+                        refine (steps_call hFuncLt hRValLen hStepsArgs).trans ?_
+                        simpa [hFuncEq] using hStBody k
+                  | @appTrueIntro n' _ _ _ hFn =>
+                    obtain ⟨nHead, hLeHead, headC, hHeadEv, hAppList⟩ :=
+                      cevalN_collectAppSpine (m := n') (Nat.le_refl n') hFn
+                        (.trueIntro arg [])
+                    simp only [hSp, hHead] at hHeadEv hAppList
+                    cases hHeadEv with
+                    | @defRef nWrap _ _ d2 _ hDef2 _ hWrap =>
+                      have hdEq := Option.some.inj (hDef.symm.trans hDef2)
+                      subst hdEq
+                      obtain ⟨cArgs, hCArgs, hDefBody⟩ :=
+                        cevalN_wrapLams_apply hLenEq (by omega) hWrap hAppList
+                      obtain ⟨rVals, hCallEnv, hEvalArgs, hStepsArgs⟩ :=
+                        cevalN_eraseArgsByMask hErase hMasks bound n'
+                          hEnv .nil hCArgs hMask hFwd hArgsEr
+                      simp only [List.append_nil] at hCallEnv hDefBody
+                      obtain ⟨rv, hRel, hEvBody, hStBody⟩ :=
+                        cevalN_implies_runtime_eval hErase hMasks id n'
+                          hCallEnv hDefBody hBodyEr
+                      have hFuncLt : id < rProg.funcs.size := by omega
+                      have hRValLen :
+                          rVals.length = (rProg.funcs[id]'hFuncLt).arity := by
+                        have hRev := hCallEnv.length_eq
+                        simp only [List.length_reverse] at hRev
+                        simpa [hFuncEq] using hRev
+                      have hEvArgs := evalArgsFuel_of_listRel
+                        (ListRel.mono (fun _ _ hE =>
+                          evalExprFuel_mono (Nat.le_succ n') hE) hEvalArgs)
+                      refine ⟨rv, hRel, ?_, ?_⟩
+                      · unfold Fun.Runtime.evalExprFuel
+                        simp only [hFuncLt, ↓reduceDIte, hEvArgs, hRValLen,
+                          beq_self_eq_true, ↓reduceIte]
+                        simpa [hFuncEq] using hEvBody
+                      · intro k
+                        refine (steps_call hFuncLt hRValLen hStepsArgs).trans ?_
+                        simpa [hFuncEq] using hStBody k
+                · cases hEr
               · cases hEr
-            · cases hEr
       | _ =>
         rw [hHead] at hEr
         cases hEr
+    | .recCall defId args decProof =>
+      subst hT
+      cases hCEval with
+      | @recCall n' _ _ _ _ d cArgs _ hDef hPure hLenArgs hCArgs hBody =>
+        unfold eraseExpr at hEr
+        dsimp only at hEr
+        split at hEr
+        · cases hEr
+        · rw [hDef] at hEr
+          cases hPm : paramMasks[defId]? with
+          | none => simp [hPm] at hEr
+          | some defMask =>
+            rw [hPm] at hEr
+            dsimp only at hEr
+            split at hEr
+            · cases hEr
+            · rename_i hNotSpace0
+              split at hEr
+              · rename_i hArityEq
+                obtain ⟨rArgs, hArgsEr, hOk⟩ := except_bind_ok hEr
+                cases hOk
+                have hIdSize : defId < prog.defs.size := by
+                  cases h : decide (defId < prog.defs.size) with
+                  | true => exact of_decide_eq_true h
+                  | false =>
+                    have hGe : prog.defs.size ≤ defId :=
+                      Nat.le_of_not_lt (of_decide_eq_false h)
+                    simp [Array.getElem?_eq_none hGe] at hDef
+                obtain ⟨_, paramMasks', hMasks', hSize, hSpec⟩ :=
+                  eraseProgram_defs_spec hErase
+                have hMEq : paramMasks' = paramMasks :=
+                  Except.ok.inj (hMasks'.symm.trans hMasks)
+                subst hMEq
+                have hSpecId := hSpec defId hIdSize
+                have hDefEq : prog.defs[defId]'hIdSize = d :=
+                  Option.some.inj
+                    (by rw [← Array.getElem?_eq_getElem hIdSize, hDef])
+                simp only [hDefEq, hNotSpace0, Bool.false_eq_true, ↓reduceIte]
+                  at hSpecId
+                obtain ⟨dMask, rBody, hGetMask, hMask, hBodyEr, hFuncEq⟩ :=
+                  hSpecId
+                have hMaskEq : defMask = dMask :=
+                  Option.some.inj (hPm.symm.trans hGetMask)
+                subst hMaskEq
+                have hFwd : defMask.reverse =
+                    d.params.map (fun p => !isErased prog.caps p.mult p.ty) :=
+                  by simp [buildParamMask_ok_ceval hMask]
+                obtain ⟨rVals, hCallEnv, hEvalArgs, hStepsArgs⟩ :=
+                  cevalN_eraseArgsByMask hErase hMasks bound n' hEnv .nil
+                    hCArgs hMask hFwd hArgsEr
+                simp only [List.append_nil] at hCallEnv
+                obtain ⟨rv, hRel, hEvBody, hStBody⟩ :=
+                  cevalN_implies_runtime_eval hErase hMasks defId n' hCallEnv
+                    hBody hBodyEr
+                have hFuncLt : defId < rProg.funcs.size := by omega
+                have hRValLen :
+                    rVals.length = (rProg.funcs[defId]'hFuncLt).arity := by
+                  have hRev := hCallEnv.length_eq
+                  simp only [List.length_reverse] at hRev
+                  simpa [hFuncEq] using hRev
+                have hEvArgs := evalArgsFuel_of_listRel
+                  (ListRel.mono (fun _ _ hE =>
+                    evalExprFuel_mono (Nat.le_succ n') hE) hEvalArgs)
+                refine ⟨rv, hRel, ?_, ?_⟩
+                · unfold Fun.Runtime.evalExprFuel
+                  simp only [hFuncLt, ↓reduceDIte, hEvArgs, hRValLen,
+                    beq_self_eq_true, ↓reduceIte]
+                  simpa [hFuncEq] using hEvBody
+                · intro k
+                  refine (steps_call hFuncLt hRValLen hStepsArgs).trans ?_
+                  simpa [hFuncEq] using hStBody k
+              · cases hEr
     | .neverRec _ _ | .trapAbort _ _ | .falseElim _ =>
       subst hT; cases hCEval
     | .space _ | .cap | .intTy _ | .unitTy | .boolTy | .neverTy | .capRef _
@@ -2385,7 +3216,7 @@ mutual
     | .intEqSubst _ _ _ _ _ _ | .isTrue _
     | .trueIntro =>
       subst hT; unfold eraseExpr at hEr; cases hEr
-  termination_by (bound, 2 * termSize t)
+  termination_by (n, 2 * termSize t)
   decreasing_by
     all_goals
       first
@@ -2393,15 +3224,17 @@ mutual
       | (right; simp only [termSize]; omega)
       | (right; omega)
 
-  public theorem ceval_eraseTupleElems {prog : CProgram} {rProg : RProgram}
-      (hErase : eraseProgram prog = .ok rProg)
-      (bound : Nat) {mask : List Bool} {cEnv : List CVal} {rEnv : List Value}
-      {es : List Term} {cs : List CVal} {rExpr : RExpr}
+  private theorem cevalN_eraseTupleElems {prog : CProgram}
+      {rProg : RProgram} (hErase : eraseProgram prog = .ok rProg)
+      {paramMasks : Array (List Bool)}
+      (hMasks : buildParamMasks prog = .ok paramMasks)
+      (bound n : Nat) {mask : List Bool} {cEnv : List CVal}
+      {rEnv : List Value} {es : List Term} {cs : List CVal} {rExpr : RExpr}
       (hEnv : EnvRtRel mask cEnv rEnv)
-      (hCEs : CEvalList prog cEnv es cs)
-      (hEr : eraseTupleElems prog bound mask es = .ok rExpr) :
+      (hCEs : CEvalListN prog n cEnv es cs)
+      (hEr : eraseTupleElems prog bound paramMasks mask es = .ok rExpr) :
       ∃ rv, CValRtRel (.tupleLit cs) rv ∧
-        Fun.Runtime.evalExpr rProg bound rEnv rExpr = .ok rv ∧
+        Fun.Runtime.evalExprFuel n rProg rEnv rExpr = some (.ok rv) ∧
         ∀ k, Steps rProg (.eval rEnv rExpr k) (.ret rv k) := by
     match es with
     | [a, b] =>
@@ -2415,11 +3248,11 @@ mutual
           obtain ⟨rb, hBEr, hOk⟩ := except_bind_ok h1
           cases hOk
           obtain ⟨rva, hRelA, hEvA, hStA⟩ :=
-            ceval_implies_runtime_eval hErase bound hEnv hA hAEr
+            cevalN_implies_runtime_eval hErase hMasks bound n hEnv hA hAEr
           obtain ⟨rvb, hRelB, hEvB, hStB⟩ :=
-            ceval_implies_runtime_eval hErase bound hEnv hB hBEr
+            cevalN_implies_runtime_eval hErase hMasks bound n hEnv hB hBEr
           refine ⟨.pair rva rvb, .tupleTwo hRelA hRelB,
-            by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind, hEvA, hEvB],
+            by simp [Fun.Runtime.evalExprFuel, hEvA, hEvB],
             fun k => .step .pair ((hStA _).trans (.step .retPairLeft
               ((hStB _).trans (Steps.single .retPairRight))))⟩
     | a :: b :: c :: rest =>
@@ -2431,49 +3264,54 @@ mutual
         obtain ⟨rRest, hRestEr, hOk⟩ := except_bind_ok h1
         cases hOk
         obtain ⟨rva, hRelA, hEvA, hStA⟩ :=
-          ceval_implies_runtime_eval hErase bound hEnv hA hAEr
+          cevalN_implies_runtime_eval hErase hMasks bound n hEnv hA hAEr
         obtain ⟨rvRest, hRelRest, hEvRest, hStRest⟩ :=
-          ceval_eraseTupleElems hErase bound hEnv hRest hRestEr
+          cevalN_eraseTupleElems hErase hMasks bound n hEnv hRest hRestEr
         cases hRest with
         | cons hB hRest2 =>
           cases hRest2 with
           | cons hC hRest3 =>
             refine ⟨.pair rva rvRest, .tupleCons hRelA hRelRest,
-              by simp [Fun.Runtime.evalExpr, Bind.bind, Except.bind,
-                hEvA, hEvRest],
+              by simp [Fun.Runtime.evalExprFuel, hEvA, hEvRest],
               fun k => .step .pair ((hStA _).trans (.step .retPairLeft
                 ((hStRest _).trans (Steps.single .retPairRight))))⟩
     | [] | [_] =>
       unfold eraseTupleElems at hEr; cases hEr
-  termination_by (bound, 2 * termListSize es + 1)
+  termination_by (n, 2 * termListSize es + 1)
   decreasing_by
     all_goals
-      (try simp only [termListSize] at *)
+      (try simp only [termListSize])
       right; omega
 
-  public theorem ceval_eraseCallArgs {prog : CProgram} {rProg : RProgram}
-      (hErase : eraseProgram prog = .ok rProg)
-      (bound : Nat) {mask maskAcc fullMask : List Bool}
+  private theorem cevalN_eraseArgsByMask {prog : CProgram}
+      {rProg : RProgram} (hErase : eraseProgram prog = .ok rProg)
+      {paramMasks : Array (List Bool)}
+      (hMasks : buildParamMasks prog = .ok paramMasks)
+      (bound n : Nat) {mask maskAcc fullMask fwdMask : List Bool}
       {cEnv cAcc : List CVal} {rEnv rAcc : List Value}
       {params : List CParam} {args : List Term} {cArgs : List CVal}
       {rArgs : List RExpr}
       (hEnv : EnvRtRel mask cEnv rEnv)
       (hAcc : EnvRtRel maskAcc cAcc rAcc)
-      (hCArgs : CEvalList prog cEnv args cArgs)
+      (hCArgs : CEvalListN prog n cEnv args cArgs)
       (hMask : buildParamMaskAux prog.caps params maskAcc = .ok fullMask)
-      (hEr : eraseCallArgs prog bound mask params args = .ok rArgs) :
+      (hFwd : fwdMask =
+        params.map (fun p => !isErased prog.caps p.mult p.ty))
+      (hEr : eraseArgsByMask prog bound paramMasks mask fwdMask args =
+        .ok rArgs) :
       ∃ rVals : List Value,
         EnvRtRel fullMask (cArgs.reverse ++ cAcc) (rVals.reverse ++ rAcc) ∧
         ListRel (fun e rv =>
-          Fun.Runtime.evalExpr rProg bound rEnv e = .ok rv) rArgs rVals ∧
+          Fun.Runtime.evalExprFuel n rProg rEnv e = some (.ok rv)) rArgs
+            rVals ∧
         ListRel (fun e rv =>
           ∀ k, Steps rProg (.eval rEnv e k) (.ret rv k)) rArgs rVals := by
     match params, args with
     | [], [] =>
       cases hCArgs
       simp only [buildParamMaskAux, Except.ok.injEq] at hMask
-      subst hMask
-      simp only [eraseCallArgs, Except.ok.injEq] at hEr
+      subst hMask; subst hFwd
+      simp only [List.map_nil, eraseArgsByMask, Except.ok.injEq] at hEr
       subst hEr
       exact ⟨[], by simpa using hAcc, .nil, .nil⟩
     | p :: ps, a :: as =>
@@ -2482,57 +3320,71 @@ mutual
       | cons hA hRest =>
         unfold buildParamMaskAux at hMask
         obtain ⟨er1, hChk1, hMaskRest⟩ := except_bind_ok hMask
-        unfold eraseCallArgs at hEr
-        obtain ⟨er2, hChk2, hErRest⟩ := except_bind_ok hEr
-        have hErEq : er1 = er2 := Except.ok.inj (hChk1.symm.trans hChk2)
-        subst hErEq
-        cases er1 with
+        have hEr1 : er1 = isErased prog.caps p.mult p.ty := by
+          cases hTy : p.ty with
+          | capRef id =>
+            simp only [checkErased, hTy] at hChk1
+            cases hCap : prog.caps[id]? <;> simp [hCap] at hChk1
+            exact hChk1.symm
+          | _ =>
+            simp only [checkErased, hTy, Except.ok.injEq] at hChk1
+            exact hChk1.symm
+        subst hFwd
+        cases hErVal : isErased prog.caps p.mult p.ty with
         | true =>
-          simp only [↓reduceIte] at hErRest
+          rw [hErVal] at hEr1; subst hEr1
+          simp only [List.map_cons, hErVal, Bool.not_true, eraseArgsByMask,
+            Bool.false_eq_true, ↓reduceIte] at hEr
           simp only [Bool.not_true] at hMaskRest
           obtain ⟨rVals, hEnvOut, hEvs, hSts⟩ :=
-            ceval_eraseCallArgs hErase bound hEnv (.skip hAcc)
-              hRest hMaskRest hErRest
+            cevalN_eraseArgsByMask hErase hMasks bound n hEnv (.skip hAcc)
+              hRest hMaskRest rfl hEr
           exact ⟨rVals, by simpa [List.reverse_cons,
             List.append_assoc] using hEnvOut,
             hEvs, hSts⟩
         | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte] at hErRest
+          rw [hErVal] at hEr1; subst hEr1
+          simp only [List.map_cons, hErVal, Bool.not_false, eraseArgsByMask,
+            ↓reduceIte] at hEr
           simp only [Bool.not_false] at hMaskRest
-          obtain ⟨ra, hAEr, hRest1⟩ := except_bind_ok hErRest
+          obtain ⟨ra, hAEr, hRest1⟩ := except_bind_ok hEr
           obtain ⟨rRest, hRestEr, hOk⟩ := except_bind_ok hRest1
           cases hOk
           obtain ⟨rv, hRel, hEvA, hStA⟩ :=
-            ceval_implies_runtime_eval hErase bound hEnv hA hAEr
+            cevalN_implies_runtime_eval hErase hMasks bound n hEnv hA hAEr
           obtain ⟨rVals, hEnvOut, hEvs, hSts⟩ :=
-            ceval_eraseCallArgs hErase bound hEnv (.keep hRel hAcc)
-              hRest hMaskRest hRestEr
+            cevalN_eraseArgsByMask hErase hMasks bound n hEnv (.keep hRel hAcc)
+              hRest hMaskRest rfl hRestEr
           exact ⟨rv :: rVals,
             by simpa [List.reverse_cons, List.append_assoc] using hEnvOut,
             .cons hEvA hEvs, .cons hStA hSts⟩
     | [], _ :: _ | _ :: _, [] =>
-      unfold eraseCallArgs at hEr; cases hEr
-  termination_by (bound, 2 * termListSize args + 1)
+      subst hFwd
+      simp [eraseArgsByMask] at hEr
+  termination_by (n, 2 * termListSize args + 1)
   decreasing_by
     all_goals
-      (try simp only [termListSize] at *)
+      (try simp only [termListSize])
       right; omega
 end
 
 /-- Closed `CEval` on a zero-parameter `main` body implies runtime evaluation
-    succeeds without trapping in both `Fun.Runtime.eval` and CEK `Steps`. -/
+    succeeds without trapping in both `Fun.Runtime.evalFuel` and CEK `Steps`. -/
 public theorem ceval_main_trap_freedom {prog : CProgram} {rProg : RProgram}
     {mainDef : CDef} {c : CVal}
     (hErase : eraseProgram prog = .ok rProg)
     (hMainDef : prog.defs[prog.mainId]? = some mainDef)
     (hMainParams : mainDef.params = [])
     (hCEval : CEval prog [] mainDef.body c) :
-    (∃ v, Fun.Runtime.eval rProg = .ok v) ∧
+    (∃ v, Steps rProg (initState rProg (eraseProgram_main_lt hErase))
+      (finalState (.ok v))) ∧
+      (∃ n v, Fun.Runtime.evalFuel n rProg = some (.ok v)) ∧
       (∀ t : Trap,
         ¬ Steps rProg (initState rProg (eraseProgram_main_lt hErase))
           (finalState (.error t))) := by
   have hMainLt := eraseProgram_main_lt hErase
-  obtain ⟨hMainId, hSize, hSpec⟩ := eraseProgram_defs_spec hErase
+  obtain ⟨hMainId, paramMasks, hMasks, hSize, hSpec⟩ :=
+    eraseProgram_defs_spec hErase
   have hMainDefLt : prog.mainId < prog.defs.size := by omega
   have hSpecMain := hSpec prog.mainId hMainDefLt
   have hDefEq : prog.defs[prog.mainId]'hMainDefLt = mainDef :=
@@ -2541,41 +3393,42 @@ public theorem ceval_main_trap_freedom {prog : CProgram} {rProg : RProgram}
   cases hRet0 : mainDef.retTy == .space 0 with
   | true =>
     simp only [hRet0, ↓reduceIte] at hSpecMain
-    have hEvalOk : Fun.Runtime.eval rProg = .ok .unit := by
-      unfold Fun.Runtime.eval
-      simp only [hMainLt, ↓reduceDIte]
+    have hEvalOk : Fun.Runtime.evalFuel 0 rProg = some (.ok .unit) := by
+      unfold Fun.Runtime.evalFuel
+      rw [Array.getElem?_eq_getElem hMainLt]
       have hBodyEq : (rProg.funcs[rProg.mainId]'hMainLt).body = .unit := by
         simp [hMainId, hSpecMain]
-      rw [hBodyEq]
-      simp [Fun.Runtime.evalExpr]
+      simp [hBodyEq, Fun.Runtime.evalExprFuel]
     have hStepsOk :
         Steps rProg (initState rProg hMainLt) (finalState (.ok .unit)) := by
       have hBodyEq : (rProg.funcs[rProg.mainId]'hMainLt).body = .unit := by
         simp [hMainId, hSpecMain]
       simpa [initState, finalState, hBodyEq] using Steps.single .unit
-    refine ⟨⟨.unit, hEvalOk⟩, fun t hTrap => ?_⟩
+    refine ⟨⟨.unit, hStepsOk⟩, ⟨0, .unit, hEvalOk⟩, fun t hTrap => ?_⟩
     cases steps_deterministic_final hStepsOk hTrap
   | false =>
     simp only [hRet0, Bool.false_eq_true, ↓reduceIte] at hSpecMain
-    obtain ⟨mainMask, rBody, hMask, hBodyEr, hFuncEq⟩ := hSpecMain
+    obtain ⟨mainMask, rBody, _, hMask, hBodyEr, hFuncEq⟩ := hSpecMain
     rw [hMainParams] at hMask
     simp only [buildParamMask, buildParamMaskAux, Except.ok.injEq] at hMask
     subst hMask
+    obtain ⟨n, hCEvalN⟩ := ceval_to_cevalN_aux hCEval
     obtain ⟨rv, _, hEv, hSt⟩ :=
-      ceval_implies_runtime_eval hErase prog.mainId .nil hCEval hBodyEr
-    have hEvalOk : Fun.Runtime.eval rProg = .ok rv := by
-      unfold Fun.Runtime.eval
-      simp only [hMainLt, ↓reduceDIte]
+      cevalN_implies_runtime_eval hErase hMasks prog.mainId n .nil hCEvalN
+        hBodyEr
+    have hEvalOk : Fun.Runtime.evalFuel n rProg = some (.ok rv) := by
+      unfold Fun.Runtime.evalFuel
+      rw [Array.getElem?_eq_getElem hMainLt]
       have hBodyEq : (rProg.funcs[rProg.mainId]'hMainLt).body = rBody := by
         simp [hMainId, hFuncEq]
-      rw [hBodyEq, hMainId]
+      simp only [hBodyEq]
       exact hEv
     have hStepsOk :
         Steps rProg (initState rProg hMainLt) (finalState (.ok rv)) := by
       have hBodyEq : (rProg.funcs[rProg.mainId]'hMainLt).body = rBody := by
         simp [hMainId, hFuncEq]
       simpa [initState, finalState, hBodyEq] using hSt []
-    refine ⟨⟨rv, hEvalOk⟩, fun t hTrap => ?_⟩
+    refine ⟨⟨rv, hStepsOk⟩, ⟨n, rv, hEvalOk⟩, fun t hTrap => ?_⟩
     cases steps_deterministic_final hStepsOk hTrap
 
 /-! ## NbE `eval` Agreement with `CEval` -/
@@ -3073,6 +3926,118 @@ public theorem lowerVal_sound_cval {prog : CProgram} {γ : Nat → CVal}
     subst hLow
     exact .neu (.lower hN)
 
+private theorem cevalList_length {prog : CProgram} :
+    ∀ {env : List CVal} {es : List Term} {cs : List CVal},
+      CEvalList prog env es cs → cs.length = es.length
+  | _, _, _, .nil => rfl
+  | _, _, _, .cons _ hRest => by simp [cevalList_length hRest]
+
+private theorem applyArgVals_wrapLams_sound_cval {fuel : Nat}
+    {prog : CProgram} {γ : Nat → CVal} :
+    ∀ {n : Neutral} {remArgs : List Val} {remCArgs accCEnv : List CVal}
+      {body : Term} {vOut : Val} {cOut cFn : CVal},
+      (match remCArgs with
+        | [] => cFn = cOut
+        | _ :: rest => cFn = .lam ⟨accCEnv, wrapLams rest.length body⟩) →
+      EvalNeu prog γ n cFn →
+      EvalValList prog γ remArgs remCArgs →
+      CEval prog (remCArgs.reverse ++ accCEnv) body cOut →
+      applyArgVals fuel prog (.neu n) remArgs = .ok vOut →
+      EvalVal prog γ vOut cOut
+  | n, [], _, accCEnv, body, vOut, cOut, cFn, hCFn, hNeu, .nil, hBody,
+      hApp => by
+    simp only at hCFn
+    subst hCFn
+    unfold applyArgVals at hApp
+    simp only [Except.ok.injEq] at hApp
+    subst hApp
+    exact .neu hNeu
+  | n, a :: as, remCArgs, accCEnv, body, vOut, cOut, cFn, hCFn, hNeu, hArgs,
+      hBody, hApp => by
+    cases hArgs with
+    | @cons _ _ ca cas ha hRest =>
+      simp only at hCFn
+      subst hCFn
+      unfold applyArgVals at hApp
+      have hStep :
+          applyVal fuel prog (.neu n) a =
+            .ok (.neu (.app (stripUnrefineNeu n) a)) := by
+        unfold applyVal
+        simp [unrefineForConv]
+      rw [hStep] at hApp
+      change applyArgVals fuel prog
+        (.neu (.app (stripUnrefineNeu n) a)) as = .ok vOut at hApp
+      have hNeu' :
+          EvalNeu prog γ (stripUnrefineNeu n)
+            (.lam ⟨accCEnv, wrapLams cas.length body⟩) :=
+        evalNeu_stripUnrefineNeu hNeu
+      have hBody' :
+          CEval prog (cas.reverse ++ (ca :: accCEnv)) body cOut := by
+        simpa [List.reverse_cons, List.append_assoc] using hBody
+      cases cas with
+      | nil =>
+        simp only [List.reverse_nil, List.nil_append] at hBody' ⊢
+        have hAppNeu : EvalNeu prog γ (.app (stripUnrefineNeu n) a) cOut :=
+          .app hNeu' ha hBody'
+        exact applyArgVals_wrapLams_sound_cval rfl hAppNeu hRest hBody' hApp
+      | cons cb cas' =>
+        have hLam :
+            CEval prog (ca :: accCEnv)
+              (wrapLams ((cb :: cas').length) body)
+              (.lam ⟨ca :: accCEnv, wrapLams cas'.length body⟩) := by
+          simpa [wrapLams] using
+            CEval.lam (prog := prog) (ca :: accCEnv)
+              (wrapLams cas'.length body)
+        have hAppNeu :
+            EvalNeu prog γ (.app (stripUnrefineNeu n) a)
+              (.lam ⟨ca :: accCEnv, wrapLams cas'.length body⟩) :=
+          .app hNeu' ha hLam
+        exact applyArgVals_wrapLams_sound_cval rfl hAppNeu hRest hBody' hApp
+
+private theorem applyArgVals_recCall_sound_cval {fuel : Nat}
+    {prog : CProgram} {γ : Nat → CVal} {defId : Nat}
+    {d : CDef} {args : List Term} {argVals : List Val}
+    {cEnv cArgs : List CVal} {vOut : Val} {cOut : CVal}
+    (hDef : prog.defs[defId]? = some d)
+    (hPure : d.piKind = .pure)
+    (hLen : args.length = d.params.length)
+    (hCArgs : CEvalList prog cEnv args cArgs)
+    (hArgVals : EvalValList prog γ argVals cArgs)
+    (hBody : CEval prog cArgs.reverse d.body cOut)
+    (hApp :
+      applyArgVals fuel prog (.neu (.defRef defId)) argVals = .ok vOut) :
+    EvalVal prog γ vOut cOut := by
+  have hLenC : cArgs.length = d.params.length :=
+    (cevalList_length hCArgs).trans hLen
+  have hBody' : CEval prog (cArgs.reverse ++ []) d.body cOut := by
+    simpa using hBody
+  cases hCA : cArgs with
+  | nil =>
+    rw [hCA] at hLenC hBody hBody' hArgVals
+    simp only [List.length_nil] at hLenC
+    have hWrap : CEval prog [] (wrapLams d.params.length d.body) cOut := by
+      rw [← hLenC]
+      simpa [wrapLams] using hBody
+    have hNeu : EvalNeu prog γ (.defRef defId) cOut :=
+      .defRef hDef hPure hWrap
+    exact applyArgVals_wrapLams_sound_cval
+      (remCArgs := []) (accCEnv := []) rfl hNeu hArgVals hBody' hApp
+  | cons ca cas =>
+    rw [hCA] at hLenC hBody' hArgVals
+    have hWrap :
+        CEval prog [] (wrapLams d.params.length d.body)
+          (.lam ⟨[], wrapLams cas.length d.body⟩) := by
+      rw [← hLenC]
+      simpa [wrapLams] using
+        CEval.lam (prog := prog) ([] : List CVal) (wrapLams cas.length d.body)
+    have hNeu :
+        EvalNeu prog γ (.defRef defId)
+          (.lam ⟨[], wrapLams cas.length d.body⟩) :=
+      .defRef hDef hPure hWrap
+    exact applyArgVals_wrapLams_sound_cval
+      (remCArgs := ca :: cas) (accCEnv := []) rfl hNeu hArgVals hBody' hApp
+
+set_option maxHeartbeats 400000 in
 mutual
   /-- NbE `eval` agrees with closed big-step `CEval` under `EvalVal`. -/
   public theorem eval_sound_cval {fuel : Nat} {prog : CProgram}
@@ -3424,6 +4389,12 @@ mutual
         obtain ⟨cV, hCEv, hOk⟩ := except_bind_ok hEval
         cases hOk
         exact .isTrue (eval_sound_cval hCEv hEnv hC)
+      | recCall hDef hPure hLen hCArgs hBody =>
+        unfold Fun.Core.eval at hEval
+        obtain ⟨argVals, hArgsEv, hApp⟩ := except_bind_ok hEval
+        have hArgVals := evalList_sound_cval hArgsEv hEnv hCArgs
+        exact applyArgVals_recCall_sound_cval
+          hDef hPure hLen hCArgs hArgVals hBody hApp
   termination_by (fuel, (0 : Nat))
 
   public theorem evalList_sound_cval {fuel : Nat} {prog : CProgram}

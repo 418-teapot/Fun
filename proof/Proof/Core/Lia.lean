@@ -815,6 +815,10 @@ private theorem unpackCond_sound {fuel : Nat} {prog : CProgram}
       cases n with
       | primBin op ty' l r =>
         cases hNp with
+        | recApp _ hEq _ _ _ _ _ _ _ _ _ _ =>
+          exfalso
+          exact foldl_app_head_ne hEq (fun _ _ h => by cases h)
+            (fun h => by cases h)
         | @primBinCmp _ _ _ _ lv rv bOut _ _ _ _ hOp hL hBl hR hBr =>
           dsimp only at hUn
           split at hUn <;> rename_i hCondOp
@@ -847,6 +851,10 @@ private theorem unpackCond_sound {fuel : Nat} {prog : CProgram}
               simp only [Except.ok.injEq] at hOk
               subst hOk
               cases hNp with
+              | recApp _ hEq _ _ _ _ _ _ _ _ _ _ =>
+                exfalso
+                exact foldl_app_head_ne hEq (fun _ _ h => by cases h)
+                  (fun h => by cases h)
               | @boolRecTrue _ _ _ _ _ _ _ stEnv _ M _ _ sv _ _ _
                   hM hS hBs hTEnv hT =>
                 have hSEv := evalNeuSem_to_valSem_bool hS hBs
@@ -889,6 +897,10 @@ private theorem unpackCond_sound {fuel : Nat} {prog : CProgram}
                       ∀ a ∈ atoms, LiaAtomHolds prog Δ lvl ρ ty a true := by
                     intro hNeg
                     cases hNp with
+                    | recApp _ hEq _ _ _ _ _ _ _ _ _ _ =>
+                      exfalso
+                      exact foldl_app_head_ne hEq (fun _ _ h => by cases h)
+                        (fun h => by cases h)
                     | boolRecTrue _ _ _ _ _ hT =>
                       cases seval_boolLit_cval_eq hT
                     | boolRecFalse _ _ hS hBs _ _ =>
@@ -1022,6 +1034,10 @@ private theorem normalizeGoal_sound {fuel : Nat} {prog : CProgram}
       cases n with
       | primBin op ty' l r =>
         cases hNp with
+        | recApp _ hEq _ _ _ _ _ _ _ _ _ _ =>
+          exfalso
+          exact foldl_app_head_ne hEq (fun _ _ h => by cases h)
+            (fun h => by cases h)
         | @primBinCmp _ _ _ _ lv rv bOut _ _ _ _ hOp hL hBl hR hBr =>
           dsimp only at hNorm
           split at hNorm <;> rename_i hCondOp
@@ -1055,6 +1071,10 @@ private theorem normalizeGoal_sound {fuel : Nat} {prog : CProgram}
                       LiaAtomHolds prog Δ lvl ρ ty goalAtom false := by
                     intro hNeg
                     cases hNp with
+                    | recApp _ hEq _ _ _ _ _ _ _ _ _ _ =>
+                      exfalso
+                      exact foldl_app_head_ne hEq (fun _ _ h => by cases h)
+                        (fun h => by cases h)
                     | boolRecTrue _ _ hS hBs _ _ =>
                       exact ih hNeg (evalNeuSem_boolNotVal hS hBs)
                     | boolRecFalse _ _ _ _ _ hE =>
@@ -1305,6 +1325,10 @@ private theorem registerAtom_sound {fuel : Nat} {prog : CProgram}
             rcases hCond with ⟨hTyEq, hOpKind⟩
             subst ty'
             cases hNp with
+            | recApp _ hEq _ _ _ _ _ _ _ _ _ _ =>
+              exfalso
+              exact foldl_app_head_ne hEq (fun _ _ h => by cases h)
+                (fun h => by cases h)
             | @primBinInt _ _ _ _ lv rv _ _ _ _ _ hOp hL hBl hR hBr =>
               obtain ⟨⟨aRef, st1⟩, hRegA, hTail1⟩ := except_bind_ok hTail
               obtain ⟨⟨bRef, st2⟩, hRegB, hTail2⟩ := except_bind_ok hTail1

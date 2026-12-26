@@ -258,6 +258,14 @@ mutual
     | _ => .error .notAFunction
   termination_by (fuel, (1 : Nat))
 
+  @[expose] public def applyArgVals (fuel : Nat) (prog : CProgram)
+      (fn : Val) : List Val -> Except CoreError Val
+    | [] => .ok fn
+    | a :: rest => do
+      let fn' <- applyVal fuel prog fn a
+      applyArgVals fuel prog fn' rest
+  termination_by args => (fuel, args.length + 2)
+
   @[expose] public def evalList (fuel : Nat) (prog : CProgram)
       (env : List Val) : List Term -> Except CoreError (List Val)
     | [] => .ok []
@@ -456,6 +464,9 @@ mutual
           else
             .ok (.neu (.divUnchecked op ty lv' rv' nzv novv))
         | _, _ => .ok (.neu (.divUnchecked op ty lv' rv' nzv novv))
+      | .recCall defId args _ => do
+        let argVals <- evalList fuel prog env args
+        applyArgVals fuel prog (.neu (.defRef defId)) argVals
   termination_by (fuel, (0 : Nat))
 end
 
