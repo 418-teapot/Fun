@@ -1473,6 +1473,21 @@ private def testLia : IO Bool := do
     (evalQuote emptyProg [] 0
       (.liaProof .u8 .trueIntro (.isTrue (.boolLit true)) (.farkas [])))
     (.ok .trueIntro))
+
+  let aVal := Val.neu (.var 0)
+  let bVal := Val.neu (.var 1)
+  let uRem := Val.neu (.divUnchecked .rem .u64 aVal bVal .trueIntro .trueIntro)
+  let uRemGoal := Val.isTrue (.neu (.primBin .lt .u64 uRem bVal))
+  ok := ok && (<- assertEq "liaCheck accepts unsigned a % b < b"
+    (liaCheck defaultFuel emptyProg [.intTy .u64, .intTy .u64] .u64
+      .propTrue uRemGoal (.farkas [(4, 1), (5, 1)]))
+    (.ok true))
+  let sRem := Val.neu (.divUnchecked .rem .s64 aVal bVal .trueIntro .trueIntro)
+  let sRemGoal := Val.isTrue (.neu (.primBin .lt .s64 sRem bVal))
+  ok := ok && (<- assertEq "liaCheck rejects signed a % b < b"
+    (liaCheck defaultFuel emptyProg [.intTy .s64, .intTy .s64] .s64
+      .propTrue sRemGoal (.farkas [(4, 1), (5, 1)]))
+    (.ok false))
   return ok
 
 private def testIntEqSubst : IO Bool := do

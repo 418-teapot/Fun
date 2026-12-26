@@ -1,7 +1,7 @@
 // RUN: %fun %s | %FileCheck --match-full-lines %s
 
 // CHECK-NOT: {{.}}
-// CHECK: Value.u64 155
+// CHECK: Value.u64 162
 // CHECK-NOT: {{.}}
 
 fun div_pos(a: u64, x: u64, where x > 0) -> u64 {
@@ -164,6 +164,18 @@ fun call_div_gt_lia(x: u64, where x > 0, where 10 / x > 1) -> u64 {
   need_div_gt(x)
 }
 
+fun rem_bound(a: u64, b: u64, where b > 0) -> (r: u64, where r < b) {
+  a % b
+}
+
+fun rem_const_plus_one(a: u64) -> (r: u64, where r <= 5) {
+  (a % 5) + 1
+}
+
+fun rem_compound(a: u64, b: u64, where b < 100) -> (r: u64, where r <= b) {
+  a % (b + 1)
+}
+
 fun main() -> u64 {
   let r1: u64 = div_pos(10, 2);
   let r2: u64 = trans_lt(1, 2, 5);
@@ -181,6 +193,10 @@ fun main() -> u64 {
   let r14: u64 = use_if_and_prop_and(4, 5);
   let r15: u64 = proj_lia_clause((5, 1));
   let r16: u64 = call_div_gt_lia(5);
+  let r17: u64 = wrapping_add(
+    wrapping_add(rem_bound(17, 5).0, rem_const_plus_one(17).0),
+    rem_compound(17, 4).0,
+  );
   let s1: s64 = add_sub_s64_bounds(10, -5);
   let s2: s64 = ne_split_s64(3);
   let s3: s64 = signed_div_pos(20, 4);
@@ -193,7 +209,7 @@ fun main() -> u64 {
   let u_sum3: u64 = wrapping_add(wrapping_add(r9, r10), wrapping_add(r11, r12));
   let u_sum4: u64 = wrapping_add(
     wrapping_add(r13, r14),
-    wrapping_add(wrapping_add(r15, r16), chk),
+    wrapping_add(wrapping_add(r15, r16), wrapping_add(r17, chk)),
   );
   wrapping_add(wrapping_add(u_sum1, u_sum2), wrapping_add(u_sum3, u_sum4))
 }

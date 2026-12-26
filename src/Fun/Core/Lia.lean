@@ -29,6 +29,11 @@ public structure WrapCand where
   rhs     : AtomRef
   deriving Repr, DecidableEq
 
+public structure RemCand where
+  resAtom : Nat
+  rhs     : AtomRef
+  deriving Repr, DecidableEq
+
 public structure LiaProblem where
   ty     : IntType
   atoms  : List Val
@@ -50,6 +55,7 @@ public inductive EncodedAtom where
 public structure RegState where
   atoms : List Val
   wraps : List WrapCand
+  rems  : List RemCand
   deriving Repr
 
 @[expose] public def isCmpOp : CoreBinOp -> Bool
@@ -171,8 +177,26 @@ termination_by fuel
               let st3 : RegState := {
                 atoms := st2.atoms ++ [v']
                 wraps := st2.wraps ++ [cand]
+                rems := st2.rems
               }
               .ok (.atom ix, st3)
+          else
+            let ix := st.atoms.length
+            .ok (.atom ix, { st with atoms := st.atoms ++ [v'] })
+        | .neu (.divUnchecked .rem ty' _ b _ _) =>
+          if ty' == ty && !ty.signed then do
+            let (bRef, st1) <- registerAtom fuel prog tyEnv ty st b
+            match <- findAtomAux fuel prog tyEnv ty v' 0 st1.atoms with
+            | some ix => .ok (.atom ix, st1)
+            | none =>
+              let ix := st1.atoms.length
+              let cand : RemCand := { resAtom := ix, rhs := bRef }
+              let st2 : RegState := {
+                atoms := st1.atoms ++ [v']
+                wraps := st1.wraps
+                rems := st1.rems ++ [cand]
+              }
+              .ok (.atom ix, st2)
           else
             let ix := st.atoms.length
             .ok (.atom ix, { st with atoms := st.atoms ++ [v'] })
@@ -267,6 +291,13 @@ termination_by numAtoms - ix
   | .cmp .eq l r => ([], [(l, r)])
   | .cmp _ _ _ => ([], [])
 
+@[expose] public def collectRemIneqs (numAtoms : Nat) :
+    List RemCand -> List LinIneq
+  | [] => []
+  | r :: rest =>
+    ineqSub numAtoms (.atom r.resAtom) r.rhs 1 ::
+      collectRemIneqs numAtoms rest
+
 @[expose] public def extractLiaProblem (fuel : Nat) (prog : CProgram)
     (tyEnv : List Val) (ty : IntType) (pVal tVal : Val) :
     Except CoreError (Option LiaProblem) :=
@@ -280,7 +311,7 @@ termination_by numAtoms - ix
       | some goalAtom => do
         let clauses <- clausesOf fuel prog pVal
         let hypAtoms <- unpackClauseList fuel prog ty clauses
-        let initSt : RegState := { atoms := [], wraps := [] }
+        let initSt : RegState := { atoms := [], wraps := [], rems := [] }
         let (encHyps, st1) <- encodeAtoms fuel prog tyEnv ty initSt hypAtoms
         let (encGoals, st2) <-
           encodeAtoms fuel prog tyEnv ty st1 [goalAtom]
@@ -290,10 +321,11 @@ termination_by numAtoms - ix
           let bounds := boundIneqsAux ty numAtoms 0
           let (hIneqs, hNe) := collectHypIneqs numAtoms encHyps
           let (gIneqs, gNe) := goalIneqs numAtoms encGoal
+          let remIneqs := collectRemIneqs numAtoms st2.rems
           .ok (some {
             ty := ty
             atoms := st2.atoms
-            ineqs := bounds ++ hIneqs ++ gIneqs
+            ineqs := bounds ++ hIneqs ++ gIneqs ++ remIneqs
             nePool := hNe ++ gNe
             wraps := st2.wraps
           })

@@ -1,7 +1,7 @@
 // RUN: %fun %s | %FileCheck --match-full-lines %s
 
 // CHECK-NOT: {{.}}
-// CHECK: Value.u64 38
+// CHECK: Value.u64 44
 // CHECK-NOT: {{.}}
 
 #[decreases(hi - i)]
@@ -67,6 +67,15 @@ fun tuple_self(n: u64) -> u64 {
   }
 }
 
+#[decreases(b)]
+fun gcd(a: u64, b: u64) -> u64 {
+  if b == 0 {
+    a
+  } else {
+    gcd(b, a % b)
+  }
+}
+
 fun main() -> u64 {
   let a: u64 = count_up(1, 5, 0);
   let b: u64 = fib(6);
@@ -74,7 +83,8 @@ fun main() -> u64 {
   let d: u64 = rebind_self(3);
   let e: u64 = div_step(10, 3);
   let f: u64 = tuple_self(3);
+  let g: u64 = gcd(48, 18);
   let s1: u64 = wrapping_add(wrapping_add(a, b), c);
-  let s2: u64 = wrapping_add(wrapping_add(d, e), f);
+  let s2: u64 = wrapping_add(wrapping_add(d, e), wrapping_add(f, g));
   wrapping_add(s1, s2)
 }

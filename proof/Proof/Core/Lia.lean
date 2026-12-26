@@ -258,6 +258,18 @@ private theorem registerAtom_fuel_mono {f1 f2 : Nat} {prog : CProgram}
               cases opt2 <;> exact hok
             · simp only [hCond, Bool.false_eq_true, ↓reduceIte] at hok ⊢
               exact hok
+          | divUnchecked op ty' a b nz noOv =>
+            cases op with
+            | div => exact hok
+            | rem =>
+              dsimp only at hok ⊢
+              split at hok <;> rename_i hCond
+              · simp only [hCond, ↓reduceIte] at hok ⊢
+                bind_step hok (registerAtom_fuel_mono hle')
+                bind_as hok opt2 := findAtomAux_fuel_mono hle'
+                cases opt2 <;> exact hok
+              · simp only [hCond, Bool.false_eq_true, ↓reduceIte] at hok ⊢
+                exact hok
           | _ => exact hok
       | _ =>
         dsimp only at hok ⊢
@@ -1136,6 +1148,10 @@ private structure RegStateValid (prog : CProgram) (Δ : DefTable prog)
     (∀ ix, w.lhs = .atom ix → ix < bits.length) ∧
     (∀ ix, w.rhs = .atom ix → ix < bits.length) ∧
     WrapValid ty (envOfBits ty bits) w
+  rems_valid : ∀ r ∈ st.rems,
+    r.resAtom < bits.length ∧
+    (∀ ix, r.rhs = .atom ix → ix < bits.length) ∧
+    envOfBits ty bits r.resAtom < evalAtomRef (envOfBits ty bits) r.rhs
 
 private theorem listForall₂_length {α β : Type _} {R : α → β → Prop} :
     ∀ {xs : List α} {ys : List β}, ListForall₂ R xs ys → xs.length = ys.length
@@ -1201,21 +1217,31 @@ private theorem regStateValid_append_atom {prog : CProgram} {Δ : DefTable prog}
       (.intLit ⟨ty, bv⟩)) :
     RegStateValid prog Δ lvl ρ ty
       { st with atoms := st.atoms ++ [v'] } (bits ++ [bv]) := by
-  refine ⟨listForall₂_append hSt.atoms_valid ⟨hV', trivial⟩, fun w hw => ?_⟩
-  have hW := hSt.wraps_valid w hw
   have hLen : bits.length < (bits ++ [bv]).length := by simp
-  refine ⟨Nat.lt_trans hW.1 hLen,
-    fun ix hL => Nat.lt_trans (hW.2.1 ix hL) hLen,
-    fun ix hR => Nat.lt_trans (hW.2.2.1 ix hR) hLen, ?_⟩
-  intro hRange
-  have hEnvRes : envOfBits ty (bits ++ [bv]) w.resAtom =
-      envOfBits ty bits w.resAtom := by
-    simp [envOfBits, List.getElem?_append_left hW.1]
-  have hL := evalAtomRef_append ty (extra := [bv]) hW.2.1
-  have hR := evalAtomRef_append ty (extra := [bv]) hW.2.2.1
-  rw [hL, hR] at hRange ⊢
-  rw [hEnvRes]
-  exact hW.2.2.2 hRange
+  refine ⟨listForall₂_append hSt.atoms_valid ⟨hV', trivial⟩,
+    fun w hw => ?_, fun r hr => ?_⟩
+  · have hW := hSt.wraps_valid w hw
+    refine ⟨Nat.lt_trans hW.1 hLen,
+      fun ix hL => Nat.lt_trans (hW.2.1 ix hL) hLen,
+      fun ix hR => Nat.lt_trans (hW.2.2.1 ix hR) hLen, ?_⟩
+    intro hRange
+    have hEnvRes : envOfBits ty (bits ++ [bv]) w.resAtom =
+        envOfBits ty bits w.resAtom := by
+      simp [envOfBits, List.getElem?_append_left hW.1]
+    have hL := evalAtomRef_append ty (extra := [bv]) hW.2.1
+    have hR := evalAtomRef_append ty (extra := [bv]) hW.2.2.1
+    rw [hL, hR] at hRange ⊢
+    rw [hEnvRes]
+    exact hW.2.2.2 hRange
+  · have hR := hSt.rems_valid r hr
+    refine ⟨Nat.lt_trans hR.1 hLen,
+      fun ix hRhs => Nat.lt_trans (hR.2.1 ix hRhs) hLen, ?_⟩
+    have hEnvRes : envOfBits ty (bits ++ [bv]) r.resAtom =
+        envOfBits ty bits r.resAtom := by
+      simp [envOfBits, List.getElem?_append_left hR.1]
+    have hRhs := evalAtomRef_append ty (extra := [bv]) hR.2.1
+    rw [hEnvRes, hRhs]
+    exact hR.2.2
 
 private theorem findAtomAux_sound {fuel : Nat} {prog : CProgram}
     {Δ : DefTable prog} (hDefValid : DefTableValid prog Δ)
@@ -1367,10 +1393,6 @@ private theorem registerAtom_sound {fuel : Nat} {prog : CProgram}
                   lhs := aRef
                   rhs := bRef
                 }
-                let st3 : RegState := {
-                  atoms := st2.atoms ++ [.neu (.primBin op ty a b)]
-                  wraps := st2.wraps ++ [cand]
-                }
                 let extra3 := extra1 ++ extra2 ++ [bv]
                 have hBits3 : bits ++ extra3 =
                     (bits ++ (extra1 ++ extra2)) ++ [bv] := by
@@ -1426,7 +1448,8 @@ private theorem registerAtom_sound {fuel : Nat} {prog : CProgram}
                   | _ => simp at hOpKind
                 refine ⟨extra3, ?_, ?_⟩
                 · rw [hBits3]
-                  refine ⟨hBaseSt3.atoms_valid, fun w hw => ?_⟩
+                  refine ⟨hBaseSt3.atoms_valid, fun w hw => ?_,
+                    hBaseSt3.rems_valid⟩
                   rcases List.mem_append.mp hw with hwOld | hwNew
                   · exact hBaseSt3.wraps_valid w hwOld
                   · simp only [List.mem_singleton] at hwNew
@@ -1435,6 +1458,109 @@ private theorem registerAtom_sound {fuel : Nat} {prog : CProgram}
                   simp [RefSem, hLen2]
           · simp only [Except.ok.injEq, Prod.mk.injEq] at hTail
             exact hFallback hTail
+        | divUnchecked op ty' a b nz noOv =>
+          cases op with
+          | div =>
+            simp only [Except.ok.injEq, Prod.mk.injEq] at hTail
+            exact hFallback hTail
+          | rem =>
+            dsimp only at hTail
+            split at hTail <;> rename_i hCond
+            · simp only [Bool.and_eq_true, Bool.not_eq_true',
+                beq_iff_eq] at hCond
+              rcases hCond with ⟨hTyEq, hUnsigned⟩
+              subst ty'
+              match hNp with
+              | .recApp _ hEq _ _ _ _ _ _ _ _ _ _ =>
+                exfalso
+                exact foldl_app_head_ne hEq (fun _ _ h => by cases h)
+                  (fun h => by cases h)
+              | .divUnchecked (lv := lv) (rv := rv) _ _ hR hBr _ _ _ _ _ _
+                  hZ _ =>
+                obtain ⟨⟨bRef, st1⟩, hRegB, hTail1⟩ := except_bind_ok hTail
+                obtain ⟨opt2, hFind2, hTail2⟩ := except_bind_ok hTail1
+                obtain ⟨extra1, hSt1, hRefB⟩ := ih hRegB hSt
+                  ⟨_, _, EvalValSem.ofRaw hR, hBr⟩
+                cases opt2 with
+                | some ix =>
+                  simp only [Except.ok.injEq, Prod.mk.injEq] at hTail2
+                  rcases hTail2 with ⟨rfl, rfl⟩
+                  obtain ⟨k, hRes, hGet⟩ := findAtomAux_sound hDefValid hEnv
+                    (hN ▸ hV'Id) hSt1.atoms_valid hFind2
+                  simp only [Nat.zero_add] at hRes
+                  subst hRes
+                  exact ⟨extra1, hSt1, by simpa [RefSem] using hGet⟩
+                | none =>
+                  simp only [Except.ok.injEq, Prod.mk.injEq] at hTail2
+                  rcases hTail2 with ⟨rfl, rfl⟩
+                  have hLen1 : st1.atoms.length = (bits ++ extra1).length :=
+                    listForall₂_length hSt1.atoms_valid
+                  let cand : RemCand := {
+                    resAtom := st1.atoms.length
+                    rhs := bRef
+                  }
+                  let remBits := evalBitVecDivOp .rem ty lv rv
+                  let extra2 := extra1 ++ [remBits]
+                  have hBits2 :
+                      bits ++ extra2 = (bits ++ extra1) ++ [remBits] := by
+                    simp [extra2, List.append_assoc]
+                  have hBaseSt2 := regStateValid_append_atom hSt1 (hN ▸ hV'Id)
+                  have hRefB2 := refSem_to_eval ty
+                    (refSem_append ty (extra := [remBits]) hRefB)
+                  have hCandValid : cand.resAtom <
+                      ((bits ++ extra1) ++ [remBits]).length ∧
+                      (∀ ix, cand.rhs = .atom ix →
+                        ix < ((bits ++ extra1) ++ [remBits]).length) ∧
+                      envOfBits ty ((bits ++ extra1) ++ [remBits])
+                        cand.resAtom <
+                        evalAtomRef
+                          (envOfBits ty ((bits ++ extra1) ++ [remBits]))
+                          cand.rhs := by
+                    refine ⟨by simp [cand, hLen1], hRefB2.2, ?_⟩
+                    have hResGet :
+                        ((bits ++ extra1) ++ [remBits])[cand.resAtom]? =
+                          some remBits := by
+                      simp [cand, hLen1]
+                    have hEnvRes : envOfBits ty
+                        ((bits ++ extra1) ++ [remBits]) cand.resAtom =
+                        (IntVal.mk ty remBits).toInt := by
+                      rw [envOfBits, hResGet]
+                    rw [hEnvRes]
+                    dsimp only [cand]
+                    rw [hRefB2.1]
+                    have hBvEq : remBits = BitVec.umod lv rv := by
+                      simp [remBits, evalBitVecDivOp, hUnsigned]
+                    have hRvPos : 0 < rv.toNat := by
+                      have hNe : rv ≠ 0 := by
+                        intro hEq0
+                        have hZTrue : (IntVal.mk ty rv).isZero = true := by
+                          simp [IntVal.isZero, hEq0]
+                        rw [hZTrue] at hZ
+                        cases hZ
+                      have hNatNe : rv.toNat ≠ 0 := by
+                        intro h0
+                        apply hNe
+                        exact BitVec.eq_of_toNat_eq (by simpa using h0)
+                      omega
+                    have hModLt : (BitVec.umod lv rv).toNat < rv.toNat := by
+                      change (lv % rv).toNat < rv.toNat
+                      rw [BitVec.toNat_umod]
+                      exact Nat.mod_lt lv.toNat hRvPos
+                    simp only [IntVal.toInt, hUnsigned, Bool.false_eq_true,
+                      ↓reduceIte, hBvEq]
+                    exact Int.ofNat_lt.mpr hModLt
+                  refine ⟨extra2, ?_, ?_⟩
+                  · rw [hBits2]
+                    refine ⟨hBaseSt2.atoms_valid, hBaseSt2.wraps_valid,
+                      fun r hr => ?_⟩
+                    rcases List.mem_append.mp hr with hrOld | hrNew
+                    · exact hBaseSt2.rems_valid r hrOld
+                    · simp only [List.mem_singleton] at hrNew
+                      subst hrNew; exact hCandValid
+                  · rw [hBits2]
+                    simp [RefSem, hLen1, remBits]
+            · simp only [Except.ok.injEq, Prod.mk.injEq] at hTail
+              exact hFallback hTail
         | _ =>
           simp only [Except.ok.injEq, Prod.mk.injEq] at hTail
           exact hFallback hTail
@@ -1734,6 +1860,33 @@ private theorem goalIneqs_sound {ty : IntType} {numAtoms : Nat}
       subst hp
       exact ⟨by simp [NeValid]; omega, hBL, hBR⟩
 
+private theorem collectRemIneqs_sound (ty : IntType)
+    (bits : List (BitVec ty.width.bits)) (rems : List RemCand)
+    (hRems : ∀ r ∈ rems,
+      r.resAtom < bits.length ∧
+      (∀ ix, r.rhs = .atom ix → ix < bits.length) ∧
+      envOfBits ty bits r.resAtom < evalAtomRef (envOfBits ty bits) r.rhs) :
+    ∀ q ∈ collectRemIneqs bits.length rems,
+      IneqValid bits.length (envOfBits ty bits) q := by
+  induction rems with
+  | nil => intro q hq; cases hq
+  | cons r rest ih =>
+    intro q hq
+    simp only [collectRemIneqs, List.mem_cons] at hq
+    rcases hq with rfl | hRest
+    · have hR := hRems r (by simp)
+      have hEv := ineqSub_eval (envOfBits ty bits) bits.length
+        (.atom r.resAtom) r.rhs 1
+        (fun ix hEq => by cases hEq; exact hR.1) hR.2.1
+      refine ⟨hEv.1, ?_⟩
+      rw [hEv.2]
+      have hRes : evalAtomRef (envOfBits ty bits) (.atom r.resAtom) =
+          envOfBits ty bits r.resAtom := rfl
+      rw [hRes]
+      have := hR.2.2
+      omega
+    · exact ih (fun r' hr' => hRems r' (List.mem_cons_of_mem r hr')) q hRest
+
 /-- Soundness of `liaCheck`: if `liaCheck` returns `.ok true` on semantically
     valid source and target propositions, then `pSrc.holds → pTgt.holds`. -/
 public theorem liaCheck_sound {fuel : Nat} {prog : CProgram}
@@ -1791,8 +1944,9 @@ public theorem liaCheck_sound {fuel : Nat} {prog : CProgram}
                 (clausesOf_sound hDefValid hCl hP).1 hSrc
               have hHypHolds := unpackClauseList_sound hDefValid hUn hForall
               have hInitSt : RegStateValid prog Δ lvl ρ ty
-                  { atoms := [], wraps := [] } [] :=
-                ⟨trivial, fun _ hw => by cases hw⟩
+                  { atoms := [], wraps := [], rems := [] } [] :=
+                ⟨trivial, (fun _ hw => by cases hw),
+                  (fun _ hr => by cases hr)⟩
               obtain ⟨ex1, hSt1, hEncHValid⟩ := encodeAtoms_sound hDefValid
                 hEnv hEncH hInitSt hHypHolds
               obtain ⟨ex2, hSt2, hEncGValid⟩ := encodeAtoms_sound hDefValid
@@ -1837,16 +1991,21 @@ public theorem liaCheck_sound {fuel : Nat} {prog : CProgram}
               have hGoalValid := goalIneqs_sound
                 (numAtoms := st2.atoms.length) (env := envOfBits ty bits)
                 hEncG'.1 (hLenAtoms ▸ hEncG'.2)
+              have hRemValid := collectRemIneqs_sound ty bits st2.rems
+                hSt2.rems_valid
               dsimp only at hVer
               refine verifyLiaCert_sound (env := envOfBits ty bits)
                 (fun q hq => ?_) (fun p hp => ?_) (fun w hw => ?_)
                 (fun p hp => ?_) hVer
-              · rcases List.mem_append.mp hq with hBH | hG
-                · rcases List.mem_append.mp hBH with hB | hH
-                  · have hBoundQ := hBoundsValid q (hLenAtoms ▸ hB)
-                    exact ⟨hLenAtoms ▸ hBoundQ.1, hBoundQ.2⟩
-                  · exact hHypsValid.1 q hH
-                · exact hGoalValid.1 q hG
+              · rcases List.mem_append.mp hq with hBHG | hRem
+                · rcases List.mem_append.mp hBHG with hBH | hG
+                  · rcases List.mem_append.mp hBH with hB | hH
+                    · have hBoundQ := hBoundsValid q (hLenAtoms ▸ hB)
+                      exact ⟨hLenAtoms ▸ hBoundQ.1, hBoundQ.2⟩
+                    · exact hHypsValid.1 q hH
+                  · exact hGoalValid.1 q hG
+                · have hRemQ := hRemValid q (hLenAtoms ▸ hRem)
+                  exact ⟨hLenAtoms ▸ hRemQ.1, hRemQ.2⟩
               · rcases List.mem_append.mp hp with hH | hG
                 · exact (hHypsValid.2 p hH).1
                 · exact (hGoalValid.2 p hG).1
